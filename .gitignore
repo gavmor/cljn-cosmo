@@ -1,0 +1,8 @@
+/.toolchain/
+/.cosmo-sysroot/
+/target/
+/vendor/
+*.com.dbg
+*.aarch64.elf
+__pycache__/
+*.com

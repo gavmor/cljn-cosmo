@@ -1,0 +1,9 @@
+(ns portable-app.core)
+
+(defn greet [target]
+  (str "Hello from portable jank on " target "!"))
+
+(defn -main [& args]
+  (let [host (or (first args) "APE / Cosmopolitan")]
+    (println (greet host))
+    (println "2 + 40 =" (+ 2 40))))

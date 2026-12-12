@@ -1,0 +1,50 @@
+# jank (ClojureNative) AOT -> Cosmopolitan APE
+# Toolchain is pinned here; the runtime build itself is scripts/build-sysroot.sh
+# because upstream CMake has no runtime-only / non-Clang mode (see README.md).
+
+[settings]
+experimental = true
+
+[tools]
+cmake = "3.31.6"
+ninja = "1.12.1"
+# cosmocc zip unpacks to top-level bin/, include/, lib/ ... (no nested dir),
+# so no strip_components. bin_path is explicit so mise puts bin/ on PATH.
+"http:cosmocc" = { version = "4.0.2", url = "https://cosmo.zip/pub/cosmocc/cosmocc-{{version}}.zip", bin_path = "bin" }
+
+[env]
+SYSROOT = "{{config_root}}/.cosmo-sysroot"
+GEN_DIR = "{{config_root}}/target/gen-cpp"
+BUILD_DIR = "{{config_root}}/target/cosmo-obj"
+OUT_BIN = "{{config_root}}/target/portable-app.com"
+JANK_SRC_DIR = "{{config_root}}/vendor/clojurenative"
+# Host compiler: extracted PPA .deb (scripts/fetch-host-jank.sh), not PATH jank.
+JANK_BIN = "{{config_root}}/.toolchain/host-jank/usr/local/bin/jank"
+# /tmp is tiny on some builders; cosmocc fat builds need real temp space.
+TMPDIR = "{{config_root}}/target/tmp"
+
+[tasks.fetch]
+description = "Fetch host jank (.deb extract) and vendor/clojurenative + submodules"
+run = "./scripts/fetch-host-jank.sh && ./scripts/fetch-vendor.sh"
+
+[tasks.sysroot]
+description = "Cross-compile bdwgc + cpptrace + jank static runtime into .cosmo-sysroot"
+run = "./scripts/build-sysroot.sh"
+
+[tasks.codegen]
+description = "Lower jank namespaces to C++ using host jank"
+run = "./scripts/emit-cpp.sh portable-app.core"
+
+[tasks.build]
+description = "Compile generated C++ and link APE binary via cosmoc++"
+depends = ["sysroot", "codegen"]
+run = "./scripts/build-app.sh"
+
+[tasks.run]
+description = "Build and run the APE binary"
+depends = ["build"]
+run = "./target/portable-app.com"
+
+[tasks.clean]
+description = "Remove build artifacts (keeps sysroot and toolchains)"
+run = "rm -rf target"

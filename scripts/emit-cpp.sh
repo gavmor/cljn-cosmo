@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Host-side codegen: lower .jank namespaces to C++ with the native jank
+# compiler. The generated .cpp files are then compiled by cosmoc++ in
+# build-app.sh; nothing here links against the host runtime.
+#
+#   jank --module-path src --target-dir <dir> --output-target cpp \
+#        compile-module <ns>
+#
+# Output lands in <dir>/_cache/<binary-version>/<ns path>.cpp; we collect
+# it into $GEN_DIR/<ns path>.cpp.
+#
+# clojure.core special case: the distributed host binary is a phase-2
+# build with clojure.core baked in behind a managed load fn, so
+# `compile-module clojure.core` just calls that fn and emits nothing
+# (loader_dynamic.cpp: managed_load_fns short-circuit). Upstream gets
+# core.cpp from a phase-1 binary. Instead of building phase-1 (needs an
+# LLVM CMake package the .deb does not ship), we compile an unmodified
+# copy of core.jank as clojure.core2 -- core.jank has no ns form, the
+# loader takes the ns from the path -- and rename core2 -> core in the
+# generated C++. "core2" does not occur in core.jank, so the rename is
+# exact. References the analyzer resolved against the host's real
+# clojure.core and definitions compiled into clojure.core2 unify under
+# the rename.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ROOT="$PWD"
+MAIN_NS="${1:?Usage: emit-cpp.sh <main-namespace>}"
+JANK_BIN="${JANK_BIN:-$ROOT/.toolchain/host-jank/usr/local/bin/jank}"
+JANK_SRC_DIR="${JANK_SRC_DIR:-$ROOT/vendor/clojurenative}"
+GEN_DIR="${GEN_DIR:-$ROOT/target/gen-cpp}"
+export TMPDIR="${TMPDIR:-$ROOT/target/tmp}"
+mkdir -p "$TMPDIR"
+
+[[ -x "$JANK_BIN" ]] || { echo "host jank not found at $JANK_BIN (mise run fetch)" >&2; exit 1; }
+
+rm -rf "$GEN_DIR" "$ROOT/target/gen-raw" "$ROOT/target/core-src"
+mkdir -p "$GEN_DIR/clojure" "$ROOT/target/core-src/clojure"
+
+# 1. clojure.core via the core2 rename.
+cp "$JANK_SRC_DIR/compiler+runtime/src/jank/clojure/core.jank" \
+   "$ROOT/target/core-src/clojure/core2.jank"
+echo "==> compile-module clojure.core2 (core.jank copy) -> cpp"
+"$JANK_BIN" --module-path "$ROOT/target/core-src" \
+  --target-dir "$ROOT/target/gen-raw" --output-target cpp \
+  compile-module clojure.core2
+core2_cpp="$(find "$ROOT/target/gen-raw" -name 'core2.cpp' | head -1)"
+[[ -n "$core2_cpp" ]] || { echo "core2.cpp was not emitted" >&2; exit 1; }
+sed 's/core2/core/g' "$core2_cpp" > "$GEN_DIR/clojure/core.cpp"
+
+# 2. The application module and its dependencies.
+echo "==> compile-module $MAIN_NS -> cpp"
+"$JANK_BIN" --module-path src --target-dir "$ROOT/target/gen-raw" \
+  --output-target cpp compile-module "$MAIN_NS"
+while IFS= read -r cpp; do
+  rel="${cpp#*\/_cache\/}"
+  rel="${rel#*\/}"
+  [[ "$rel" == "clojure/core2.cpp" ]] && continue
+  mkdir -p "$GEN_DIR/$(dirname "$rel")"
+  cp "$cpp" "$GEN_DIR/$rel"
+done < <(find "$ROOT/target/gen-raw" -name '*.cpp' | sort)
+
+echo "generated:"
+find "$GEN_DIR" -name '*.cpp' -exec ls -lh {} \;
+
+# Module registry for cpp/ape_main.cpp: namespace -> load function.
+# Load-function naming is jank's module_to_load_function: dots and dashes
+# become underscores, prefixed jank_load_ (clojure.core -> jank_load_clojure_core).
+python3 - "$GEN_DIR" <<'PY'
+import pathlib, sys
+gen = pathlib.Path(sys.argv[1])
+lines = []
+for cpp in sorted(gen.rglob("*.cpp")):
+    ns = ".".join(cpp.relative_to(gen).parts)[:-4].replace("_", "-")
+    load = "jank_load_" + ns.replace(".", "_").replace("-", "_")
+    lines.append(f'JANK_MODULE("{ns}", {load})')
+(gen / "modules.inc").write_text("\n".join(lines) + "\n")
+print("\n".join(lines))
+PY

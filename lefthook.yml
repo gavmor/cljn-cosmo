@@ -1,0 +1,9 @@
+pre-commit:
+  parallel: true
+  commands:
+    shellcheck:
+      glob: "scripts/*.sh"
+      run: shellcheck {staged_files}
+    cpp-format:
+      glob: "cpp/*.cpp"
+      run: clang-format --dry-run --Werror {staged_files}

@@ -59,9 +59,15 @@ compile() { # src obj
   fi
 }
 
+# Entry namespace via env, like build-gui.sh GUI_ENTRY_*; ape_main.cpp
+# already takes JANK_ENTRY_NS / JANK_ENTRY_LOAD_FN defines.
+ENTRY_NS="${ENTRY_NS:-portable-app.core}"
+ENTRY_LOAD_FN="${ENTRY_LOAD_FN:-jank_load_portable_app_core}"
+DEFS+=(-DJANK_ENTRY_NS="\"$ENTRY_NS\"" -DJANK_ENTRY_LOAD_FN="$ENTRY_LOAD_FN")
+
 objs=()
-compile cpp/ape_main.cpp "$BUILD_DIR/ape_main.o"
-objs+=("$BUILD_DIR/ape_main.o")
+compile cpp/ape_main.cpp "$BUILD_DIR/ape_main_${ENTRY_LOAD_FN}.o"
+objs+=("$BUILD_DIR/ape_main_${ENTRY_LOAD_FN}.o")
 compile cpp/open_memstream.cpp "$BUILD_DIR/open_memstream.o"
 objs+=("$BUILD_DIR/open_memstream.o")
 while IFS= read -r src; do

@@ -19,6 +19,21 @@ Hello from portable jank on Gavin!
 initially segfaulted on GC thread unregister (checkpoint 1); the
 macOS-style skip is now applied on Cosmopolitan too.
 
+**GUI (2026-12-12): works on Linux.** `target/jank-implot.com`
+(58 MB fat APE) is native Dear ImGui + ImPlot wired to jank from the
+start: sokol_app/sokol_gfx via ludoplex/cosmo-sokol shims (Linux X11/GL
+dlopen, Windows WGL, macOS stub), upstream C++ ImGui 1.91.5 + ImPlot
+0.17 compiled with cosmoc++ (no cimgui), state and series computed in
+`src/app/core.jank`, drawn through `cpp/plot_bridge.hpp`. Verified
+headless under Xvfb: 120 frames, exit 0, screenshot shows sliders +
+sine plot. Windows/macOS paths are compiled in, not run here.
+
+```sh
+mise run fetch-gui   # cosmo-sokol/sokol/imgui/implot pins -> vendor/gui
+mise run gui         # sysroot -> codegen app.core -> jank-implot.com
+JANK_GUI_FRAMES=120 xvfb-run -a ./target/jank-implot.com  # smoke test
+```
+
 The split the design rests on is real, but several names in the original
 scaffold were not. Corrections against upstream @ `ea349dd` (2026-12-12):
 
@@ -142,3 +157,19 @@ Notes:
    `util/environment.cpp` `process_path()` platform assertion and
    folly SafeAssert's constexpr errno table (cosmo errno macros are
    not constant expressions).
+10. **va_arg evaluation order** — upstream builds map literals with
+    `assoc_in_place(va_arg(args, ...), va_arg(args, ...))`. Argument
+    evaluation order is unspecified; Clang goes left-to-right, GCC
+    right-to-left, so under cosmoc++ every map literal had key/value
+    swapped (`{:a 1}` -> `{1 :a}`). `patch-vendor.py` sequences the
+    va_args into locals at all 5 sites (codegen/api.cpp, c_api.cpp).
+    This also explains the reversed ex-data seen earlier.
+11. **GUI notes** — cosmo-sokol's own build uses `-mtiny`; dropped
+    here (GIL'd malloc vs GC/futures; sysroot built without it).
+    Entry is `SOKOL_NO_ENTRY` + `main()` -> `sapp_run` inside the
+    `jank_init_static` callback, `frame_cb` calls
+    `app.core/draw-frame!`. All GUI/GL stays on the main thread.
+    Host codegen for a namespace that `(:include ...)`s a header
+    needs `-I cpp` (emit-cpp.sh passes it) and a fresh PCH, which
+    needs gcc-14 headers present or clang segfaults after
+    `stdlib.h not found`.

@@ -1,0 +1,135 @@
+// GUI entrypoint: sokol_app owns the event loop, jank owns the frame.
+// main() enters jank_init_static and runs sapp_run inside its callback so
+// the jank runtime context stays alive for the whole loop; frame_cb calls
+// app.core/draw-frame! once per frame. All GUI/GL work stays on this
+// thread (cosmo_dlopen TLS hazards on worker threads).
+//
+// Headless smoke test: JANK_GUI_FRAMES=N quits after N frames and prints
+// the count, so CI/Xvfb can verify the loop actually ran.
+#define SOKOL_GLCORE
+#define SOKOL_NO_ENTRY
+#include "sokol_app.h"
+#include "sokol_gfx.h"
+#include "sokol_glue.h"
+#include "sokol_log.h"
+
+#include "imgui.h"
+#include "implot.h"
+#define SOKOL_IMGUI_IMPL
+#include "util/sokol_imgui.h"
+
+#include <jank/c_api.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#define JANK_MODULE(ns, load_fn) extern "C" void load_fn();
+#include "modules.inc"
+#undef JANK_MODULE
+extern "C" void jank_load_app_core();
+
+namespace
+{
+sg_pass_action pass_action;
+jank_object_ref draw_frame_var = nullptr;
+long frame_count = 0;
+long frame_limit = 0; // 0 = run until window closes
+double elapsed = 0.0;
+
+void init_cb()
+{
+  sg_desc desc{};
+  desc.environment = sglue_environment();
+  desc.logger.func = slog_func;
+  sg_setup(&desc);
+
+  simgui_desc_t simgui_desc{};
+  simgui_desc.logger.func = slog_func;
+  simgui_setup(&simgui_desc);
+
+  // ImPlot context after simgui_setup creates the ImGui context.
+  ImPlot::CreateContext();
+
+  pass_action.colors[0].load_action = SG_LOADACTION_CLEAR;
+  pass_action.colors[0].clear_value = { 0.10f, 0.11f, 0.13f, 1.0f };
+}
+
+void frame_cb()
+{
+  simgui_frame_desc_t frame{};
+  frame.width = sapp_width();
+  frame.height = sapp_height();
+  frame.delta_time = sapp_frame_duration();
+  frame.dpi_scale = sapp_dpi_scale();
+  simgui_new_frame(&frame);
+
+  elapsed += frame.delta_time;
+  jank_call0(jank_deref(draw_frame_var));
+
+  sg_pass pass{};
+  pass.action = pass_action;
+  pass.swapchain = sglue_swapchain();
+  sg_begin_pass(&pass);
+  simgui_render();
+  sg_end_pass();
+  sg_commit();
+
+  ++frame_count;
+  if (frame_limit > 0 && frame_count >= frame_limit)
+  {
+    sapp_request_quit();
+  }
+}
+
+void event_cb(sapp_event const *ev)
+{
+  simgui_handle_event(ev);
+}
+
+void cleanup_cb()
+{
+  std::printf("gui: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
+  ImPlot::DestroyContext();
+  simgui_shutdown();
+  sg_shutdown();
+}
+} // namespace
+
+// Read by app.core via cpp/gui_elapsed_seconds (declared in plot_bridge.hpp).
+extern "C" double gui_elapsed_seconds()
+{
+  return elapsed;
+}
+
+int main(int argc, char const **argv)
+{
+  if (char const *env = std::getenv("JANK_GUI_FRAMES"))
+  {
+    frame_limit = std::atol(env);
+  }
+
+  auto const fn = [](int const, char const **) {
+    jank_load_clojure_core();
+#define JANK_MODULE(ns, load_fn) jank_module_register(ns, &load_fn);
+#include "modules.inc"
+#undef JANK_MODULE
+    jank_load_app_core();
+    draw_frame_var = jank_var_intern_c("app.core", "draw-frame!");
+
+    sapp_desc desc{};
+    desc.init_cb = init_cb;
+    desc.frame_cb = frame_cb;
+    desc.cleanup_cb = cleanup_cb;
+    desc.event_cb = event_cb;
+    desc.width = 1280;
+    desc.height = 800;
+    desc.window_title = "jank + Dear ImGui + ImPlot (APE)";
+    desc.high_dpi = true;
+    desc.enable_clipboard = true;
+    desc.logger.func = slog_func;
+    sapp_run(&desc);
+    return 0;
+  };
+  return jank_init_static(argc, argv, /*init_default_ctx=*/1, fn);
+}

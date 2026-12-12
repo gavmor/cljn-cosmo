@@ -1,0 +1,32 @@
+(ns app.core
+  (:include "plot_bridge.hpp"))
+
+;; State lives in Clojure; the bridge only draws. draw-frame! is called
+;; from C++ once per frame; elapsed seconds come from the bridge clock.
+(def state (atom {:amplitude 1.0 :frequency 1.0 :frames 0}))
+
+(defn- series-points [{:keys [amplitude frequency]} t]
+  (map (fn [i]
+         (let [x (* i 0.05)]
+           [x (* amplitude (cpp/std.sin (+ (* frequency x) t)))]))
+       (range 256)))
+
+(defn draw-frame! []
+  (swap! state update :frames inc)
+  (let [t (cpp/gui_elapsed_seconds)
+        {:keys [amplitude frequency frames]} @state]
+    (when (cpp/ui.begin_window "jank + ImGui + ImPlot")
+      (cpp/ui.text (str "frame " frames "  t=" (int t) "s"))
+      (swap! state assoc
+             :amplitude (cpp/ui.slider_double "amplitude" amplitude 0.1 2.0)
+             :frequency (cpp/ui.slider_double "frequency" frequency 0.1 4.0))
+      (cpp/ui.series_clear)
+      (doseq [[x y] (series-points @state t)]
+        (cpp/ui.series_push x y))
+      (when (cpp/ui.begin_plot "sin")
+        (cpp/ui.plot_line "amplitude*sin(frequency*x + t)")
+        (cpp/ui.end_plot)))
+    (cpp/ui.end_window)))
+
+(defn -main [& args]
+  (println "app.core loaded; GUI entry is cpp/gui_main.cpp"))

@@ -48,3 +48,12 @@ run = "./target/portable-app.com"
 [tasks.clean]
 description = "Remove build artifacts (keeps sysroot and toolchains)"
 run = "rm -rf target"
+
+[tasks.fetch-gui]
+description = "Fetch pinned GUI deps (cosmo-sokol, sokol, imgui, implot)"
+run = "./scripts/fetch-gui.sh"
+
+[tasks.gui]
+description = "Build jank + Dear ImGui + ImPlot APE"
+depends = ["sysroot"]
+run = "GEN_DIR=$PWD/target/gen-gui ./scripts/emit-cpp.sh app.core && GEN_DIR=$PWD/target/gen-gui BUILD_DIR=$PWD/target/gui-obj OUT_BIN=$PWD/target/jank-implot.com ./scripts/build-gui.sh"

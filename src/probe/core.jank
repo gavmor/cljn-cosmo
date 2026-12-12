@@ -1,10 +1,10 @@
 (ns probe.core)
 
-;; Regression probe: with-out-str (open_memstream shim) and future
-;; (GC thread registration workaround). Build with GEN_DIR pointing at
-;; a gen dir containing clojure/core.cpp + probe/core.cpp and
-;; ape_main entry defines set to probe.core.
+;; Regression probe: with-out-str (open_memstream shim), future
+;; (GC thread registration workaround), map literals (va_arg
+;; evaluation-order workaround in patch-vendor.py).
 (defn -main [& args]
   (println "with-out-str:" (pr-str (with-out-str (print "captured") (print " text"))))
   (println "future:" @(future (+ 20 22)))
+  (println "map literal:" {:a 1 :b 2})
   (println "done"))

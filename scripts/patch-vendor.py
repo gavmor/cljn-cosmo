@@ -90,4 +90,31 @@ if "__COSMOPOLITAN__" not in s:
     p.write_text(s)
     print("patched jank runtime/core.cpp (GC thread registration)")
 
+# assoc_in_place(va_arg(args, ...), va_arg(args, ...)): argument
+# evaluation order is unspecified; Clang evaluates left-to-right, GCC
+# right-to-left, swapping every map literal's key/value under cosmoc++.
+# Sequence the va_args into locals. (5 sites: codegen/api.cpp x4,
+# c_api.cpp x1.)
+for rel, old, new in [
+    ("src/cpp/jank/codegen/api.cpp",
+     """    trans.assoc_in_place(va_arg(args, jank::runtime::object *),
+                         /* NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) */
+                         va_arg(args, jank::runtime::object *));""",
+     """    auto *const k{ va_arg(args, jank::runtime::object *) };
+    auto *const v{ va_arg(args, jank::runtime::object *) };
+    trans.assoc_in_place(k, v);"""),
+    ("src/cpp/jank/c_api.cpp",
+     """      trans.assoc_in_place(reinterpret_cast<object *>(va_arg(args, jank_object_ref)),
+                           /* NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) */
+                           reinterpret_cast<object *>(va_arg(args, jank_object_ref)));""",
+     """      auto *const k{ reinterpret_cast<object *>(va_arg(args, jank_object_ref)) };
+      auto *const v{ reinterpret_cast<object *>(va_arg(args, jank_object_ref)) };
+      trans.assoc_in_place(k, v);"""),
+]:
+    p = cr / rel
+    s = p.read_text()
+    if old in s:
+        p.write_text(s.replace(old, new))
+        print(f"patched {rel} (va_arg evaluation order)")
+
 sys.exit(0)

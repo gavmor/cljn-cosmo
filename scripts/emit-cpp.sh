@@ -33,8 +33,13 @@ mkdir -p "$TMPDIR"
 
 [[ -x "$JANK_BIN" ]] || { echo "host jank not found at $JANK_BIN (mise run fetch)" >&2; exit 1; }
 
+core_backup=""
+if [[ -f "$GEN_DIR/clojure/core.cpp" ]]; then
+  core_backup="$(mktemp)"; cp -p "$GEN_DIR/clojure/core.cpp" "$core_backup"
+fi
 rm -rf "$GEN_DIR" "$ROOT/target/gen-raw" "$ROOT/target/core-src"
 mkdir -p "$GEN_DIR/clojure" "$ROOT/target/core-src/clojure"
+[[ -n "$core_backup" ]] && cp -p "$core_backup" "$GEN_DIR/clojure/core.cpp" && rm "$core_backup"
 
 # 1. clojure.core via the core2 rename.
 cp "$JANK_SRC_DIR/compiler+runtime/src/jank/clojure/core.jank" \
@@ -45,11 +50,16 @@ echo "==> compile-module clojure.core2 (core.jank copy) -> cpp"
   compile-module clojure.core2
 core2_cpp="$(find "$ROOT/target/gen-raw" -name 'core2.cpp' | head -1)"
 [[ -n "$core2_cpp" ]] || { echo "core2.cpp was not emitted" >&2; exit 1; }
-sed 's/core2/core/g' "$core2_cpp" > "$GEN_DIR/clojure/core.cpp"
+sed 's/core2/core/g' "$core2_cpp" > "$GEN_DIR/clojure/core.cpp.tmp"
+# Keep mtime when unchanged so incremental builds skip the 75k-line TU.
+cmp -s "$GEN_DIR/clojure/core.cpp.tmp" "$GEN_DIR/clojure/core.cpp" 2>/dev/null \
+  && rm "$GEN_DIR/clojure/core.cpp.tmp" \
+  || mv "$GEN_DIR/clojure/core.cpp.tmp" "$GEN_DIR/clojure/core.cpp"
 
 # 2. The application module and its dependencies.
 echo "==> compile-module $MAIN_NS -> cpp"
-"$JANK_BIN" --module-path src --target-dir "$ROOT/target/gen-raw" \
+"$JANK_BIN" --module-path src -I "$ROOT/cpp" \
+  --target-dir "$ROOT/target/gen-raw" \
   --output-target cpp compile-module "$MAIN_NS"
 while IFS= read -r cpp; do
   rel="${cpp#*\/_cache\/}"

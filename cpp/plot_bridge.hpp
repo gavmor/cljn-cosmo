@@ -1,0 +1,31 @@
+// Thin ImGui/ImPlot surface for jank. The jank side includes this header
+// via (:include "plot_bridge.hpp") and calls cpp/ui.begin_window etc.;
+// the implementation (plot_bridge.cpp) is the only TU that touches
+// ImGui/ImPlot types, so generated jank C++ never sees their headers.
+//
+// Series data crosses as scalars: jank pushes points, the bridge keeps
+// contiguous double buffers and hands .data() to ImPlot. Push only when
+// the underlying data changed if frame cost matters.
+#pragma once
+
+#include <cmath>
+#include <string>
+
+extern "C" double gui_elapsed_seconds();
+
+namespace ui
+{
+
+bool begin_window(std::string const &title);
+void end_window();
+void text(std::string const &s);
+double slider_double(std::string const &label, double value, double lo, double hi);
+bool button(std::string const &label);
+
+void series_clear();
+void series_push(double x, double y);
+bool begin_plot(std::string const &title);
+void plot_line(std::string const &label);
+void end_plot();
+
+} // namespace ui

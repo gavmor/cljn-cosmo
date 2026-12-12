@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# GUI APE link: cosmo-sokol shims (C) + upstream Dear ImGui/ImPlot (C++)
+# + bridge + generated jank C++ + sysroot runtime -> one fat APE.
+#
+# Deliberately no -mtiny (cosmo-sokol's own build uses it): the tiny
+# runtime's GIL'd malloc is wrong for a GC + futures program, and the
+# jank sysroot was built without it.
+#
+# Prereqs: scripts/fetch-gui.sh, sysroot built, GEN_DIR populated by
+#   GEN_DIR=target/gen-gui scripts/emit-cpp.sh app.core
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ROOT="$PWD"
+SYSROOT="${SYSROOT:-$ROOT/.cosmo-sysroot}"
+GEN_DIR="${GEN_DIR:-$ROOT/target/gen-gui}"
+BUILD_DIR="${BUILD_DIR:-$ROOT/target/gui-obj}"
+OUT_BIN="${OUT_BIN:-$ROOT/target/jank-implot.com}"
+JANK_SRC_DIR="${JANK_SRC_DIR:-$ROOT/vendor/clojurenative}"
+CR="$JANK_SRC_DIR/compiler+runtime"
+GUI="$ROOT/vendor/gui"
+CS="$GUI/cosmo-sokol"
+export TMPDIR="${TMPDIR:-$ROOT/target/tmp}"
+mkdir -p "$BUILD_DIR/.aarch64" "$TMPDIR" "$(dirname "$OUT_BIN")"
+
+if ! command -v cosmoc++ >/dev/null && [[ -x "$ROOT/.toolchain/cosmocc/bin/cosmoc++" ]]; then
+  export PATH="$ROOT/.toolchain/cosmocc/bin:$PATH"
+fi
+COSMO_HOME="$(dirname "$(dirname "$(command -v cosmocc)")")"
+BINDIR="$(dirname "$(command -v cosmoc++)")"
+OPT="${JANK_COSMO_OPT:--O1}"
+
+# Incremental: skip when object pair is newer than source. Header changes
+# are not tracked; rm -rf "$BUILD_DIR" to force.
+fresh() { [[ -f "$2" && -f "$BUILD_DIR/.aarch64/$(basename "$2")" && "$2" -nt "$1" ]]; }
+
+compile_c() { # src obj extra-flags...
+  local src="$1" obj="$2"; shift 2
+  fresh "$src" "$obj" && { echo "  cached $src"; return; }
+  echo "  $src"
+  if [[ -n "${SEQUENTIAL:-}" ]]; then
+    "$BINDIR/x86_64-unknown-cosmo-cc" -U__linux__ "$OPT" -mcosmo -w "$@" -c "$src" -o "$obj"
+    "$BINDIR/aarch64-unknown-cosmo-cc" -U__linux__ "$OPT" -mcosmo -w "$@" \
+      -c "$src" -o "$BUILD_DIR/.aarch64/$(basename "$obj")"
+  else
+    cosmocc "$OPT" -mcosmo -w "$@" -c "$src" -o "$obj"
+  fi
+}
+
+GUI_INCLUDES=(-I"$GUI/sokol" -I"$GUI/imgui" -I"$GUI/implot" -I"$ROOT/cpp" -I"$GEN_DIR")
+JANK_INCLUDES=(
+  -I"$CR/include/cpp" -I"$CR/third-party/nanobench/include"
+  -I"$CR/third-party/folly" -I"$CR/third-party/bdwgc/include"
+  -I"$CR/third-party/immer" -I"$CR/third-party/zip/src"
+  -I"$CR/third-party/cpptrace/include"
+  -I"$CR/third-party/boost-preprocessor/include"
+  -I"$CR/third-party/boost-multiprecision/include"
+  -I"$CR/third-party/boost-process/include"
+  -I"$CR/third-party/stduuid/include" -I"$CR/third-party/json/include"
+  -I"$ROOT/cpp/stubs"
+)
+JANK_DEFS=(
+  -DGC_THREADS -DPOINTER_MASK=0x0000FFFFFFFFFFFF
+  -DIMMER_HAS_LIBGC=1 -DIMMER_TAGGED_NODE=0 -DHAVE_CXX14=1
+  -DFOLLY_HAVE_JEMALLOC=0 -DFOLLY_HAVE_TCMALLOC=0
+  -DFOLLY_ASSUME_NO_JEMALLOC=1 -DFOLLY_ASSUME_NO_TCMALLOC=1
+  -DCPPTRACE_STATIC_DEFINE -DJANK_CLANG_MAJOR_VERSION='"23"' -DNDEBUG
+)
+
+compile_cxx() { # src obj extra-flags...
+  local src="$1" obj="$2"; shift 2
+  fresh "$src" "$obj" && { echo "  cached $src"; return; }
+  echo "  $src"
+  if [[ -n "${SEQUENTIAL:-}" ]]; then
+    "$BINDIR/x86_64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 "$OPT" -w \
+      -frtti -fexceptions "$@" -c "$src" -o "$obj"
+    "$BINDIR/aarch64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 "$OPT" -w \
+      -frtti -fexceptions "$@" -c "$src" -o "$BUILD_DIR/.aarch64/$(basename "$obj")"
+  else
+    cosmoc++ -std=gnu++20 "$OPT" -w -frtti -fexceptions "$@" -c "$src" -o "$obj"
+  fi
+}
+
+objs=()
+add() { objs+=("$1"); }
+
+# cosmo-sokol platform shims (C). Flags mirror its build script minus -mtiny.
+SOKOL_FLAGS=(-I"$GUI/sokol" -I"$GUI/imgui")
+compile_c "$CS/shims/sokol/sokol_windows.c" "$BUILD_DIR/sokol_windows.o" \
+  "${SOKOL_FLAGS[@]}" -I"$CS/shims/win32" -I"$COSMO_HOME/include/libc/nt"
+add "$BUILD_DIR/sokol_windows.o"
+compile_c "$CS/shims/sokol/sokol_linux.c" "$BUILD_DIR/sokol_linux.o" \
+  "${SOKOL_FLAGS[@]}" -I"$CS/shims/linux"
+add "$BUILD_DIR/sokol_linux.o"
+compile_c "$CS/shims/sokol/sokol_macos.c" "$BUILD_DIR/sokol_macos.o" "${SOKOL_FLAGS[@]}"
+add "$BUILD_DIR/sokol_macos.o"
+compile_c "$CS/shims/sokol/sokol_shared.c" "$BUILD_DIR/sokol_shared.o" "${SOKOL_FLAGS[@]}"
+add "$BUILD_DIR/sokol_shared.o"
+compile_c "$CS/shims/sokol/sokol_cosmo.c" "$BUILD_DIR/sokol_cosmo.o" "${SOKOL_FLAGS[@]}"
+add "$BUILD_DIR/sokol_cosmo.o"
+compile_c "$CS/shims/linux/gl.c" "$BUILD_DIR/gl.o" "${SOKOL_FLAGS[@]}" -I"$CS/shims/linux"
+add "$BUILD_DIR/gl.o"
+compile_c "$CS/shims/linux/x11.c" "$BUILD_DIR/x11.o" "${SOKOL_FLAGS[@]}" -I"$CS/shims/linux"
+add "$BUILD_DIR/x11.o"
+compile_c "$CS/nvapi/nvapi.c" "$BUILD_DIR/nvapi.o" \
+  "${SOKOL_FLAGS[@]}" -I"$CS/shims/win32" -I"$COSMO_HOME/include/libc/nt" -I"$CS/nvapi"
+add "$BUILD_DIR/nvapi.o"
+compile_c "$CS/win32_tweaks.c" "$BUILD_DIR/win32_tweaks.o" \
+  "${SOKOL_FLAGS[@]}" -I"$CS/shims/win32" -I"$COSMO_HOME/include/libc/nt"
+add "$BUILD_DIR/win32_tweaks.o"
+
+# Upstream Dear ImGui + ImPlot (C++, no cimgui).
+for src in "$GUI/imgui/imgui.cpp" "$GUI/imgui/imgui_draw.cpp" \
+           "$GUI/imgui/imgui_tables.cpp" "$GUI/imgui/imgui_widgets.cpp" \
+           "$GUI/implot/implot.cpp" "$GUI/implot/implot_items.cpp"; do
+  obj="$BUILD_DIR/$(basename "${src%.cpp}").o"
+  compile_cxx "$src" "$obj" "${GUI_INCLUDES[@]}"
+  add "$obj"
+done
+
+# Bridge + GUI main + open_memstream shim.
+compile_cxx cpp/plot_bridge.cpp "$BUILD_DIR/plot_bridge.o" "${GUI_INCLUDES[@]}"
+add "$BUILD_DIR/plot_bridge.o"
+compile_cxx cpp/gui_main.cpp "$BUILD_DIR/gui_main.o" \
+  "${GUI_INCLUDES[@]}" "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" \
+  -include "$ROOT/cpp/cosmo_shim.hpp"
+add "$BUILD_DIR/gui_main.o"
+compile_cxx cpp/open_memstream.cpp "$BUILD_DIR/open_memstream.o" \
+  "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" -include "$ROOT/cpp/cosmo_shim.hpp"
+add "$BUILD_DIR/open_memstream.o"
+
+# Generated jank C++ (clojure.core + app.core).
+while IFS= read -r src; do
+  obj="$BUILD_DIR/gen_$(echo "${src#"$GEN_DIR"/}" | tr '/' '_').o"
+  compile_cxx "$src" "$obj" \
+    "${GUI_INCLUDES[@]}" "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" \
+    -include "$ROOT/cpp/cosmo_shim.hpp"
+  add "$obj"
+done < <(find "$GEN_DIR" -name '*.cpp' | sort)
+
+cosmoc++ "${objs[@]}" -Wl,--wrap=fflush -Wl,--wrap=fclose \
+  -Wl,--whole-archive "$SYSROOT/lib/libjank-static-runtime.a" -Wl,--no-whole-archive \
+  "$SYSROOT/lib/libcpptrace.a" "$SYSROOT/lib/libgctba.a" "$SYSROOT/lib/libgc.a" \
+  -lpthread -lm -o "$OUT_BIN"
+echo "Built APE binary: $OUT_BIN ($(du -h "$OUT_BIN" | cut -f1))"

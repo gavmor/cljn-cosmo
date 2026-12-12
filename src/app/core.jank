@@ -1,5 +1,19 @@
 (ns app.core
-  (:include "plot_bridge.hpp"))
+  (:include "plot_bridge.hpp")
+  ;; Destructure the C++ surface on import: std::sin and ui::* become
+  ;; plain Clojure names. This is jank's intended idiom for native
+  ;; symbols (book: cpp-interop/cpp-ns), the analogue of :refer.
+  (:refer-global :rename {std.sin sin
+                          ui.begin_window begin-window
+                          ui.end_window end-window
+                          ui.text text
+                          ui.slider_double slider
+                          ui.series_clear series-clear!
+                          ui.series_push series-push!
+                          ui.begin_plot begin-plot
+                          ui.plot_line plot-line
+                          ui.end_plot end-plot
+                          gui_elapsed_seconds elapsed-seconds}))
 
 ;; State lives in Clojure; the bridge only draws. draw-frame! is called
 ;; from C++ once per frame; elapsed seconds come from the bridge clock.
@@ -8,25 +22,25 @@
 (defn- series-points [{:keys [amplitude frequency]} t]
   (map (fn [i]
          (let [x (* i 0.05)]
-           [x (* amplitude (cpp/std.sin (+ (* frequency x) t)))]))
+           [x (* amplitude (sin (+ (* frequency x) t)))]))
        (range 256)))
 
 (defn draw-frame! []
   (swap! state update :frames inc)
-  (let [t (cpp/gui_elapsed_seconds)
+  (let [t (elapsed-seconds)
         {:keys [amplitude frequency frames]} @state]
-    (when (cpp/ui.begin_window "jank + ImGui + ImPlot")
-      (cpp/ui.text (str "frame " frames "  t=" (int t) "s"))
+    (when (begin-window "jank + ImGui + ImPlot")
+      (text (str "frame " frames "  t=" (int t) "s"))
       (swap! state assoc
-             :amplitude (cpp/ui.slider_double "amplitude" amplitude 0.1 2.0)
-             :frequency (cpp/ui.slider_double "frequency" frequency 0.1 4.0))
-      (cpp/ui.series_clear)
+             :amplitude (slider "amplitude" amplitude 0.1 2.0)
+             :frequency (slider "frequency" frequency 0.1 4.0))
+      (series-clear!)
       (doseq [[x y] (series-points @state t)]
-        (cpp/ui.series_push x y))
-      (when (cpp/ui.begin_plot "sin")
-        (cpp/ui.plot_line "amplitude*sin(frequency*x + t)")
-        (cpp/ui.end_plot)))
-    (cpp/ui.end_window)))
+        (series-push! x y))
+      (when (begin-plot "sin")
+        (plot-line "amplitude*sin(frequency*x + t)")
+        (end-plot)))
+    (end-window)))
 
 (defn -main [& args]
   (println "app.core loaded; GUI entry is cpp/gui_main.cpp"))

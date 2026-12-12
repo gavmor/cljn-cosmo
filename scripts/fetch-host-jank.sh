@@ -37,7 +37,7 @@ echo "${sha256}  ${deb}" | sha256sum -c -
 mkdir -p "$DEST"
 dpkg-deb -x "$deb" "$DEST"
 rm -f "$deb"
-if ! "$DEST/usr/local/bin/jank" --help >/dev/null; then
+if ! "$DEST/usr/local/bin/jank" print-binary-version >/dev/null; then
   echo "host jank failed to run; missing shared libraries:" >&2
   ldd "$DEST/usr/local/bin/jank" 2>&1 | grep "not found" >&2 || true
   exit 1

@@ -1,0 +1,111 @@
+name: release
+
+# Every green main gets a release: build both APE binaries, smoke-test
+# them, and publish target/*.com as release assets. A red build or a
+# failed smoke test publishes nothing.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      SEQUENTIAL: "1"
+      JOBS: "2"
+      JANK_COSMO_OPT: "-O1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libstdc++-14-dev gcc-14 g++-14 \
+            xvfb libx11-6 libxi6 libxcursor1 libgl1
+
+      - name: Install mise + pinned toolchain
+        uses: jdx/mise-action@v2
+        with:
+          install: true
+          cache: true
+
+      # Sysroot objects are mtime-cached by build_runtime.py; vendor and
+      # host-jank are pinned, so cache all three together.
+      - name: Cache sysroot, vendor, host jank
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cosmo-sysroot
+            vendor
+            .toolchain/host-jank
+          key: sysroot-${{ hashFiles('mise.toml', 'scripts/fetch-*.sh', 'scripts/build-sysroot.sh', 'scripts/build_runtime.py', 'scripts/patch-vendor.py') }}
+          restore-keys: |
+            sysroot-
+
+      - name: Fetch host jank, vendor, GUI deps
+        run: |
+          mise exec -- ./scripts/fetch-host-jank.sh
+          mise exec -- ./scripts/fetch-vendor.sh
+          mise exec -- ./scripts/fetch-gui.sh
+
+      - name: Build sysroot
+        run: mise exec -- ./scripts/build-sysroot.sh
+
+      - name: Build portable-app.com
+        run: |
+          mise exec -- ./scripts/emit-cpp.sh portable-app.core
+          mise exec -- ./scripts/build-app.sh
+
+      - name: Build jank-implot.com
+        run: |
+          mise exec -- env GEN_DIR=$PWD/target/gen-gui \
+            ./scripts/emit-cpp.sh app.core
+          mise exec -- env GEN_DIR=$PWD/target/gen-gui \
+            BUILD_DIR=$PWD/target/gui-obj \
+            OUT_BIN=$PWD/target/jank-implot.com \
+            ./scripts/build-gui.sh
+
+      - name: Smoke test
+        run: |
+          ./target/portable-app.com CI | tee /tmp/portable.out
+          grep -q "Hello from portable jank on CI!" /tmp/portable.out
+          grep -q "2 + 40 = 42" /tmp/portable.out
+          JANK_GUI_FRAMES=60 timeout 120 xvfb-run -a \
+            -s "-screen 0 1280x800x24" ./target/jank-implot.com \
+            | tee /tmp/gui.out
+          grep -q "gui: 60 frames" /tmp/gui.out
+          head -c 6 target/portable-app.com | grep -q MZqFpD
+          head -c 6 target/jank-implot.com | grep -q MZqFpD
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="main-${GITHUB_SHA::7}"
+          cd target
+          sha256sum portable-app.com jank-implot.com > SHA256SUMS
+          notes="APE binaries from ${GITHUB_SHA} (green main).
+
+          - \`portable-app.com\`: console sample
+          - \`jank-implot.com\`: native Dear ImGui + ImPlot, state in jank
+
+          Fat APE (x86_64 + aarch64). Linux verified in CI (GUI under
+          Xvfb, 60 frames); Windows compiled in; macOS GUI is a stub."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" portable-app.com jank-implot.com \
+              SHA256SUMS --clobber
+          else
+            gh release create "$tag" portable-app.com jank-implot.com \
+              SHA256SUMS --title "$tag" --notes "$notes" --target "$GITHUB_SHA"
+          fi
+          echo "released $tag" >> "$GITHUB_STEP_SUMMARY"

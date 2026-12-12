@@ -34,6 +34,11 @@ mise run gui         # sysroot -> codegen app.core -> jank-implot.com
 JANK_GUI_FRAMES=120 xvfb-run -a ./target/jank-implot.com  # smoke test
 ```
 
+CI (`.github/workflows/release.yml`) builds both binaries on every
+push to `main`, smoke-tests them (console output; GUI 60 frames under
+Xvfb), and publishes `portable-app.com` + `jank-implot.com` +
+`SHA256SUMS` as a `main-<sha7>` GitHub release. Red build, no release.
+
 ![jank + Dear ImGui + ImPlot APE running under Xvfb](docs/jank-implot.png)
 
 The whole GUI program is one jank namespace. State lives in a Clojure

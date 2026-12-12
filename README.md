@@ -34,6 +34,104 @@ mise run gui         # sysroot -> codegen app.core -> jank-implot.com
 JANK_GUI_FRAMES=120 xvfb-run -a ./target/jank-implot.com  # smoke test
 ```
 
+![jank + Dear ImGui + ImPlot APE running under Xvfb](docs/jank-implot.png)
+
+The whole GUI program is one jank namespace. State lives in a Clojure
+atom; sliders write back into it; the series is computed in Clojure
+each frame and pushed across a thin C++ bridge
+(`cpp/plot_bridge.hpp`, the only TU that touches ImGui/ImPlot types):
+
+```clojure
+(ns app.core
+  (:include "plot_bridge.hpp"))
+
+;; State lives in Clojure; the bridge only draws. draw-frame! is called
+;; from C++ once per frame; elapsed seconds come from the bridge clock.
+(def state (atom {:amplitude 1.0 :frequency 1.0 :frames 0}))
+
+(defn- series-points [{:keys [amplitude frequency]} t]
+  (map (fn [i]
+         (let [x (* i 0.05)]
+           [x (* amplitude (cpp/std.sin (+ (* frequency x) t)))]))
+       (range 256)))
+
+(defn draw-frame! []
+  (swap! state update :frames inc)
+  (let [t (cpp/gui_elapsed_seconds)
+        {:keys [amplitude frequency frames]} @state]
+    (when (cpp/ui.begin_window "jank + ImGui + ImPlot")
+      (cpp/ui.text (str "frame " frames "  t=" (int t) "s"))
+      (swap! state assoc
+             :amplitude (cpp/ui.slider_double "amplitude" amplitude 0.1 2.0)
+             :frequency (cpp/ui.slider_double "frequency" frequency 0.1 4.0))
+      (cpp/ui.series_clear)
+      (doseq [[x y] (series-points @state t)]
+        (cpp/ui.series_push x y))
+      (when (cpp/ui.begin_plot "sin")
+        (cpp/ui.plot_line "amplitude*sin(frequency*x + t)")
+        (cpp/ui.end_plot)))
+    (cpp/ui.end_window)))
+
+(defn -main [& args]
+  (println "app.core loaded; GUI entry is cpp/gui_main.cpp"))
+```
+
+```cpp
+// cpp/plot_bridge.hpp (excerpt)
+namespace ui
+{
+bool begin_window(std::string const &title);
+void end_window();
+void text(std::string const &s);
+double slider_double(std::string const &label, double value, double lo, double hi);
+void series_clear();
+void series_push(double x, double y);
+bool begin_plot(std::string const &title);
+void plot_line(std::string const &label);
+void end_plot();
+} // namespace ui
+```
+
+```cpp
+// cpp/gui_main.cpp (excerpt): sokol owns the loop, jank owns the frame.
+// main() runs sapp_run inside the jank_init_static callback so the
+// runtime context stays alive; frame_cb calls app.core/draw-frame!.
+void frame_cb()
+{
+  simgui_frame_desc_t frame{};
+  frame.width = sapp_width();
+  frame.height = sapp_height();
+  frame.delta_time = sapp_frame_duration();
+  frame.dpi_scale = sapp_dpi_scale();
+  simgui_new_frame(&frame);
+
+  elapsed += frame.delta_time;
+  jank_call0(jank_deref(draw_frame_var));
+
+  sg_pass pass{};
+  pass.action = pass_action;
+  pass.swapchain = sglue_swapchain();
+  sg_begin_pass(&pass);
+  simgui_render();
+  sg_end_pass();
+  sg_commit();
+}
+```
+
+The console sample is equally small (`src/portable_app/core.jank`):
+
+```clojure
+(ns portable-app.core)
+
+(defn greet [target]
+  (str "Hello from portable jank on " target "!"))
+
+(defn -main [& args]
+  (let [host (or (first args) "APE / Cosmopolitan")]
+    (println (greet host))
+    (println "2 + 40 =" (+ 2 40))))
+```
+
 The split the design rests on is real, but several names in the original
 scaffold were not. Corrections against upstream @ `ea349dd` (2026-12-12):
 

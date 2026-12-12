@@ -21,6 +21,13 @@ void end_window();
 void text(std::string const &s);
 double slider_double(std::string const &label, double value, double lo, double hi);
 bool button(std::string const &label);
+bool checkbox(std::string const &label, bool value);
+void separator();
+void same_line();
+bool begin_table(std::string const &id, int columns);
+void table_next_row();
+bool table_next_column();
+void end_table();
 
 void series_clear();
 void series_push(double x, double y);

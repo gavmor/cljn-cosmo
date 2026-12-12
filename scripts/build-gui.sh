@@ -118,12 +118,16 @@ for src in "$GUI/imgui/imgui.cpp" "$GUI/imgui/imgui_draw.cpp" \
 done
 
 # Bridge + GUI main + open_memstream shim.
+GUI_ENTRY_NS="${GUI_ENTRY_NS:-app.core}"
+GUI_ENTRY_LOAD_FN="${GUI_ENTRY_LOAD_FN:-jank_load_app_core}"
 compile_cxx cpp/plot_bridge.cpp "$BUILD_DIR/plot_bridge.o" "${GUI_INCLUDES[@]}"
 add "$BUILD_DIR/plot_bridge.o"
-compile_cxx cpp/gui_main.cpp "$BUILD_DIR/gui_main.o" \
+compile_cxx cpp/gui_main.cpp "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}.o" \
   "${GUI_INCLUDES[@]}" "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" \
+  -DJANK_GUI_ENTRY_NS="\"$GUI_ENTRY_NS\"" \
+  -DJANK_GUI_ENTRY_LOAD_FN="$GUI_ENTRY_LOAD_FN" \
   -include "$ROOT/cpp/cosmo_shim.hpp"
-add "$BUILD_DIR/gui_main.o"
+add "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}.o"
 compile_cxx cpp/open_memstream.cpp "$BUILD_DIR/open_memstream.o" \
   "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" -include "$ROOT/cpp/cosmo_shim.hpp"
 add "$BUILD_DIR/open_memstream.o"

@@ -1,7 +1,7 @@
 // GUI entrypoint: sokol_app owns the event loop, jank owns the frame.
 // main() enters jank_init_static and runs sapp_run inside its callback so
 // the jank runtime context stays alive for the whole loop; frame_cb calls
-// app.core/draw-frame! once per frame. All GUI/GL work stays on this
+// <entry-ns>/draw-frame! once per frame. All GUI/GL work stays on this
 // thread (cosmo_dlopen TLS hazards on worker threads).
 //
 // Headless smoke test: JANK_GUI_FRAMES=N quits after N frames and prints
@@ -27,7 +27,13 @@
 #define JANK_MODULE(ns, load_fn) extern "C" void load_fn();
 #include "modules.inc"
 #undef JANK_MODULE
-extern "C" void jank_load_app_core();
+#ifndef JANK_GUI_ENTRY_NS
+#define JANK_GUI_ENTRY_NS "app.core"
+#endif
+#ifndef JANK_GUI_ENTRY_LOAD_FN
+#define JANK_GUI_ENTRY_LOAD_FN jank_load_app_core
+#endif
+extern "C" void JANK_GUI_ENTRY_LOAD_FN();
 
 namespace
 {
@@ -114,8 +120,8 @@ int main(int argc, char const **argv)
 #define JANK_MODULE(ns, load_fn) jank_module_register(ns, &load_fn);
 #include "modules.inc"
 #undef JANK_MODULE
-    jank_load_app_core();
-    draw_frame_var = jank_var_intern_c("app.core", "draw-frame!");
+    JANK_GUI_ENTRY_LOAD_FN();
+    draw_frame_var = jank_var_intern_c(JANK_GUI_ENTRY_NS, "draw-frame!");
 
     sapp_desc desc{};
     desc.init_cb = init_cb;

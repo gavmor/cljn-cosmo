@@ -19,7 +19,7 @@ fetch() { # name url ref
   echo "$1 $(git -C "$dir" rev-parse --short HEAD)"
 }
 
-fetch cosmo-sokol https://github.com/gavmor/cosmo-sokol 422dceff05b34e486704a1f876e86f31b4b2600a
+fetch cosmo-sokol https://github.com/gavmor/cosmo-sokol 027e45b6300b4bd7f1e60330fc99d9a2eb6b89f2
 fetch sokol https://github.com/floooh/sokol eaa1ca79a4004750e58cb51e0100d27f23e3e1ff
 fetch imgui https://github.com/ocornut/imgui f401021d5a5d56fe2304056c391e78f81c8d4b8f
 fetch implot https://github.com/epezent/implot v0.17

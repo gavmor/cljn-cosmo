@@ -30,8 +30,15 @@ BINDIR="$(dirname "$(command -v cosmoc++)")"
 OPT="${JANK_COSMO_OPT:--O1}"
 
 # Incremental: skip when object pair is newer than source. Header changes
-# are not tracked; rm -rf "$BUILD_DIR" to force.
-fresh() { [[ -f "$2" && -f "$BUILD_DIR/.aarch64/$(basename "$2")" && "$2" -nt "$1" ]]; }
+# are not tracked; rm -rf "$BUILD_DIR" to force. gui_main.cpp includes
+# $GEN_DIR/modules.inc, so its object also depends on that file: adding a
+# namespace must not serve a gui_main.o with stale module registration.
+fresh() {
+  [[ -f "$2" && -f "$BUILD_DIR/.aarch64/$(basename "$2")" && "$2" -nt "$1" ]] || return 1
+  if [[ "$1" == "cpp/gui_main.cpp" && -f "$GEN_DIR/modules.inc" ]]; then
+    [[ "$2" -nt "$GEN_DIR/modules.inc" ]] || return 1
+  fi
+}
 
 compile_c() { # src obj extra-flags...
   local src="$1" obj="$2"; shift 2

@@ -98,8 +98,15 @@ add "$BUILD_DIR/sokol_windows.o"
 compile_c "$CS/shims/sokol/sokol_linux.c" "$BUILD_DIR/sokol_linux.o" \
   "${SOKOL_FLAGS[@]}" -I"$CS/shims/linux"
 add "$BUILD_DIR/sokol_linux.o"
-compile_c "$CS/shims/sokol/sokol_macos.c" "$BUILD_DIR/sokol_macos.o" "${SOKOL_FLAGS[@]}"
+compile_c "$CS/shims/sokol/sokol_macos.c" "$BUILD_DIR/sokol_macos.o" \
+  "${SOKOL_FLAGS[@]}" -I"$CS/shims/macos" -I"$CS/shims/linux"
 add "$BUILD_DIR/sokol_macos.o"
+compile_c "$CS/shims/sokol/sokol_macos_gfx.c" "$BUILD_DIR/sokol_macos_gfx.o" \
+  "${SOKOL_FLAGS[@]}" -I"$CS/shims/macos" -I"$CS/shims/linux"
+add "$BUILD_DIR/sokol_macos_gfx.o"
+compile_c "$CS/shims/macos/objc_runtime.c" "$BUILD_DIR/objc_runtime.o" \
+  "${SOKOL_FLAGS[@]}" -I"$CS/shims/macos"
+add "$BUILD_DIR/objc_runtime.o"
 compile_c "$CS/shims/sokol/sokol_shared.c" "$BUILD_DIR/sokol_shared.o" "${SOKOL_FLAGS[@]}"
 add "$BUILD_DIR/sokol_shared.o"
 compile_c "$CS/shims/sokol/sokol_cosmo.c" "$BUILD_DIR/sokol_cosmo.o" "${SOKOL_FLAGS[@]}"

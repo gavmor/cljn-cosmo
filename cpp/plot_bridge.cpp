@@ -43,6 +43,44 @@ bool button(std::string const &label)
   return ImGui::Button(label.c_str());
 }
 
+bool checkbox(std::string const &label, bool value)
+{
+  auto v = value;
+  ImGui::Checkbox(label.c_str(), &v);
+  return v;
+}
+
+void separator()
+{
+  ImGui::Separator();
+}
+
+void same_line()
+{
+  ImGui::SameLine();
+}
+
+bool begin_table(std::string const &id, int columns)
+{
+  return ImGui::BeginTable(id.c_str(), columns,
+                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg);
+}
+
+void table_next_row()
+{
+  ImGui::TableNextRow();
+}
+
+bool table_next_column()
+{
+  return ImGui::TableNextColumn();
+}
+
+void end_table()
+{
+  ImGui::EndTable();
+}
+
 void series_clear()
 {
   series_x.clear();

@@ -14,6 +14,12 @@ std::vector<double> series_y;
 namespace ui
 {
 
+void set_light_style()
+{
+  ImGui::StyleColorsLight();
+  ImPlot::StyleColorsLight();
+}
+
 bool begin_window(std::string const &title)
 {
   ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_FirstUseEver);

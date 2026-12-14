@@ -16,6 +16,7 @@ extern "C" double gui_elapsed_seconds();
 namespace ui
 {
 
+void set_light_style();
 bool begin_window(std::string const &title);
 void end_window();
 void text(std::string const &s);

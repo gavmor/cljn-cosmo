@@ -1,4 +1,4 @@
-# jank-cosmo
+# cljn-cosmo
 
 AOT-compile a [jank](https://jank-lang.org/) program (renamed
 **ClojureNative** 2026-12-11; binary/extension are still `jank`/`.jank`

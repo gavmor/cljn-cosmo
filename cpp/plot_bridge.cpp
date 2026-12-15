@@ -1,6 +1,7 @@
 #include "plot_bridge.hpp"
 
 #include "imgui.h"
+#include "imnodes.h"
 #include "implot.h"
 
 #include <vector>
@@ -41,6 +42,34 @@ double slider_double(std::string const &label, double value, double lo, double h
 bool button(std::string const &label)
 {
   return ImGui::Button(label.c_str());
+}
+
+void nodes_begin() { ImNodes::BeginNodeEditor(); }
+void nodes_end() { ImNodes::EndNodeEditor(); }
+void node_begin(int id, std::string const &title, double x, double y)
+{
+  ImNodes::SetNodeGridSpacePos(id, ImVec2((float)x, (float)y));
+  ImNodes::BeginNode(id);
+  ImNodes::BeginNodeTitleBar();
+  ImGui::TextUnformatted(title.c_str());
+  ImNodes::EndNodeTitleBar();
+}
+void node_end() { ImNodes::EndNode(); }
+void node_input(int attr_id, std::string const &label)
+{
+  ImNodes::BeginInputAttribute(attr_id);
+  ImGui::TextUnformatted(label.c_str());
+  ImNodes::EndInputAttribute();
+}
+void node_output(int attr_id, std::string const &label)
+{
+  ImNodes::BeginOutputAttribute(attr_id);
+  ImGui::TextUnformatted(label.c_str());
+  ImNodes::EndOutputAttribute();
+}
+void node_link(int link_id, int from_attr, int to_attr)
+{
+  ImNodes::Link(link_id, from_attr, to_attr);
 }
 
 bool checkbox(std::string const &label, bool value)

@@ -14,6 +14,7 @@
 #include "sokol_log.h"
 
 #include "imgui.h"
+#include "imnodes.h"
 #include "implot.h"
 #define SOKOL_IMGUI_IMPL
 #include "util/sokol_imgui.h"
@@ -56,6 +57,7 @@ void init_cb()
 
   // ImPlot context after simgui_setup creates the ImGui context.
   ImPlot::CreateContext();
+  ImNodes::CreateContext();
 
   pass_action.colors[0].load_action = SG_LOADACTION_CLEAR;
   pass_action.colors[0].clear_value = { 0.10f, 0.11f, 0.13f, 1.0f };
@@ -96,6 +98,7 @@ void event_cb(sapp_event const *ev)
 void cleanup_cb()
 {
   std::printf("gui: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
+  ImNodes::DestroyContext();
   ImPlot::DestroyContext();
   simgui_shutdown();
   sg_shutdown();

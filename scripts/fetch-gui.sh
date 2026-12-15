@@ -5,6 +5,7 @@
 # imgui:       1.91.5, pin from cosmo-sokol's cimgui submodule (we drop
 #              cimgui itself and compile upstream C++ ImGui directly)
 # implot:      v0.17
+# imnodes:     Nelarius/imnodes, MIT, dependency-free node editor
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$ROOT/vendor/gui"
@@ -23,3 +24,4 @@ fetch cosmo-sokol https://github.com/gavmor/cosmo-sokol 027e45b6300b4bd7f1e60330
 fetch sokol https://github.com/floooh/sokol eaa1ca79a4004750e58cb51e0100d27f23e3e1ff
 fetch imgui https://github.com/ocornut/imgui f401021d5a5d56fe2304056c391e78f81c8d4b8f
 fetch implot https://github.com/epezent/implot v0.17
+fetch imnodes https://github.com/Nelarius/imnodes 2d0c280b07b2f62b120034811cc6e41251673961

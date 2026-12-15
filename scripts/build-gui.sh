@@ -53,7 +53,7 @@ compile_c() { # src obj extra-flags...
   fi
 }
 
-GUI_INCLUDES=(-I"$GUI/sokol" -I"$GUI/imgui" -I"$GUI/implot" -I"$GUI/imnodes" -I"$ROOT/cpp" -I"$GEN_DIR")
+GUI_INCLUDES=(-I"$GUI/sokol" -I"$GUI/imgui" -I"$GUI/implot" -I"$GUI/imnodes" -I"$GUI/imsearch" -I"$GUI/imgui-knobs" -I"$GUI/imgui-toggle" -I"$ROOT/cpp" -I"$GEN_DIR")
 JANK_INCLUDES=(
   -I"$CR/include/cpp" -I"$CR/third-party/nanobench/include"
   -I"$CR/third-party/folly" -I"$CR/third-party/bdwgc/include"
@@ -125,7 +125,7 @@ add "$BUILD_DIR/win32_tweaks.o"
 # Upstream Dear ImGui + ImPlot (C++, no cimgui).
 for src in "$GUI/imgui/imgui.cpp" "$GUI/imgui/imgui_draw.cpp" \
            "$GUI/imgui/imgui_tables.cpp" "$GUI/imgui/imgui_widgets.cpp" \
-           "$GUI/implot/implot.cpp" "$GUI/implot/implot_items.cpp" "$GUI/imnodes/imnodes.cpp"; do
+           "$GUI/implot/implot.cpp" "$GUI/implot/implot_items.cpp" "$GUI/imnodes/imnodes.cpp" "$GUI/imsearch/imsearch.cpp" "$GUI/imgui-knobs/imgui-knobs.cpp" "$GUI/imgui-toggle/imgui_toggle.cpp" "$GUI/imgui-toggle/imgui_toggle_palette.cpp" "$GUI/imgui-toggle/imgui_toggle_presets.cpp" "$GUI/imgui-toggle/imgui_toggle_renderer.cpp"; do
   obj="$BUILD_DIR/$(basename "${src%.cpp}").o"
   compile_cxx "$src" "$obj" "${GUI_INCLUDES[@]}"
   add "$obj"

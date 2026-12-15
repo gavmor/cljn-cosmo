@@ -1,6 +1,10 @@
 #include "plot_bridge.hpp"
 
 #include "imgui.h"
+#include "imnodes.h"
+#include "imsearch.h"
+#include "imgui-knobs.h"
+#include "imgui_toggle.h"
 #include "implot.h"
 
 #include <vector>
@@ -41,6 +45,93 @@ double slider_double(std::string const &label, double value, double lo, double h
 bool button(std::string const &label)
 {
   return ImGui::Button(label.c_str());
+}
+
+void nodes_begin() { ImNodes::BeginNodeEditor(); }
+void nodes_end() { ImNodes::EndNodeEditor(); }
+void node_begin(int id, std::string const &title, double x, double y)
+{
+  ImNodes::SetNodeGridSpacePos(id, ImVec2((float)x, (float)y));
+  ImNodes::BeginNode(id);
+  ImNodes::BeginNodeTitleBar();
+  ImGui::TextUnformatted(title.c_str());
+  ImNodes::EndNodeTitleBar();
+}
+void node_end() { ImNodes::EndNode(); }
+void node_input(int attr_id, std::string const &label)
+{
+  ImNodes::BeginInputAttribute(attr_id);
+  ImGui::TextUnformatted(label.c_str());
+  ImNodes::EndInputAttribute();
+}
+void node_output(int attr_id, std::string const &label)
+{
+  ImNodes::BeginOutputAttribute(attr_id);
+  ImGui::TextUnformatted(label.c_str());
+  ImNodes::EndOutputAttribute();
+}
+void node_link(int link_id, int from_attr, int to_attr)
+{
+  ImNodes::Link(link_id, from_attr, to_attr);
+}
+
+std::string combo_search(std::string const &label, std::string const &current,
+                         std::string const &options_csv)
+{
+  std::string selected = current;
+  std::vector<std::string> options;
+  std::string cur;
+  for (char ch : options_csv)
+  {
+    if (ch == ',') { options.push_back(cur); cur.clear(); }
+    else cur += ch;
+  }
+  if (!cur.empty()) options.push_back(cur);
+  if (ImGui::BeginCombo(label.c_str(), current.c_str()))
+  {
+    ImGui::PushID(label.c_str());
+    if (ImSearch::BeginSearch())
+    {
+      ImSearch::SearchBar();
+      for (auto const &opt : options)
+      {
+        ImSearch::SearchableItem(opt.c_str(), [&](const char *name) {
+          if (ImGui::Selectable(name, selected == name))
+            selected = name;
+        });
+      }
+      ImSearch::EndSearch();
+    }
+    ImGui::PopID();
+    ImGui::EndCombo();
+  }
+  return selected;
+}
+
+double knob(std::string const &label, double value, double lo, double hi)
+{
+  float v = (float)value;
+  ImGuiKnobs::Knob(label.c_str(), &v, (float)lo, (float)hi, 0.0f, "%.2f",
+                   ImGuiKnobVariant_Tick, 0.0f,
+                   ImGuiKnobFlags_ValueTooltip | ImGuiKnobFlags_DragHorizontal);
+  return v;
+}
+
+bool toggle(std::string const &label, bool value)
+{
+  ImGui::Toggle(label.c_str(), &value);
+  return value;
+}
+
+void tooltip(std::string const &text)
+{
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", text.c_str());
+}
+
+void progress(double fraction, std::string const &label)
+{
+  ImGui::ProgressBar((float)fraction, ImVec2(-1, 0), label.c_str());
 }
 
 bool checkbox(std::string const &label, bool value)

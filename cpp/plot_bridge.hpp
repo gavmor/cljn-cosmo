@@ -22,6 +22,7 @@ void text(std::string const &s);
 double slider_double(std::string const &label, double value, double lo, double hi);
 bool button(std::string const &label);
 bool checkbox(std::string const &label, bool value);
+std::string input_text(std::string const &label, std::string const &initial);
 void separator();
 void same_line();
 bool begin_table(std::string const &id, int columns);

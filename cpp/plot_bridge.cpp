@@ -3,6 +3,8 @@
 #include "imgui.h"
 #include "implot.h"
 
+#include <cstring>
+#include <map>
 #include <vector>
 
 namespace
@@ -41,6 +43,16 @@ double slider_double(std::string const &label, double value, double lo, double h
 bool button(std::string const &label)
 {
   return ImGui::Button(label.c_str());
+}
+
+std::string input_text(std::string const &label, std::string const &initial)
+{
+  static std::map<std::string, std::array<char, 256>> buffers;
+  auto &buf = buffers[label];
+  if (buf[0] == '\0' && !initial.empty())
+    std::strncpy(buf.data(), initial.c_str(), buf.size() - 1);
+  ImGui::InputText(label.c_str(), buf.data(), buf.size());
+  return std::string(buf.data());
 }
 
 bool checkbox(std::string const &label, bool value)

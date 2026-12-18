@@ -10,7 +10,7 @@ cmake = "3.31.6"
 ninja = "1.12.1"
 # cosmocc zip unpacks to top-level bin/, include/, lib/ ... (no nested dir),
 # so no strip_components. bin_path is explicit so mise puts bin/ on PATH.
-"http:cosmocc" = { version = "4.0.2", url = "https://cosmo.zip/pub/cosmocc/cosmocc-{{version}}.zip", bin_path = "bin" }
+"http:cosmocc" = { version = "5.1.0", url = "https://cosmo.zip/pub/cosmocc/cosmocc-{{version}}.zip", bin_path = "bin" }
 
 [env]
 SYSROOT = "{{config_root}}/.cosmo-sysroot"

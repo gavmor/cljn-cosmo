@@ -187,7 +187,7 @@ src/portable_app/core.jank sample app
 
 ```sh
 mise trust
-mise install        # cosmocc 4.0.2 + cmake, on PATH inside the repo
+mise install        # cosmocc 5.1.0 + cmake, on PATH inside the repo
 mise run fetch      # host jank + vendored clojurenative
 mise run build      # sysroot -> codegen -> APE link
 ./target/portable-app.com

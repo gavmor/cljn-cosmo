@@ -93,7 +93,7 @@ add() { objs+=("$1"); }
 # cosmo-sokol platform shims (C). Flags mirror its build script minus -mtiny.
 SOKOL_FLAGS=(-I"$GUI/sokol" -I"$GUI/imgui")
 compile_c "$CS/shims/sokol/sokol_windows.c" "$BUILD_DIR/sokol_windows.o" \
-  "${SOKOL_FLAGS[@]}" -I"$CS/shims/win32" -I"$COSMO_HOME/include/libc/nt"
+  "${SOKOL_FLAGS[@]}" -I"$CS/shims/win32" -I"$COSMO_HOME/include/libc/nt" -std=gnu23 # cosmocc 5.x sid.h duplicate struct; C23 permits
 add "$BUILD_DIR/sokol_windows.o"
 compile_c "$CS/shims/sokol/sokol_linux.c" "$BUILD_DIR/sokol_linux.o" \
   "${SOKOL_FLAGS[@]}" -I"$CS/shims/linux"
@@ -116,10 +116,10 @@ add "$BUILD_DIR/gl.o"
 compile_c "$CS/shims/linux/x11.c" "$BUILD_DIR/x11.o" "${SOKOL_FLAGS[@]}" -I"$CS/shims/linux"
 add "$BUILD_DIR/x11.o"
 compile_c "$CS/nvapi/nvapi.c" "$BUILD_DIR/nvapi.o" \
-  "${SOKOL_FLAGS[@]}" -I"$CS/shims/win32" -I"$COSMO_HOME/include/libc/nt" -I"$CS/nvapi"
+  "${SOKOL_FLAGS[@]}" -I"$CS/shims/win32" -I"$COSMO_HOME/include/libc/nt" -std=gnu23 # cosmocc 5.x sid.h duplicate struct; C23 permits -I"$CS/nvapi"
 add "$BUILD_DIR/nvapi.o"
 compile_c "$CS/win32_tweaks.c" "$BUILD_DIR/win32_tweaks.o" \
-  "${SOKOL_FLAGS[@]}" -I"$CS/shims/win32" -I"$COSMO_HOME/include/libc/nt"
+  "${SOKOL_FLAGS[@]}" -I"$CS/shims/win32" -I"$COSMO_HOME/include/libc/nt" -std=gnu23 # cosmocc 5.x sid.h duplicate struct; C23 permits
 add "$BUILD_DIR/win32_tweaks.o"
 
 # Upstream Dear ImGui + ImPlot (C++, no cimgui).

@@ -48,9 +48,7 @@ jobs:
             .cosmo-sysroot
             vendor
             .toolchain/host-jank
-          key: sysroot-${{ hashFiles('mise.toml', 'scripts/fetch-*.sh', 'scripts/build-sysroot.sh', 'scripts/build_runtime.py', 'scripts/patch-vendor.py') }}
-          restore-keys: |
-            sysroot-
+          key: sysroot-v2-${{ hashFiles('mise.toml', 'scripts/fetch-*.sh', 'scripts/build-sysroot.sh', 'scripts/build_runtime.py', 'scripts/patch-vendor.py') }}
 
       - name: Fetch host jank, vendor, GUI deps
         run: |

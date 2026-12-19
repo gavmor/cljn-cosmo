@@ -8,6 +8,8 @@
 // target/gen-cpp/modules.inc (one JANK_MODULE("ns", jank_load_ns) per
 // generated .cpp), so this file does not hardcode namespace names.
 #include <jank/c_api.h>
+#include <cstdio>
+#include <unistd.h>
 
 #define JANK_MODULE(ns, load_fn) extern "C" void load_fn();
 #include "modules.inc"
@@ -38,5 +40,10 @@ int main(int argc, char const **argv)
     jank_call2(jank_deref(apply), jank_deref(main_var), command_line_args);
     return 0;
   };
-  return jank_init_static(argc, argv, /*init_default_ctx=*/1, fn);
+  int const rc = jank_init_static(argc, argv, /*init_default_ctx=*/1, fn);
+  // cosmocc 5.1 + fresh sysroot: static teardown segfaults after -main
+  // returns (reproduced rules.com validate: prints, then SIGSEGV).
+  // Flush and _Exit, skipping atexit/GC teardown.
+  std::fflush(nullptr);
+  _Exit(rc);
 }

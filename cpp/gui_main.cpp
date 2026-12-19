@@ -26,6 +26,7 @@
 #include <jank/c_api.h>
 
 #include <cstdio>
+#include <unistd.h>
 #include <cstdlib>
 #include <cstring>
 
@@ -152,5 +153,9 @@ int main(int argc, char const **argv)
     sapp_run(&desc);
     return 0;
   };
-  return jank_init_static(argc, argv, /*init_default_ctx=*/1, fn);
+  int const rc = jank_init_static(argc, argv, /*init_default_ctx=*/1, fn);
+  // Same cosmocc 5.1 teardown segfault as ape_main (Windows GUI:
+  // frames print, then SIGSEGV in static teardown). Skip it.
+  std::fflush(nullptr);
+  _Exit(rc);
 }

@@ -1,0 +1,37 @@
+(ns kit.manifest-test
+  (:require [kit.manifest :as manifest]))
+
+(defn check [label expected actual]
+  (println (if (= expected actual) "ok  " "FAIL") label
+           (when (not= expected actual)
+             (str "expected " (pr-str expected) " got " (pr-str actual))))
+  (= expected actual))
+
+(def good {:app/name "x" :kit/version manifest/kit-version
+           :binaries [{:name "a" :kind :console :entry 'a.core}
+                      {:name "b" :kind :gui :entry 'b.core}]})
+
+(defn -main [& args]
+  (let [bad {:app/name " " :kit/version "9.9.9" :source-paths []
+             :binaries [{:name "a" :kind :console :entry 'a.core
+                         :capabilities #{:ui/core}}
+                        {:name "a" :kind :gui :entry "nope"
+                         :capabilities #{:ui/bogus}}]}
+        results
+        [(check "good valid" true (:valid? (manifest/validate good)))
+         (check "errors accumulate" true
+                (>= (count (:errors (manifest/validate bad))) 6))
+         (check "gui default caps" #{:ui/core}
+                (-> good manifest/normalize :binaries second :capabilities))
+         (check "plan defines" ["KIT_UI_PLOTS" "KIT_UI_NODES"]
+                (-> {:app/name "x" :kit/version manifest/kit-version
+                     :source-paths ["src"]
+                     :binaries [{:name "g" :kind :gui :entry 'g.core
+                                 :capabilities #{:ui/core :ui/plots :ui/nodes}}]}
+                    manifest/normalize manifest/plan-builds first :defines))
+         (check "plan load-fn" "jank_load_cli_core"
+                (-> {:app/name "x" :kit/version manifest/kit-version
+                     :binaries [{:name "c" :kind :console :entry 'cli.core}]}
+                    manifest/normalize manifest/plan-builds first :load-fn))]]
+    (when-not (every? true? results) (cpp/std.exit 1))
+    (println "all manifest tests passed")))

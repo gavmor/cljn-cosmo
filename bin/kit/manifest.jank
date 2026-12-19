@@ -1,38 +1,128 @@
 (ns kit.manifest)
 
-;; Kit front door: read + validate app.edn, emit a build plan as
-;; tab-separated lines for bin/build-app.sh. Manifest is data only:
-;; read-string with *read-eval* false, never evaluated.
+;; Functional Core, Imperative Shell.
+;; Core (pure, unit-tested in test/kit/manifest_test.jank):
+;;   parse-manifest, validate (accumulates ALL errors), normalize,
+;;   plan-builds -> build plan as data.
+;; Shell (-main): CLI dispatch, file IO, printing, exit codes.
+;; Manifest is data only: read-string with *read-eval* false.
 
+(def kit-version "0.1.0")
 (def kinds #{:console :gui})
 (def capabilities #{:ui/core :ui/plots :ui/nodes})
 
-(defn fail [msg]
-  (println (str "app.edn: " msg))
-  (cpp/std.exit 1))
+;; ---------- pure core ----------
+
+(defn parse-manifest [s]
+  (binding [*read-eval* false] (read-string s)))
+
+(defn- blank? [s] (or (not (string? s)) (empty? s) (every? #(= % \space) s)))
+
+(defn validate
+  "Returns {:valid? bool :errors [string ...]} accumulating all errors."
+  [m]
+  (let [errors (atom [])]
+    (letfn [(err! [msg] (swap! errors conj msg))]
+      (if-not (map? m)
+        (err! "top level must be a map")
+        (do
+          (when (blank? (:app/name m))
+            (err! ":app/name must be a non-blank string"))
+          (cond
+            (blank? (:kit/version m))
+            (err! ":kit/version must be a non-blank string")
+            (not= kit-version (:kit/version m))
+            (err! (str ":kit/version " (:kit/version m)
+                       " does not match running kit " kit-version)))
+          (let [sp (:source-paths m ["src"])]
+            (when-not (and (vector? sp) (seq sp) (every? string? sp))
+              (err! ":source-paths must be a non-empty vector of strings")))
+          (let [bs (:binaries m)]
+            (if-not (and (vector? bs) (seq bs))
+              (err! ":binaries must be a non-empty vector")
+              (do
+                (doseq [[n c] (frequencies (map :name bs))]
+                  (when (> c 1) (err! (str "duplicate binary :name " n))))
+                (doseq [b bs]
+                  (when (blank? (:name b))
+                    (err! "binary :name must be a non-blank string"))
+                  (when-not (contains? kinds (:kind b))
+                    (err! (str "binary " (:name b)
+                               ": :kind must be :console or :gui")))
+                  (when-not (symbol? (:entry b))
+                    (err! (str "binary " (:name b)
+                               ": :entry must be a namespace symbol")))
+                  (when (and (= :console (:kind b)) (contains? b :capabilities))
+                    (err! (str "binary " (:name b)
+                               ": :capabilities not allowed on :console")))
+                  (when (= :gui (:kind b))
+                    (doseq [c (:capabilities b #{:ui/core})]
+                      (when-not (contains? capabilities c)
+                        (err! (str "binary " (:name b)
+                                   ": unknown capability " c))))))))))))
+    {:valid? (empty? @errors) :errors @errors}))
+
+(defn normalize [m]
+  (-> m
+      (update :source-paths #(or % ["src"]))
+      (update :binaries
+              (fn [bs] (mapv (fn [b]
+                               (if (= :gui (:kind b))
+                                 (update b :capabilities #(or % #{:ui/core}))
+                                 b))
+                             bs)))))
+
+(defn- load-fn [entry]
+  (str "jank_load_" (apply str (map #(if (or (= % \.) (= % \-)) \_ %) (str entry)))))
+
+(defn plan-builds
+  "Pure: normalized manifest -> vector of build-plan maps (data only).
+  Shell executes these; nothing here touches IO or subprocesses."
+  [m]
+  (mapv (fn [b]
+          (let [caps (if (= :gui (:kind b)) (:capabilities b) #{})]
+            {:name (:name b)
+             :kind (:kind b)
+             :entry (:entry b)
+             :load-fn (load-fn (:entry b))
+             :entry-tu (if (= :gui (:kind b)) "cpp/gui_main.cpp" "cpp/ape_main.cpp")
+             :capabilities caps
+             :capability-flags (mapv name (sort caps))
+             :defines (cond-> []
+                        (contains? caps :ui/plots) (conj "KIT_UI_PLOTS")
+                        (contains? caps :ui/nodes) (conj "KIT_UI_NODES"))
+             :source-paths (:source-paths m)
+             :out (str "target/" (:name b) ".com")}))
+        (:binaries m)))
+
+;; ---------- imperative shell ----------
+
+(defn- read-manifest-file [path]
+  (try (parse-manifest (slurp path))
+       (catch cpp/std.exception e
+         (println (str "app.edn: cannot read " path))
+         (cpp/std.exit 1))))
 
 (defn -main [& args]
-  (let [path (first args)
-        m (binding [*read-eval* false] (read-string (slurp path)))]
-    (when-not (map? m) (fail "top level must be a map"))
-    (when-not (string? (:app/name m)) (fail ":app/name (string) required"))
-    (when-not (string? (:kit/version m)) (fail ":kit/version (string) required"))
-    (when-not (seq (:binaries m)) (fail ":binaries required"))
-    (doseq [b (:binaries m)]
-      (when-not (string? (:name b)) (fail "binary :name (string) required"))
-      (when-not (contains? kinds (:kind b))
-        (fail (str "binary " (:name b) ": :kind must be :console or :gui")))
-      (when-not (symbol? (:entry b))
-        (fail (str "binary " (:name b) ": :entry (namespace symbol) required")))
-      (doseq [c (:capabilities b #{:ui/core})]
-        (when-not (contains? capabilities c)
-          (fail (str "binary " (:name b) ": unknown capability " c)))))
-    (println (str "app\t" (:app/name m)))
-    (println (str "kit\t" (:kit/version m)))
-    (println (str "source-paths\t"
-                  (apply str (interpose ":" (:source-paths m ["src"])))))
-    (doseq [b (:binaries m)]
-      (println (str "binary\t" (:name b) "\t" (name (:kind b)) "\t"
-                    (:entry b) "\t"
-                    (apply str (interpose ","
-                      (map name (:capabilities b #{:ui/core})))))))))
+  (let [[cmd path] (if (contains? #{"validate" "doctor"} (first args))
+                     [(first args) (second args)]
+                     ["plan" (first args)])
+        m (read-manifest-file path)
+        {:keys [valid? errors]} (validate m)]
+    (when-not valid?
+      (doseq [e errors] (println (str "app.edn: " e)))
+      (cpp/std.exit 1))
+    (let [m (normalize m)]
+      (doseq [p (:source-paths m)]
+        (when-not (cpp/std.filesystem.exists (cpp/std.filesystem.path. p))
+          (println (str "app.edn: source path does not exist: " p))))
+      (if (contains? #{"validate" "doctor"} cmd)
+        (println (str "valid: " (:app/name m) " (kit " (:kit/version m) ")"))
+        (do (println (str "app\t" (:app/name m)))
+            (println (str "kit\t" (:kit/version m)))
+            (println (str "source-paths\t"
+                          (apply str (interpose ":" (:source-paths m)))))
+            (doseq [b (plan-builds m)]
+              (println (str "binary\t" (:name b) "\t" (name (:kind b)) "\t"
+                            (:entry b) "\t"
+                            (apply str (interpose "," (:capability-flags b)))))))))))

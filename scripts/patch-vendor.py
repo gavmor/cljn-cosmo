@@ -117,8 +117,6 @@ for rel, old, new in [
         p.write_text(s.replace(old, new))
         print(f"patched {rel} (va_arg evaluation order)")
 
-sys.exit(0)
-
 # cosmocc 5.x: SIGRTMIN no longer declared; bdwgc gc_priv.h uses it for
 # GC_suspend_signal default. Provide Linux value fallback.
 p = cr / "third-party/bdwgc/include/private/gc_priv.h"
@@ -128,3 +126,5 @@ if p.exists():
         s = "#ifndef SIGRTMIN\n#define SIGRTMIN 34 /* COSMO_SIGRTMIN_FALLBACK */\n#endif\n" + s
         p.write_text(s)
         print("patched bdwgc gc_priv.h (SIGRTMIN fallback)")
+
+sys.exit(0)

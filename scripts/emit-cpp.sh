@@ -28,6 +28,11 @@ MAIN_NS="${1:?Usage: emit-cpp.sh <main-namespace>}"
 JANK_BIN="${JANK_BIN:-$ROOT/.toolchain/host-jank/usr/local/bin/jank}"
 JANK_SRC_DIR="${JANK_SRC_DIR:-$ROOT/vendor/clojurenative}"
 GEN_DIR="${GEN_DIR:-$ROOT/target/gen-cpp}"
+# Kit mode: APP_DIR is the consuming app; its sources live under
+# $APP_DIR/<source-paths> (SOURCE_PATHS colon-separated, default src),
+# build scratch under $APP_DIR/target. Unset = kit's own sample app.
+APP_DIR="${APP_DIR:-$ROOT}"
+SOURCE_PATHS="${SOURCE_PATHS:-src}"
 export TMPDIR="${TMPDIR:-$ROOT/target/tmp}"
 mkdir -p "$TMPDIR"
 
@@ -37,18 +42,18 @@ core_backup=""
 if [[ -f "$GEN_DIR/clojure/core.cpp" ]]; then
   core_backup="$(mktemp)"; cp -p "$GEN_DIR/clojure/core.cpp" "$core_backup"
 fi
-rm -rf "$GEN_DIR" "$ROOT/target/gen-raw" "$ROOT/target/core-src"
-mkdir -p "$GEN_DIR/clojure" "$ROOT/target/core-src/clojure"
+rm -rf "$GEN_DIR" "$APP_DIR/target/gen-raw" "$APP_DIR/target/core-src"
+mkdir -p "$GEN_DIR/clojure" "$APP_DIR/target/core-src/clojure" "$APP_DIR/target"
 [[ -n "$core_backup" ]] && cp -p "$core_backup" "$GEN_DIR/clojure/core.cpp" && rm "$core_backup"
 
 # 1. clojure.core via the core2 rename.
 cp "$JANK_SRC_DIR/compiler+runtime/src/jank/clojure/core.jank" \
-   "$ROOT/target/core-src/clojure/core2.jank"
+   "$APP_DIR/target/core-src/clojure/core2.jank"
 echo "==> compile-module clojure.core2 (core.jank copy) -> cpp"
-"$JANK_BIN" --module-path "$ROOT/target/core-src" \
-  --target-dir "$ROOT/target/gen-raw" --output-target cpp \
+"$JANK_BIN" --module-path "$APP_DIR/target/core-src" \
+  --target-dir "$APP_DIR/target/gen-raw" --output-target cpp \
   compile-module clojure.core2
-core2_cpp="$(find "$ROOT/target/gen-raw" -name 'core2.cpp' | head -1)"
+core2_cpp="$(find "$APP_DIR/target/gen-raw" -name 'core2.cpp' | head -1)"
 [[ -n "$core2_cpp" ]] || { echo "core2.cpp was not emitted" >&2; exit 1; }
 sed 's/core2/core/g' "$core2_cpp" > "$GEN_DIR/clojure/core.cpp.tmp"
 # Keep mtime when unchanged so incremental builds skip the 75k-line TU.
@@ -58,8 +63,11 @@ cmp -s "$GEN_DIR/clojure/core.cpp.tmp" "$GEN_DIR/clojure/core.cpp" 2>/dev/null \
 
 # 2. The application module and its dependencies.
 echo "==> compile-module $MAIN_NS -> cpp"
-"$JANK_BIN" --module-path src -I "$ROOT/cpp" \
-  --target-dir "$ROOT/target/gen-raw" \
+MODULE_PATH=""
+IFS=: read -ra _sp <<< "$SOURCE_PATHS"
+for _d in "${_sp[@]}"; do MODULE_PATH="${MODULE_PATH:+$MODULE_PATH:}$APP_DIR/$_d"; done
+"$JANK_BIN" --module-path "$MODULE_PATH" -I "$ROOT/cpp" \
+  --target-dir "$APP_DIR/target/gen-raw" \
   --output-target cpp compile-module "$MAIN_NS"
 while IFS= read -r cpp; do
   rel="${cpp#*\/_cache\/}"
@@ -67,7 +75,7 @@ while IFS= read -r cpp; do
   [[ "$rel" == "clojure/core2.cpp" ]] && continue
   mkdir -p "$GEN_DIR/$(dirname "$rel")"
   cp "$cpp" "$GEN_DIR/$rel"
-done < <(find "$ROOT/target/gen-raw" -name '*.cpp' | sort)
+done < <(find "$APP_DIR/target/gen-raw" -name '*.cpp' | sort)
 
 echo "generated:"
 find "$GEN_DIR" -name '*.cpp' -exec ls -lh {} \;

@@ -1,0 +1,38 @@
+(ns kit.manifest)
+
+;; Kit front door: read + validate app.edn, emit a build plan as
+;; tab-separated lines for bin/build-app.sh. Manifest is data only:
+;; read-string with *read-eval* false, never evaluated.
+
+(def kinds #{:console :gui})
+(def capabilities #{:ui/core :ui/plots :ui/nodes})
+
+(defn fail [msg]
+  (println (str "app.edn: " msg))
+  (cpp/std.exit 1))
+
+(defn -main [& args]
+  (let [path (first args)
+        m (binding [*read-eval* false] (read-string (slurp path)))]
+    (when-not (map? m) (fail "top level must be a map"))
+    (when-not (string? (:app/name m)) (fail ":app/name (string) required"))
+    (when-not (string? (:kit/version m)) (fail ":kit/version (string) required"))
+    (when-not (seq (:binaries m)) (fail ":binaries required"))
+    (doseq [b (:binaries m)]
+      (when-not (string? (:name b)) (fail "binary :name (string) required"))
+      (when-not (contains? kinds (:kind b))
+        (fail (str "binary " (:name b) ": :kind must be :console or :gui")))
+      (when-not (symbol? (:entry b))
+        (fail (str "binary " (:name b) ": :entry (namespace symbol) required")))
+      (doseq [c (:capabilities b #{:ui/core})]
+        (when-not (contains? capabilities c)
+          (fail (str "binary " (:name b) ": unknown capability " c)))))
+    (println (str "app\t" (:app/name m)))
+    (println (str "kit\t" (:kit/version m)))
+    (println (str "source-paths\t"
+                  (apply str (interpose ":" (:source-paths m ["src"])))))
+    (doseq [b (:binaries m)]
+      (println (str "binary\t" (:name b) "\t" (name (:kind b)) "\t"
+                    (:entry b) "\t"
+                    (apply str (interpose ","
+                      (map name (:capabilities b #{:ui/core})))))))))

@@ -28,6 +28,14 @@ fi
 COSMO_HOME="$(dirname "$(dirname "$(command -v cosmocc)")")"
 BINDIR="$(dirname "$(command -v cosmoc++)")"
 OPT="${JANK_COSMO_OPT:--O1}"
+# Capability gating (kit): KIT_CAPABILITIES=core,plots,nodes (default all
+# for direct kit use; manifest driver always sets it explicitly).
+KIT_CAPABILITIES="${KIT_CAPABILITIES:-core,plots,nodes}"
+CAP_DEFS=()
+has_cap() { [[ ",$KIT_CAPABILITIES," == *",$1,"* ]]; }
+has_cap plots && CAP_DEFS+=(-DKIT_UI_PLOTS)
+has_cap nodes && CAP_DEFS+=(-DKIT_UI_NODES)
+echo "capabilities: $KIT_CAPABILITIES"
 
 # Incremental: skip when object pair is newer than source. Header changes
 # are not tracked; rm -rf "$BUILD_DIR" to force. gui_main.cpp includes
@@ -35,7 +43,7 @@ OPT="${JANK_COSMO_OPT:--O1}"
 # namespace must not serve a gui_main.o with stale module registration.
 fresh() {
   [[ -f "$2" && -f "$BUILD_DIR/.aarch64/$(basename "$2")" && "$2" -nt "$1" ]] || return 1
-  if [[ "$1" == "cpp/gui_main.cpp" && -f "$GEN_DIR/modules.inc" ]]; then
+  if [[ "$1" == "$ROOT/cpp/gui_main.cpp" && -f "$GEN_DIR/modules.inc" ]]; then
     [[ "$2" -nt "$GEN_DIR/modules.inc" ]] || return 1
   fi
 }
@@ -53,7 +61,7 @@ compile_c() { # src obj extra-flags...
   fi
 }
 
-GUI_INCLUDES=(-I"$GUI/sokol" -I"$GUI/imgui" -I"$GUI/implot" -I"$ROOT/cpp" -I"$GEN_DIR")
+GUI_INCLUDES=(-I"$GUI/sokol" -I"$GUI/imgui" -I"$GUI/implot" -I"$GUI/imnodes" -I"$GUI/imsearch" -I"$GUI/imgui-knobs" -I"$GUI/imgui-toggle" -I"$ROOT/cpp" -I"$GEN_DIR")
 JANK_INCLUDES=(
   -I"$CR/include/cpp" -I"$CR/third-party/nanobench/include"
   -I"$CR/third-party/folly" -I"$CR/third-party/bdwgc/include"
@@ -123,9 +131,12 @@ compile_c "$CS/win32_tweaks.c" "$BUILD_DIR/win32_tweaks.o" \
 add "$BUILD_DIR/win32_tweaks.o"
 
 # Upstream Dear ImGui + ImPlot (C++, no cimgui).
-for src in "$GUI/imgui/imgui.cpp" "$GUI/imgui/imgui_draw.cpp" \
-           "$GUI/imgui/imgui_tables.cpp" "$GUI/imgui/imgui_widgets.cpp" \
-           "$GUI/implot/implot.cpp" "$GUI/implot/implot_items.cpp"; do
+GUI_SRCS=("$GUI/imgui/imgui.cpp" "$GUI/imgui/imgui_draw.cpp"
+           "$GUI/imgui/imgui_tables.cpp" "$GUI/imgui/imgui_widgets.cpp"
+           "$GUI/imsearch/imsearch.cpp" "$GUI/imgui-knobs/imgui-knobs.cpp" "$GUI/imgui-toggle/imgui_toggle.cpp" "$GUI/imgui-toggle/imgui_toggle_palette.cpp" "$GUI/imgui-toggle/imgui_toggle_presets.cpp" "$GUI/imgui-toggle/imgui_toggle_renderer.cpp")
+has_cap plots && GUI_SRCS+=("$GUI/implot/implot.cpp" "$GUI/implot/implot_items.cpp")
+has_cap nodes && GUI_SRCS+=("$GUI/imnodes/imnodes.cpp")
+for src in "${GUI_SRCS[@]}"; do
   obj="$BUILD_DIR/$(basename "${src%.cpp}").o"
   compile_cxx "$src" "$obj" "${GUI_INCLUDES[@]}"
   add "$obj"
@@ -134,15 +145,15 @@ done
 # Bridge + GUI main + open_memstream shim.
 GUI_ENTRY_NS="${GUI_ENTRY_NS:-app.core}"
 GUI_ENTRY_LOAD_FN="${GUI_ENTRY_LOAD_FN:-jank_load_app_core}"
-compile_cxx cpp/plot_bridge.cpp "$BUILD_DIR/plot_bridge.o" "${GUI_INCLUDES[@]}"
-add "$BUILD_DIR/plot_bridge.o"
-compile_cxx cpp/gui_main.cpp "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}.o" \
-  "${GUI_INCLUDES[@]}" "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" \
+compile_cxx "$ROOT/cpp/plot_bridge.cpp" "$BUILD_DIR/plot_bridge_${KIT_CAPABILITIES//,/_}.o" "${GUI_INCLUDES[@]}" "${CAP_DEFS[@]}"
+add "$BUILD_DIR/plot_bridge_${KIT_CAPABILITIES//,/_}.o"
+compile_cxx "$ROOT/cpp/gui_main.cpp" "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}.o" \
+  "${GUI_INCLUDES[@]}" "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" "${CAP_DEFS[@]}" \
   -DJANK_GUI_ENTRY_NS="\"$GUI_ENTRY_NS\"" \
   -DJANK_GUI_ENTRY_LOAD_FN="$GUI_ENTRY_LOAD_FN" \
   -include "$ROOT/cpp/cosmo_shim.hpp"
 add "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}.o"
-compile_cxx cpp/open_memstream.cpp "$BUILD_DIR/open_memstream.o" \
+compile_cxx "$ROOT/cpp/open_memstream.cpp" "$BUILD_DIR/open_memstream.o" \
   "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" -include "$ROOT/cpp/cosmo_shim.hpp"
 add "$BUILD_DIR/open_memstream.o"
 

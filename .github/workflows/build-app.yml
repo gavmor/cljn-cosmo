@@ -1,0 +1,97 @@
+name: build-app
+
+# Reusable kit workflow: build every binary in the caller's app.edn.
+# Thin by design: read :kit/version from app.edn, check out the kit at
+# that version, delegate to bin/build-app.sh. App-specific smoke tests
+# and releases stay in the app repo, consuming the uploaded artifact.
+on:
+  workflow_call:
+    inputs:
+      kit-ref:
+        description: "Kit ref override (default: v<:kit/version> from app.edn)"
+        type: string
+        default: ""
+      test-command:
+        description: "Optional command run in the app dir with host jank available (JANK_BIN set)"
+        type: string
+        default: ""
+      artifact-name:
+        type: string
+        default: ape-binaries
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      SEQUENTIAL: "1"
+      JOBS: "1"
+      JANK_COSMO_OPT: "-O0"
+    steps:
+      - name: Checkout app
+        uses: actions/checkout@v4
+        with:
+          path: app
+
+      - name: Resolve kit version from app.edn
+        id: kit
+        run: |
+          version="$(grep -o ':kit/version "[^"]*"' app/app.edn | head -1 | cut -d'"' -f2)"
+          test -n "$version" || { echo "no :kit/version in app.edn" >&2; exit 1; }
+          ref="${{ inputs.kit-ref }}"
+          echo "ref=${ref:-v$version}" >> "$GITHUB_OUTPUT"
+          echo "kit version $version, ref ${ref:-v$version}"
+
+      - name: Checkout kit
+        uses: actions/checkout@v4
+        with:
+          repository: gavmor/cljn-cosmo
+          ref: ${{ steps.kit.outputs.ref }}
+          path: kit
+
+      - name: Install host deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libstdc++-14-dev gcc-14 g++-14 \
+            xvfb libx11-6 libxi6 libxcursor1 libgl1 libxml2
+
+      - name: Install mise + kit toolchain
+        uses: jdx/mise-action@v2
+        with:
+          install: true
+          cache: true
+          working_directory: kit
+
+      - name: Cache kit sysroot, vendor, host jank
+        uses: actions/cache@v4
+        with:
+          path: |
+            kit/.cosmo-sysroot
+            kit/vendor
+            kit/.toolchain/host-jank
+          key: kit-sysroot-${{ hashFiles('kit/mise.toml', 'kit/scripts/fetch-*.sh', 'kit/scripts/build-sysroot.sh', 'kit/scripts/build_runtime.py', 'kit/scripts/patch-vendor.py') }}
+
+      - name: Fetch + sysroot
+        working-directory: kit
+        run: |
+          mise exec -- ./scripts/fetch-host-jank.sh
+          mise exec -- ./scripts/fetch-vendor.sh
+          mise exec -- ./scripts/fetch-gui.sh
+          mise exec -- ./scripts/build-sysroot.sh
+
+      - name: App tests
+        if: inputs.test-command != ''
+        working-directory: app
+        env:
+          JANK_BIN: ${{ github.workspace }}/kit/.toolchain/host-jank/usr/local/bin/jank
+        run: ${{ inputs.test-command }}
+
+      - name: Build app binaries from app.edn
+        working-directory: kit
+        run: mise exec -- ./bin/build-app.sh "$GITHUB_WORKSPACE/app"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: app/target/*.com

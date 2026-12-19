@@ -16,12 +16,27 @@ extern "C" double gui_elapsed_seconds();
 namespace ui
 {
 
+void set_light_style();
 bool begin_window(std::string const &title);
 void end_window();
 void text(std::string const &s);
 double slider_double(std::string const &label, double value, double lo, double hi);
 bool button(std::string const &label);
+void nodes_begin();
+void nodes_end();
+void node_begin(int id, std::string const &title, double x, double y);
+void node_end();
+void node_input(int attr_id, std::string const &label);
+void node_output(int attr_id, std::string const &label);
+void node_link(int link_id, int from_attr, int to_attr);
+std::string combo_search(std::string const &label, std::string const &current,
+                         std::string const &options_csv);
+double knob(std::string const &label, double value, double lo, double hi);
+bool toggle(std::string const &label, bool value);
+void tooltip(std::string const &text);
+void progress(double fraction, std::string const &label);
 bool checkbox(std::string const &label, bool value);
+std::string input_text(std::string const &label, std::string const &initial);
 void separator();
 void same_line();
 bool begin_table(std::string const &id, int columns);

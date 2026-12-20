@@ -38,6 +38,17 @@ void set_light_style()
 #endif
 }
 
+void set_dark_style()
+{
+  ImGui::StyleColorsDark();
+#ifdef KIT_UI_PLOTS
+  ImPlot::StyleColorsDark();
+#endif
+#ifdef KIT_UI_NODES
+  ImNodes::StyleColorsDark();
+#endif
+}
+
 bool begin_window(std::string const &title)
 {
   ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_FirstUseEver);
@@ -314,6 +325,17 @@ void node_title_color(double r, double g, double b)
                           IM_COL32((int)(r*255), (int)(g*255), (int)(b*255), 255));
 }
 void node_title_color_pop() { ImNodes::PopColorStyle(); }
+void node_begin_static(int id, std::string const &title)
+{
+  ImNodes::BeginNode(id);
+  ImNodes::BeginNodeTitleBar();
+  ImGui::TextUnformatted(title.c_str());
+  ImNodes::EndNodeTitleBar();
+}
+void node_set_pos(int id, double x, double y)
+{
+  ImNodes::SetNodeGridSpacePos(id, ImVec2((float)x, (float)y));
+}
 #endif
 
 void named_series_clear(std::string const &name)
@@ -346,6 +368,16 @@ void plot_named_line(std::string const &name, std::string const &label,
                            (float)weight);
   ImPlot::PlotLine(label.c_str(), named_x[name].data(), named_y[name].data(),
                    static_cast<int>(named_x[name].size()));
+}
+
+void plot_named_segments(std::string const &name, std::string const &label,
+                         double r, double g, double b, double weight)
+{
+  ImPlot::SetNextLineStyle(ImVec4((float)r, (float)g, (float)b, 1.0f),
+                           (float)weight);
+  ImPlot::PlotLine(label.c_str(), named_x[name].data(), named_y[name].data(),
+                   static_cast<int>(named_x[name].size()),
+                   ImPlotLineFlags_Segments);
 }
 
 void plot_vline(double x, std::string const &label,

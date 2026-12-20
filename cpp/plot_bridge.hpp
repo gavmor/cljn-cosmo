@@ -17,6 +17,7 @@ namespace ui
 {
 
 void set_light_style();
+void set_dark_style();
 bool begin_window(std::string const &title);
 void end_window();
 void text(std::string const &s);
@@ -67,6 +68,8 @@ void node_select(int id);
 void node_clear_selection();
 void node_title_color(double r, double g, double b);
 void node_title_color_pop();
+void node_begin_static(int id, std::string const &title);
+void node_set_pos(int id, double x, double y);
 void series_clear();
 void series_push(double x, double y);
 bool begin_plot(std::string const &title);
@@ -78,6 +81,8 @@ bool begin_plot_ex(std::string const &title, double width, double height,
                    bool log_x);
 void plot_named_line(std::string const &name, std::string const &label,
                      double r, double g, double b, double weight);
+void plot_named_segments(std::string const &name, std::string const &label,
+                         double r, double g, double b, double weight);
 void plot_vline(double x, std::string const &label,
                 double r, double g, double b);
 

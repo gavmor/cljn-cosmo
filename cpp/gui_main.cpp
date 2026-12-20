@@ -146,6 +146,8 @@ int main(int argc, char const **argv)
     desc.event_cb = event_cb;
     desc.width = 1280;
     desc.height = 800;
+    if (auto const *w = std::getenv("KIT_WINDOW_W")) desc.width = std::atoi(w);
+    if (auto const *h = std::getenv("KIT_WINDOW_H")) desc.height = std::atoi(h);
     desc.window_title = "jank + Dear ImGui + ImPlot (APE)";
     desc.high_dpi = true;
     desc.enable_clipboard = true;

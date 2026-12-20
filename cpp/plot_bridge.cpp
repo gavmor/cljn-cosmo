@@ -19,6 +19,9 @@ namespace
 {
 std::vector<double> series_x;
 std::vector<double> series_y;
+std::map<std::string, std::vector<double>> named_x;
+std::map<std::string, std::vector<double>> named_y;
+int pane_color_depth = 0;
 } // namespace
 
 namespace ui
@@ -211,6 +214,148 @@ void end_table()
 {
   ImGui::EndTable();
 }
+
+double viewport_width() { return ImGui::GetIO().DisplaySize.x; }
+double viewport_height() { return ImGui::GetIO().DisplaySize.y; }
+
+bool begin_root(std::string const &title)
+{
+  auto const display = ImGui::GetIO().DisplaySize;
+  ImGui::SetNextWindowPos(ImVec2(0, 0));
+  ImGui::SetNextWindowSize(display);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 8));
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 4));
+  return ImGui::Begin(title.c_str(), nullptr,
+                      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                      ImGuiWindowFlags_NoScrollbar |
+                      ImGuiWindowFlags_NoScrollWithMouse |
+                      ImGuiWindowFlags_NoBringToFrontOnFocus);
+}
+
+void end_root()
+{
+  ImGui::End();
+  ImGui::PopStyleVar(2);
+}
+
+bool begin_pane(std::string const &id, double width, double height,
+                bool scrollable, double r, double g, double b)
+{
+  ImGui::PushStyleColor(ImGuiCol_ChildBg,
+                        ImVec4((float)r, (float)g, (float)b, 1.0f));
+  ++pane_color_depth;
+  ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar;
+  if (scrollable) flags = ImGuiWindowFlags_None;
+  return ImGui::BeginChild(id.c_str(),
+                           ImVec2((float)width, (float)height), true, flags);
+}
+
+void end_pane()
+{
+  ImGui::EndChild();
+  if (pane_color_depth > 0) { ImGui::PopStyleColor(); --pane_color_depth; }
+}
+
+void same_line_at(double x) { ImGui::SameLine((float)x); }
+void set_next_item_width(double width) { ImGui::SetNextItemWidth((float)width); }
+
+void text_colored(double r, double g, double b, std::string const &s)
+{
+  ImGui::TextColored(ImVec4((float)r, (float)g, (float)b, 1.0f), "%s", s.c_str());
+}
+
+bool selectable(std::string const &label, bool selected)
+{
+  return ImGui::Selectable(label.c_str(), selected);
+}
+
+bool button_width(std::string const &label, double width)
+{
+  return ImGui::Button(label.c_str(), ImVec2((float)width, 0));
+}
+
+void dummy(double width, double height)
+{
+  ImGui::Dummy(ImVec2((float)width, (float)height));
+}
+
+bool begin_table_ex(std::string const &id, int columns, double height)
+{
+  return ImGui::BeginTable(id.c_str(), columns,
+                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                           ImGuiTableFlags_ScrollY |
+                           ImGuiTableFlags_SizingFixedFit,
+                           ImVec2(0, (float)height));
+}
+
+void table_setup_column(std::string const &label, double width)
+{
+  if (width > 0)
+    ImGui::TableSetupColumn(label.c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, (float)width);
+  else
+    ImGui::TableSetupColumn(label.c_str(),
+                            ImGuiTableColumnFlags_WidthStretch, 1.0f);
+}
+
+void table_headers_row() { ImGui::TableHeadersRow(); }
+
+#ifdef KIT_UI_NODES
+bool node_selected(int id) { return ImNodes::IsNodeSelected(id); }
+void node_select(int id)
+{
+  if (!ImNodes::IsNodeSelected(id)) ImNodes::SelectNode(id);
+}
+void node_clear_selection() { ImNodes::ClearNodeSelection(); }
+void node_title_color(double r, double g, double b)
+{
+  ImNodes::PushColorStyle(ImNodesCol_TitleBar,
+                          IM_COL32((int)(r*255), (int)(g*255), (int)(b*255), 255));
+}
+void node_title_color_pop() { ImNodes::PopColorStyle(); }
+#endif
+
+void named_series_clear(std::string const &name)
+{
+  named_x[name].clear();
+  named_y[name].clear();
+}
+
+void named_series_push(std::string const &name, double x, double y)
+{
+  named_x[name].push_back(x);
+  named_y[name].push_back(y);
+}
+
+#ifdef KIT_UI_PLOTS
+bool begin_plot_ex(std::string const &title, double width, double height,
+                   bool log_x)
+{
+  if (!ImPlot::BeginPlot(title.c_str(), ImVec2((float)width, (float)height)))
+    return false;
+  if (log_x) ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Log10);
+  ImPlot::SetupAxes("batch", "$/unit");
+  return true;
+}
+
+void plot_named_line(std::string const &name, std::string const &label,
+                     double r, double g, double b, double weight)
+{
+  ImPlot::SetNextLineStyle(ImVec4((float)r, (float)g, (float)b, 1.0f),
+                           (float)weight);
+  ImPlot::PlotLine(label.c_str(), named_x[name].data(), named_y[name].data(),
+                   static_cast<int>(named_x[name].size()));
+}
+
+void plot_vline(double x, std::string const &label,
+                double r, double g, double b)
+{
+  ImPlot::SetNextLineStyle(ImVec4((float)r, (float)g, (float)b, 1.0f), 2.0f);
+  ImPlot::PlotInfLines(label.c_str(), &x, 1);
+}
+#endif
+
 
 void series_clear()
 {

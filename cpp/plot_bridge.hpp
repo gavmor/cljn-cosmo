@@ -46,10 +46,39 @@ void table_next_row();
 bool table_next_column();
 void end_table();
 
+double viewport_width();
+double viewport_height();
+bool begin_root(std::string const &title);
+void end_root();
+bool begin_pane(std::string const &id, double width, double height,
+                bool scrollable, double r, double g, double b);
+void end_pane();
+void same_line_at(double x);
+void set_next_item_width(double width);
+void text_colored(double r, double g, double b, std::string const &s);
+bool selectable(std::string const &label, bool selected);
+bool button_width(std::string const &label, double width);
+void dummy(double width, double height);
+bool begin_table_ex(std::string const &id, int columns, double height);
+void table_setup_column(std::string const &label, double width);
+void table_headers_row();
+bool node_selected(int id);
+void node_select(int id);
+void node_clear_selection();
+void node_title_color(double r, double g, double b);
+void node_title_color_pop();
 void series_clear();
 void series_push(double x, double y);
 bool begin_plot(std::string const &title);
 void plot_line(std::string const &label);
 void end_plot();
+void named_series_clear(std::string const &name);
+void named_series_push(std::string const &name, double x, double y);
+bool begin_plot_ex(std::string const &title, double width, double height,
+                   bool log_x);
+void plot_named_line(std::string const &name, std::string const &label,
+                     double r, double g, double b, double weight);
+void plot_vline(double x, std::string const &label,
+                double r, double g, double b);
 
 } // namespace ui

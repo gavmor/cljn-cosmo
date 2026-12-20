@@ -9,7 +9,7 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.1.0"            ; the only version the app states
+ :kit/version "0.2.0"            ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
   {:name "rules-studio" :kind :gui :entry studio.core
@@ -42,3 +42,8 @@ in the app repo. Upgrading the kit is bumping `:kit/version`.
 `:kit/version` versions the manifest schema, the two entry
 contracts, and capability contents. Breaking any of those is a
 major bump.
+
+## Kit primitives
+
+- `fs.list_dir` (`(:include "fs_bridge.hpp")`, rename `fs.list_dir`): sorted entry names of a directory, newline-joined, empty on failure. Portable via Cosmopolitan POSIX `opendir/readdir`; available in console and GUI binaries. Call at startup or on explicit rescan, not per frame.
+- `ui.begin_child`/`ui.end_child`: multi-pane layout inside a window.

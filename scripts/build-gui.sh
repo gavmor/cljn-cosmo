@@ -156,6 +156,8 @@ add "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}.o"
 compile_cxx "$ROOT/cpp/open_memstream.cpp" "$BUILD_DIR/open_memstream.o" \
   "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" -include "$ROOT/cpp/cosmo_shim.hpp"
 add "$BUILD_DIR/open_memstream.o"
+compile_cxx "$ROOT/cpp/fs_bridge.cpp" "$BUILD_DIR/fs_bridge.o" "${GUI_INCLUDES[@]}"
+add "$BUILD_DIR/fs_bridge.o"
 
 # Generated jank C++ (clojure.core + app.core).
 while IFS= read -r src; do

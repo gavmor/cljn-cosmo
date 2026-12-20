@@ -38,7 +38,7 @@ void set_light_style()
 bool begin_window(std::string const &title)
 {
   ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowSize(ImVec2(900, 620), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(1240, 680), ImGuiCond_FirstUseEver);
   return ImGui::Begin(title.c_str());
 }
 
@@ -173,6 +173,17 @@ bool checkbox(std::string const &label, bool value)
 void separator()
 {
   ImGui::Separator();
+}
+
+bool begin_child(std::string const &id, double width, double height)
+{
+  return ImGui::BeginChild(id.c_str(), ImVec2(static_cast<float>(width),
+                                              static_cast<float>(height)), true);
+}
+
+void end_child()
+{
+  ImGui::EndChild();
 }
 
 void same_line()

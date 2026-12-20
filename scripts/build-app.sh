@@ -28,7 +28,7 @@ INCLUDES=(
   -I"$CR/third-party/boost-multiprecision/include"
   -I"$CR/third-party/boost-process/include"
   -I"$CR/third-party/stduuid/include" -I"$CR/third-party/json/include"
-  -I"$GEN_DIR" -I"$ROOT/cpp/stubs"
+  -I"$GEN_DIR" -I"$ROOT/cpp" -I"$ROOT/cpp/stubs"
 )
 DEFS=(
   -DGC_THREADS -DPOINTER_MASK=0x0000FFFFFFFFFFFF
@@ -70,6 +70,8 @@ compile cpp/ape_main.cpp "$BUILD_DIR/ape_main_${ENTRY_LOAD_FN}.o"
 objs+=("$BUILD_DIR/ape_main_${ENTRY_LOAD_FN}.o")
 compile cpp/open_memstream.cpp "$BUILD_DIR/open_memstream.o"
 objs+=("$BUILD_DIR/open_memstream.o")
+compile cpp/fs_bridge.cpp "$BUILD_DIR/fs_bridge.o"
+objs+=("$BUILD_DIR/fs_bridge.o")
 while IFS= read -r src; do
   obj="$BUILD_DIR/$(echo "${src#"$GEN_DIR"/}" | tr '/' '_').o"
   compile "$src" "$obj"

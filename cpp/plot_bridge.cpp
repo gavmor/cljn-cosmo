@@ -269,6 +269,7 @@ void end_pane()
 }
 
 void same_line_at(double x) { ImGui::SameLine((float)x); }
+void set_cursor(double x, double y) { ImGui::SetCursorPos(ImVec2((float)x, (float)y)); }
 void set_next_item_width(double width) { ImGui::SetNextItemWidth((float)width); }
 
 void text_colored(double r, double g, double b, std::string const &s)

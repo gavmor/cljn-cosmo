@@ -55,6 +55,7 @@ bool begin_pane(std::string const &id, double width, double height,
                 bool scrollable, double r, double g, double b);
 void end_pane();
 void same_line_at(double x);
+void set_cursor(double x, double y);
 void set_next_item_width(double width);
 void text_colored(double r, double g, double b, std::string const &s);
 bool selectable(std::string const &label, bool selected);

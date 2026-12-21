@@ -118,8 +118,7 @@ def sources() -> list[Path]:
 # TUs whose -Os compile OOMs cc1plus (>6 GiB each, core/math.cpp
 # verified) or bloats via inlining (obj/range.cpp: 7.8 MB at -Os vs
 # 0.9 MB at -O0). Compile these at -O0; rest of runtime at OPT.
-HEAVY = {"core.cpp", "math.cpp", "seq.cpp", "range.cpp",
-         "ratio.cpp", "number.cpp"}
+HEAVY = {"math.cpp", "range.cpp"}
 
 def compile_one(src: Path, opt: str = OPT) -> tuple[Path, bool, str]:
     try:

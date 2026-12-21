@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 120
     env:
       SEQUENTIAL: "1"
-      JOBS: "1"
+      JOBS: "4"
       JANK_COSMO_OPT: "-O0"
     steps:
       - name: Checkout app
@@ -87,9 +87,24 @@ jobs:
           JANK_BIN: ${{ github.workspace }}/kit/.toolchain/host-jank/usr/local/bin/jank
         run: ${{ inputs.test-command }}
 
+      # GUI/bridge objects (imgui, sokol shims, plot_bridge) depend only
+      # on kit version + capabilities in app.edn, not app sources.
+      # fresh() in build-gui.sh is mtime-based and checkout mtimes are
+      # newer than restored objects, so touch non-generated objects.
+      - name: Cache GUI/bridge objects
+        uses: actions/cache@v4
+        with:
+          path: app/target/obj-*
+          key: kit-gui-obj-${{ steps.kit.outputs.ref }}-${{ hashFiles('app/app.edn') }}
+          restore-keys: |
+            kit-gui-obj-${{ steps.kit.outputs.ref }}-
+
       - name: Build app binaries from app.edn
         working-directory: kit
-        run: mise exec -- ./bin/build-app.sh "$GITHUB_WORKSPACE/app"
+        run: |
+          find "$GITHUB_WORKSPACE/app/target" -name '*.o' \
+            ! -name 'gen_*' ! -name 'gui_main_*' -exec touch {} + 2>/dev/null || true
+          mise exec -- ./bin/build-app.sh "$GITHUB_WORKSPACE/app"
 
       - uses: actions/upload-artifact@v4
         with:

@@ -37,7 +37,8 @@ DEFS=(
   -DFOLLY_ASSUME_NO_JEMALLOC=1 -DFOLLY_ASSUME_NO_TCMALLOC=1
   -DCPPTRACE_STATIC_DEFINE -DJANK_CLANG_MAJOR_VERSION='"23"' -DNDEBUG
 )
-OPT="${JANK_COSMO_OPT:--O1}"
+OPT="${JANK_COSMO_OPT:--Os}"
+SECTIONS="-ffunction-sections -fdata-sections"
 
 compile() { # src obj
   echo "  $1"
@@ -46,14 +47,14 @@ compile() { # src obj
     # the fat macro view. See build_runtime.py.
     local bindir; bindir="$(dirname "$(command -v cosmoc++)")"
     mkdir -p "$BUILD_DIR/.aarch64"
-    "$bindir/x86_64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 "$OPT" -w -frtti -fexceptions \
+    "$bindir/x86_64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 "$OPT" $SECTIONS -w -frtti -fexceptions \
       -include "$ROOT/cpp/cosmo_shim.hpp" "${DEFS[@]}" "${INCLUDES[@]}" \
       -c "$1" -o "$2"
-    "$bindir/aarch64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 "$OPT" -w -frtti -fexceptions \
+    "$bindir/aarch64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 "$OPT" $SECTIONS -w -frtti -fexceptions \
       -include "$ROOT/cpp/cosmo_shim.hpp" "${DEFS[@]}" "${INCLUDES[@]}" \
       -c "$1" -o "$BUILD_DIR/.aarch64/$(basename "$2")"
   else
-    cosmoc++ -std=gnu++20 "$OPT" -w -frtti -fexceptions \
+    cosmoc++ -std=gnu++20 "$OPT" $SECTIONS -w -frtti -fexceptions \
       -include "$ROOT/cpp/cosmo_shim.hpp" "${DEFS[@]}" "${INCLUDES[@]}" \
       -c "$1" -o "$2"
   fi
@@ -81,7 +82,7 @@ done < <(find "$GEN_DIR" -name '*.cpp' | sort)
 # Whole-archive the jank runtime: generated code and the runtime reference
 # each other, and module load functions must not be GC'd by the linker.
 # (Upstream AOT link does the equivalent via --whole-archive on Linux.)
-cosmoc++ "${objs[@]}" -Wl,--wrap=fflush -Wl,--wrap=fclose \
+cosmoc++ "${objs[@]}" -s -Wl,--wrap=fflush -Wl,--wrap=fclose \
   -Wl,--whole-archive "$SYSROOT/lib/libjank-static-runtime.a" -Wl,--no-whole-archive \
   "$SYSROOT/lib/libcpptrace.a" "$SYSROOT/lib/libgctba.a" "$SYSROOT/lib/libgc.a" \
   -lpthread -lm -o "$OUT_BIN"

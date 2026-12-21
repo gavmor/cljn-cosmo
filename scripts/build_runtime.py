@@ -33,7 +33,7 @@ OBJDIR = SYSROOT / "obj"
 CXX = os.environ.get("COSMOCXX", "cosmoc++")
 CC = os.environ.get("COSMOCC", "cosmocc")
 AR = os.environ.get("COSMOAR", "cosmoar")
-OPT = os.environ.get("JANK_COSMO_OPT", "-O1")
+OPT = os.environ.get("JANK_COSMO_OPT", "-Os")
 JOBS = int(os.environ.get("JOBS", os.cpu_count() or 4))
 
 INCLUDES = [
@@ -115,7 +115,7 @@ def sources() -> list[Path]:
     return out
 
 
-def compile_one(src: Path) -> tuple[Path, bool, str]:
+def compile_one(src: Path, opt: str = OPT) -> tuple[Path, bool, str]:
     try:
         rel = str(src.relative_to(CR))
     except ValueError:
@@ -131,7 +131,7 @@ def compile_one(src: Path) -> tuple[Path, bool, str]:
             and obj.stat().st_mtime >= src.stat().st_mtime):
         return obj, True, "cached"
     is_c = src.suffix == ".c"
-    cmd = [CC if is_c else CXX, OPT, "-w", "-fno-common",
+    cmd = [CC if is_c else CXX, opt, "-ffunction-sections", "-fdata-sections", "-w", "-fno-common",
            *os.environ.get("EXTRA_CXXFLAGS", "").split()]
     if not is_c:
         cmd += ["-std=gnu++20", "-frtti", "-fexceptions",
@@ -180,8 +180,19 @@ def main() -> int:
             else:
                 failures.append((obj, log))
                 print(f"[{n}/{len(srcs)}] FAILED {obj.name}\n{log}")
-    if failures:
-        print(f"{len(failures)} TU(s) failed", file=sys.stderr)
+    # -Os OOMs cc1plus on the biggest TUs (core/math.cpp >6 GiB);
+    # retry failures once at -O0, sequentially. One fat TU beats no build.
+    still = []
+    for obj, log in failures:
+        src = next(s for s in srcs if (OBJDIR / (str(s.relative_to(CR)) if str(s).startswith(str(CR)) else str(s.relative_to(ROOT))).replace("/", "__") + ".o") == obj)
+        print(f"retrying {obj.name} at -O0")
+        o2, ok, log2 = compile_one(src, opt="-O0")
+        if ok:
+            objs.append(o2)
+        else:
+            still.append((obj, log2))
+    if still:
+        print(f"{len(still)} TU(s) failed", file=sys.stderr)
         return 1
     lib = SYSROOT / "lib/libjank-static-runtime.a"
     lib.unlink(missing_ok=True)

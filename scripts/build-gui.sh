@@ -27,7 +27,8 @@ if ! command -v cosmoc++ >/dev/null && [[ -x "$ROOT/.toolchain/cosmocc/bin/cosmo
 fi
 COSMO_HOME="$(dirname "$(dirname "$(command -v cosmocc)")")"
 BINDIR="$(dirname "$(command -v cosmoc++)")"
-OPT="${JANK_COSMO_OPT:--O1}"
+OPT="${JANK_COSMO_OPT:--Os}"
+SECTIONS="-ffunction-sections -fdata-sections"
 # Capability gating (kit): KIT_CAPABILITIES=core,plots,nodes (default all
 # for direct kit use; manifest driver always sets it explicitly).
 KIT_CAPABILITIES="${KIT_CAPABILITIES:-core,plots,nodes}"
@@ -53,11 +54,11 @@ compile_c() { # src obj extra-flags...
   fresh "$src" "$obj" && { echo "  cached $src"; return; }
   echo "  $src"
   if [[ -n "${SEQUENTIAL:-}" ]]; then
-    "$BINDIR/x86_64-unknown-cosmo-cc" -U__linux__ "$OPT" -mcosmo -w "$@" -c "$src" -o "$obj"
-    "$BINDIR/aarch64-unknown-cosmo-cc" -U__linux__ "$OPT" -mcosmo -w "$@" \
+    "$BINDIR/x86_64-unknown-cosmo-cc" -U__linux__ "$OPT" $SECTIONS -mcosmo -w "$@" -c "$src" -o "$obj"
+    "$BINDIR/aarch64-unknown-cosmo-cc" -U__linux__ "$OPT" $SECTIONS -mcosmo -w "$@" \
       -c "$src" -o "$BUILD_DIR/.aarch64/$(basename "$obj")"
   else
-    cosmocc "$OPT" -mcosmo -w "$@" -c "$src" -o "$obj"
+    cosmocc "$OPT" $SECTIONS -mcosmo -w "$@" -c "$src" -o "$obj"
   fi
 }
 
@@ -86,12 +87,12 @@ compile_cxx() { # src obj extra-flags...
   fresh "$src" "$obj" && { echo "  cached $src"; return; }
   echo "  $src"
   if [[ -n "${SEQUENTIAL:-}" ]]; then
-    "$BINDIR/x86_64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 "$OPT" -w \
+    "$BINDIR/x86_64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 "$OPT" $SECTIONS -w \
       -frtti -fexceptions "$@" -c "$src" -o "$obj"
-    "$BINDIR/aarch64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 "$OPT" -w \
+    "$BINDIR/aarch64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 "$OPT" $SECTIONS -w \
       -frtti -fexceptions "$@" -c "$src" -o "$BUILD_DIR/.aarch64/$(basename "$obj")"
   else
-    cosmoc++ -std=gnu++20 "$OPT" -w -frtti -fexceptions "$@" -c "$src" -o "$obj"
+    cosmoc++ -std=gnu++20 "$OPT" $SECTIONS -w -frtti -fexceptions "$@" -c "$src" -o "$obj"
   fi
 }
 
@@ -168,7 +169,7 @@ while IFS= read -r src; do
   add "$obj"
 done < <(find "$GEN_DIR" -name '*.cpp' | sort)
 
-cosmoc++ "${objs[@]}" -Wl,--wrap=fflush -Wl,--wrap=fclose \
+cosmoc++ "${objs[@]}" -s -Wl,--wrap=fflush -Wl,--wrap=fclose \
   -Wl,--whole-archive "$SYSROOT/lib/libjank-static-runtime.a" -Wl,--no-whole-archive \
   "$SYSROOT/lib/libcpptrace.a" "$SYSROOT/lib/libgctba.a" "$SYSROOT/lib/libgc.a" \
   -lpthread -lm -o "$OUT_BIN"

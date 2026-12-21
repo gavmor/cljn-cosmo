@@ -52,3 +52,11 @@ major bump.
 - Plots: `ui.named_series_clear/push`, `ui.begin_plot_ex(title,w,h,log_x)`, `ui.plot_named_line`, `ui.plot_vline`.
 - Nodes: `ui.node_selected/select/clear_selection`, `ui.node_title_color/pop` for cross-highlighting and semantic accents.
 - `KIT_WINDOW_W`/`KIT_WINDOW_H` env override initial GUI window size.
+
+## Binary size
+
+Kit 0.3.2+: runtime compiled `-Os` with `-ffunction-sections
+-fdata-sections`, linked `-s` (strip at link; post-hoc `strip`
+assimilates/destroys an APE). Fat APE ~18 MB console / ~23 MB GUI,
+down from ~52/57 MB at `-O0`. App/GUI TUs stay `-O0`+sections
+(generated core at `-Os` OOMs); `math.cpp`/`range.cpp` pinned `-O0`.

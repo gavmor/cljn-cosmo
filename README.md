@@ -59,7 +59,7 @@ thin workflow caller. No build machinery.
 
 ## What you get
 
-- One APE per binary, x86_64 + aarch64, ~50–60 MB.
+- One APE per binary, x86_64 + aarch64, ~18–24 MB (kit 0.3.2+: runtime -Os, function-sections, link strip).
 - GUI: Dear ImGui + ImPlot + imnodes via sokol, light mode default,
   viewport-locked multi-pane layout, tables with fixed/stretch
   columns, log-x plots, node cross-highlighting.

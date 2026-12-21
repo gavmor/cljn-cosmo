@@ -295,6 +295,13 @@ void text_colored(double r, double g, double b, std::string const &s)
   ImGui::TextColored(ImVec4((float)r, (float)g, (float)b, 1.0f), "%s", s.c_str());
 }
 
+void text_wrapped(double r, double g, double b, std::string const &s)
+{
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextColored(ImVec4((float)r, (float)g, (float)b, 1.0f), "%s", s.c_str());
+  ImGui::PopTextWrapPos();
+}
+
 bool selectable(std::string const &label, bool selected)
 {
   return ImGui::Selectable(label.c_str(), selected);

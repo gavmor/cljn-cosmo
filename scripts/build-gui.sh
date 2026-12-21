@@ -27,7 +27,7 @@ if ! command -v cosmoc++ >/dev/null && [[ -x "$ROOT/.toolchain/cosmocc/bin/cosmo
 fi
 COSMO_HOME="$(dirname "$(dirname "$(command -v cosmocc)")")"
 BINDIR="$(dirname "$(command -v cosmoc++)")"
-OPT="${JANK_COSMO_OPT:--Os}"
+OPT="${JANK_APP_OPT:--O0}" # generated clojure.core at -Os: minutes + OOM; runtime carries the size win
 SECTIONS="-ffunction-sections -fdata-sections"
 # Capability gating (kit): KIT_CAPABILITIES=core,plots,nodes (default all
 # for direct kit use; manifest driver always sets it explicitly).

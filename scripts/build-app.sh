@@ -37,7 +37,7 @@ DEFS=(
   -DFOLLY_ASSUME_NO_JEMALLOC=1 -DFOLLY_ASSUME_NO_TCMALLOC=1
   -DCPPTRACE_STATIC_DEFINE -DJANK_CLANG_MAJOR_VERSION='"23"' -DNDEBUG
 )
-OPT="${JANK_COSMO_OPT:--Os}"
+OPT="${JANK_APP_OPT:--O0}" # generated clojure.core at -Os: minutes + OOM; runtime carries the size win
 SECTIONS="-ffunction-sections -fdata-sections"
 
 compile() { # src obj

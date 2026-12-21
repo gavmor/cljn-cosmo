@@ -115,6 +115,12 @@ def sources() -> list[Path]:
     return out
 
 
+# TUs whose -Os compile OOMs cc1plus (>6 GiB each, core/math.cpp
+# verified) or bloats via inlining (obj/range.cpp: 7.8 MB at -Os vs
+# 0.9 MB at -O0). Compile these at -O0; rest of runtime at OPT.
+HEAVY = {"core.cpp", "math.cpp", "seq.cpp", "range.cpp",
+         "ratio.cpp", "number.cpp"}
+
 def compile_one(src: Path, opt: str = OPT) -> tuple[Path, bool, str]:
     try:
         rel = str(src.relative_to(CR))
@@ -130,6 +136,8 @@ def compile_one(src: Path, opt: str = OPT) -> tuple[Path, bool, str]:
     if (obj.exists() and (OBJDIR / ".aarch64" / obj.name).exists()
             and obj.stat().st_mtime >= src.stat().st_mtime):
         return obj, True, "cached"
+    if src.name in HEAVY and opt != "-O0":
+        opt = "-O0"
     is_c = src.suffix == ".c"
     cmd = [CC if is_c else CXX, opt, "-ffunction-sections", "-fdata-sections", "-w", "-fno-common",
            *os.environ.get("EXTRA_CXXFLAGS", "").split()]

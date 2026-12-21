@@ -16,7 +16,7 @@ Write `app.edn` in your app repo:
 
 ```edn
 {:app/name "my-app"
- :kit/version "0.3.1"            ; the only version you state
+ :kit/version "0.3.3"            ; the only version you state
  :binaries
  [{:name "my-app" :kind :console :entry cli.core}
   {:name "my-studio" :kind :gui :entry studio.core
@@ -53,9 +53,12 @@ Full contract: [KIT.md](KIT.md).
 - [bom-propagator](https://github.com/gavmor/bom-propagator) —
   parametric BOM cost/lead-time rollup: MOQ price tiers, yield,
   critical path, baseline diffs, DAG studio.
+- [depthcrawl-manager](https://github.com/gavmor/depthcrawl-manager) —
+  TTRPG GM desktop tool: setting-agnostic pure engine, runtime-loaded
+  EDN datasets, character creation, conflict resolution.
 
-Both are eleven-ish files: sources, tests, examples, `app.edn`, a
-thin workflow caller. No build machinery.
+Each holds sources, tests, examples, `app.edn`, and a thin workflow
+caller. No build machinery.
 
 ## What you get
 
@@ -70,8 +73,8 @@ thin workflow caller. No build machinery.
 
 ## Status
 
-Kit **v0.3.1**. CI-verified on Linux/macOS/Windows for both apps
-above; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
+Kit **v0.3.3**. CI-verified on Linux/macOS/Windows for all three
+apps above; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
 commit (upstream has no versioned releases yet; alpha, beta
 upcoming). Cosmopolitan 5.1.0 — macOS users need a current APE
 loader for its `cosmo_dlopen`.

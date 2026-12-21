@@ -48,6 +48,7 @@ major bump.
 - `fs.list_dir` (`(:include "fs_bridge.hpp")`, rename `fs.list_dir`): sorted entry names of a directory, newline-joined, empty on failure. Portable via Cosmopolitan POSIX `opendir/readdir`; available in console and GUI binaries. Call at startup or on explicit rescan, not per frame.
 - `ui.begin_child`/`ui.end_child`: multi-pane layout inside a window.
 - `ui.begin_root`/`ui.end_root`: window locked to viewport, outer scrolling disabled; `ui.viewport_width/height` for per-frame layout math. `ui.begin_pane(id,w,h,scrollable,r,g,b)`/`ui.end_pane`: sized child pane with surface color, scrollbar only when scrollable. `ui.same_line_at`, `ui.set_next_item_width`, `ui.text_colored`, `ui.selectable`, `ui.button_width`, `ui.dummy`: layout/emphasis primitives.
+- `ui.text_wrapped(r,g,b,s)`: coloured text wrapped at the pane edge (kit 0.3.3+).
 - `ui.begin_table_ex(id,cols,h)` + `ui.table_setup_column(label,width)` (0 = stretch) + `ui.table_headers_row`: fixed numeric columns, vertical scroll body.
 - Plots: `ui.named_series_clear/push`, `ui.begin_plot_ex(title,w,h,log_x)`, `ui.plot_named_line`, `ui.plot_vline`.
 - Nodes: `ui.node_selected/select/clear_selection`, `ui.node_title_color/pop` for cross-highlighting and semantic accents.

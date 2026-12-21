@@ -78,7 +78,7 @@ jobs:
           ./target/portable-app.com CI | tee /tmp/portable.out
           grep -q "Hello from portable jank on CI!" /tmp/portable.out
           grep -q "2 + 40 = 42" /tmp/portable.out
-          JANK_GUI_FRAMES=60 timeout 120 xvfb-run -a \
+          KIT_SMOKE_COMBO=1 JANK_GUI_FRAMES=60 timeout 120 xvfb-run -a \
             -s "-screen 0 1280x800x24" ./target/jank-implot.com \
             | tee /tmp/gui.out
           grep -q "gui: 60 frames" /tmp/gui.out

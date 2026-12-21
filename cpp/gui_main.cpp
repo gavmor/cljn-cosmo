@@ -14,6 +14,8 @@
 #include "sokol_log.h"
 
 #include "imgui.h"
+#include "imsearch.h"
+#include "plot_bridge.hpp"
 #ifdef KIT_UI_NODES
 #include "imnodes.h"
 #endif
@@ -60,7 +62,9 @@ void init_cb()
   simgui_desc.logger.func = slog_func;
   simgui_setup(&simgui_desc);
 
-  // ImPlot context after simgui_setup creates the ImGui context.
+  // Bridge contexts after simgui_setup creates the ImGui context.
+  // ImSearch backs ui.combo_search (core capability): always create.
+  ImSearch::CreateContext();
 #ifdef KIT_UI_PLOTS
   ImPlot::CreateContext();
 #endif
@@ -83,6 +87,8 @@ void frame_cb()
 
   elapsed += frame.delta_time;
   jank_call0(jank_deref(draw_frame_var));
+  if (std::getenv("KIT_SMOKE_COMBO"))
+    ui::smoke_combo_search();
 
   sg_pass pass{};
   pass.action = pass_action;
@@ -107,6 +113,7 @@ void event_cb(sapp_event const *ev)
 void cleanup_cb()
 {
   std::printf("gui: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
+  ImSearch::DestroyContext();
 #ifdef KIT_UI_NODES
   ImNodes::DestroyContext();
 #endif

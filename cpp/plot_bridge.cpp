@@ -118,6 +118,24 @@ void node_link(int link_id, int from_attr, int to_attr)
 }
 #endif
 
+// CI smoke (KIT_SMOKE_COMBO): exercise the ImSearch path a user hits
+// opening a combo_search dropdown, which asserts without a context.
+void smoke_combo_search()
+{
+  if (ImGui::Begin("kit-smoke-combo"))
+  {
+    if (ImSearch::BeginSearch())
+    {
+      ImSearch::SearchBar();
+      ImSearch::SearchableItem("alpha", [](const char *name) {
+        ImGui::Selectable(name, false);
+      });
+      ImSearch::EndSearch();
+    }
+  }
+  ImGui::End();
+}
+
 std::string combo_search(std::string const &label, std::string const &current,
                          std::string const &options_csv)
 {

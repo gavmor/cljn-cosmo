@@ -30,6 +30,7 @@ void node_end();
 void node_input(int attr_id, std::string const &label);
 void node_output(int attr_id, std::string const &label);
 void node_link(int link_id, int from_attr, int to_attr);
+void smoke_combo_search();
 std::string combo_search(std::string const &label, std::string const &current,
                          std::string const &options_csv);
 double knob(std::string const &label, double value, double lo, double hi);

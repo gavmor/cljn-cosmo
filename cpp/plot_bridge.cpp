@@ -603,6 +603,27 @@ bool begin_child_bordered(std::string const &id, double width,
                            ImVec2((float)width, (float)height),
                            ImGuiChildFlags_Borders, flags);
 }
+bool begin_child_plain(std::string const &id, double width,
+                       double height, bool scrollable)
+{
+  ImGuiWindowFlags flags =
+      scrollable ? ImGuiWindowFlags_None
+                 : ImGuiWindowFlags_NoScrollbar;
+  return ImGui::BeginChild(id.c_str(),
+                           ImVec2((float)width, (float)height),
+                           ImGuiChildFlags_None, flags);
+}
+void separator_text(std::string const &label)
+{
+  ImGui::SeparatorText(label.c_str());
+}
+bool begin_table_plain(std::string const &id, int columns)
+{
+  return ImGui::BeginTable(id.c_str(), columns,
+                           ImGuiTableFlags_RowBg);
+}
+void indent(double width) { ImGui::Indent((float)width); }
+void unindent(double width) { ImGui::Unindent((float)width); }
 double cursor_pos_x() { return ImGui::GetCursorPos().x; }
 double cursor_pos_y() { return ImGui::GetCursorPos().y; }
 bool table_set_column_index(int column)

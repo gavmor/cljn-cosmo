@@ -114,6 +114,17 @@ void set_cursor_screen(double x, double y);
 // end_child() unconditionally (try/finally), whatever this returns.
 bool begin_child_bordered(std::string const &id, double width,
                           double height, bool scrollable);
+// Borderless child (no ImGuiChildFlags_Borders): grouping by
+// surface shift / whitespace, one bordered layer per zone.
+// Caller must call end_child() unconditionally.
+bool begin_child_plain(std::string const &id, double width,
+                       double height, bool scrollable);
+// Spanning section heading with rule (ImGui::SeparatorText).
+void separator_text(std::string const &label);
+// Borderless table (RowBg only, no Borders flags).
+bool begin_table_plain(std::string const &id, int columns);
+void indent(double width);
+void unindent(double width);
 double cursor_pos_x();
 double cursor_pos_y();
 bool table_set_column_index(int column);

@@ -16,6 +16,8 @@
 #include "imgui.h"
 #include "imsearch.h"
 #include "plot_bridge.hpp"
+#include "fonts/b612_regular.h"
+#include "fonts/b612_bold.h"
 #ifdef KIT_UI_NODES
 #include "imnodes.h"
 #endif
@@ -43,6 +45,8 @@
 #endif
 extern "C" void JANK_GUI_ENTRY_LOAD_FN();
 
+ImFont *kit_bold_font = nullptr;
+
 namespace
 {
 sg_pass_action pass_action;
@@ -60,7 +64,19 @@ void init_cb()
 
   simgui_desc_t simgui_desc{};
   simgui_desc.logger.func = slog_func;
+  simgui_desc.no_default_font = true; // B612 below replaces ProggyClean
   simgui_setup(&simgui_desc);
+
+  // B612 (Airbus/PolarSys cockpit font, OFL-1.1, cpp/fonts/OFL.txt),
+  // embedded compressed-base85; first font added is the default.
+  ImGuiIO &io = ImGui::GetIO();
+  ImFont *regular = io.Fonts->AddFontFromMemoryCompressedBase85TTF(
+      B612_Regular_compressed_data_base85, 15.0f);
+  kit_bold_font = io.Fonts->AddFontFromMemoryCompressedBase85TTF(
+      B612_Bold_compressed_data_base85, 15.0f);
+  if (!regular) io.Fonts->AddFontDefault();
+  simgui_font_tex_desc_t font_desc{};
+  simgui_create_fonts_texture(&font_desc);
 
   // Bridge contexts after simgui_setup creates the ImGui context.
   // ImSearch backs ui.combo_search (core capability): always create.

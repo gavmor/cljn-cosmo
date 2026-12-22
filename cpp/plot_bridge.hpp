@@ -104,6 +104,7 @@ void pop_style_colors(int n);
 void push_id(std::string const &id);
 void pop_id();
 void push_font_default();
+void push_font_bold(); // B612 Bold (kit 0.3.9+); pair with pop_font
 void pop_font();
 double content_avail_x();
 double content_avail_y();

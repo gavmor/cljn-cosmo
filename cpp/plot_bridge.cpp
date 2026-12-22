@@ -584,6 +584,8 @@ void pop_style_colors(int n)
 void push_id(std::string const &id) { ImGui::PushID(id.c_str()); }
 void pop_id() { ImGui::PopID(); }
 void push_font_default() { ImGui::PushFont(nullptr); }
+extern ImFont *kit_bold_font;
+void push_font_bold() { ImGui::PushFont(kit_bold_font); }
 void pop_font() { ImGui::PopFont(); }
 double content_avail_x() { return ImGui::GetContentRegionAvail().x; }
 double content_avail_y() { return ImGui::GetContentRegionAvail().y; }

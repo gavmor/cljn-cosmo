@@ -58,6 +58,11 @@ std::string combo_search(std::string const &label, std::string const &current,
 double knob(std::string const &label, double value, double lo, double hi);
 bool toggle(std::string const &label, bool value);
 void tooltip(std::string const &text);
+void open_popup(std::string const &id);
+// Centered auto-resizing modal popup; call end_popup() ONLY when this returns true.
+bool begin_popup_modal(std::string const &title);
+void end_popup();
+void close_current_popup();
 void progress(double fraction, std::string const &label);
 bool checkbox(std::string const &label, bool value);
 std::string input_text(std::string const &label, std::string const &initial);
@@ -216,10 +221,24 @@ void named_series_clear(std::string const &name);
 void named_series_push(std::string const &name, double x, double y);
 bool begin_plot_ex(std::string const &title, double width, double height,
                    bool log_x);
+bool begin_plot_axes(std::string const &title, double width, double height,
+                     std::string const &x_label, std::string const &y_label,
+                     bool time_x, bool log_x);
 void plot_named_line(std::string const &name, std::string const &label,
                      double r, double g, double b, double weight);
 void plot_named_segments(std::string const &name, std::string const &label,
                          double r, double g, double b, double weight);
+void plot_named_bars(std::string const &name, std::string const &label,
+                     double bar_width, double r, double g, double b, double a);
+void plot_named_scatter(std::string const &name, std::string const &label,
+                        double marker_size, double r, double g, double b, double a);
+void ohlc_clear(std::string const &name);
+void ohlc_push(std::string const &name, double t, double o, double h,
+               double l, double c);
+void plot_ohlc_candles(std::string const &name, std::string const &label,
+                       double width_pct,
+                       double up_r, double up_g, double up_b, double up_a,
+                       double dn_r, double dn_g, double dn_b, double dn_a);
 void plot_vline(double x, std::string const &label,
                 double r, double g, double b);
 

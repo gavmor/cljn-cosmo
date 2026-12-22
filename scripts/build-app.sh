@@ -40,7 +40,15 @@ DEFS=(
 OPT="${JANK_APP_OPT:--O0}" # generated clojure.core at -Os: minutes + OOM; runtime carries the size win
 SECTIONS="-ffunction-sections -fdata-sections"
 
+fresh() {
+  [[ -f "$2" && -f "$BUILD_DIR/.aarch64/$(basename "$2")" && "$2" -nt "$1" ]] || return 1
+  if [[ "$1" == "cpp/ape_main.cpp" && -f "$GEN_DIR/modules.inc" ]]; then
+    [[ "$2" -nt "$GEN_DIR/modules.inc" ]] || return 1
+  fi
+}
+
 compile() { # src obj
+  fresh "$1" "$2" && { echo "  cached $1"; return; }
   echo "  $1"
   if [[ -n "${SEQUENTIAL:-}" ]]; then
     # One arch at a time (memory-capped builders); -U__linux__ matches
@@ -83,6 +91,12 @@ if has_cap net/http; then
   )
   LINK_EXTRA=(-Wl,--gc-sections)
 fi
+if has_cap data/json; then
+  DEFS+=(-DKIT_DATA_JSON)
+  [[ -f "$SYSROOT/lib/libyyjson.a" ]] || "$ROOT/scripts/build-json.sh"
+  NET_LIBS+=("$SYSROOT/lib/libyyjson.a")
+  LINK_EXTRA=(-Wl,--gc-sections)
+fi
 
 objs=()
 compile cpp/ape_main.cpp "$BUILD_DIR/ape_main_${ENTRY_LOAD_FN}.o"
@@ -111,6 +125,22 @@ if has_cap net/http; then
   fi
   objs+=("$BUILD_DIR/net_bridge.o")
 fi
+if has_cap data/json; then
+  echo "  cpp/json_bridge.cpp"
+  JSON_FLAGS=(-I"$ROOT/cpp" -I"$ROOT/vendor/json")
+  if [[ -n "${SEQUENTIAL:-}" ]]; then
+    bindir="$(dirname "$(command -v cosmoc++)")"
+    mkdir -p "$BUILD_DIR/.aarch64"
+    "$bindir/x86_64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 -Os $SECTIONS -w -frtti -fexceptions \
+      "${JSON_FLAGS[@]}" -c "$ROOT/cpp/json_bridge.cpp" -o "$BUILD_DIR/json_bridge.o"
+    "$bindir/aarch64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 -Os $SECTIONS -w -frtti -fexceptions \
+      "${JSON_FLAGS[@]}" -c "$ROOT/cpp/json_bridge.cpp" -o "$BUILD_DIR/.aarch64/json_bridge.o"
+  else
+    cosmoc++ -std=gnu++20 -Os $SECTIONS -w -frtti -fexceptions \
+      "${JSON_FLAGS[@]}" -c "$ROOT/cpp/json_bridge.cpp" -o "$BUILD_DIR/json_bridge.o"
+  fi
+  objs+=("$BUILD_DIR/json_bridge.o")
+fi
 while IFS= read -r src; do
   obj="$BUILD_DIR/$(echo "${src#"$GEN_DIR"/}" | tr '/' '_').o"
   compile "$src" "$obj"
@@ -120,7 +150,7 @@ done < <(find "$GEN_DIR" -name '*.cpp' | sort)
 # Whole-archive the jank runtime: generated code and the runtime reference
 # each other, and module load functions must not be GC'd by the linker.
 # (Upstream AOT link does the equivalent via --whole-archive on Linux.)
-cosmoc++ "${objs[@]}" ${KIT_KEEP_SYMBOLS:+-g} $([ -n "$KIT_KEEP_SYMBOLS" ] || echo -s) "${LINK_EXTRA[@]}" -Wl,--wrap=fflush -Wl,--wrap=fclose \
+cosmoc++ "${objs[@]}" ${KIT_KEEP_SYMBOLS:+-g} $([ -n "${KIT_KEEP_SYMBOLS:-}" ] || echo -s) "${LINK_EXTRA[@]}" -Wl,--wrap=fflush -Wl,--wrap=fclose \
   -Wl,--whole-archive "$SYSROOT/lib/libjank-static-runtime.a" -Wl,--no-whole-archive \
   "${NET_LIBS[@]}" \
   "$SYSROOT/lib/libcpptrace.a" "$SYSROOT/lib/libgctba.a" "$SYSROOT/lib/libgc.a" \

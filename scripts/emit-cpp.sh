@@ -38,13 +38,8 @@ mkdir -p "$TMPDIR"
 
 [[ -x "$JANK_BIN" ]] || { echo "host jank not found at $JANK_BIN (mise run fetch)" >&2; exit 1; }
 
-core_backup=""
-if [[ -f "$GEN_DIR/clojure/core.cpp" ]]; then
-  core_backup="$(mktemp)"; cp -p "$GEN_DIR/clojure/core.cpp" "$core_backup"
-fi
-rm -rf "$GEN_DIR" "$APP_DIR/target/gen-raw" "$APP_DIR/target/core-src"
+rm -rf "$APP_DIR/target/gen-raw" "$APP_DIR/target/core-src"
 mkdir -p "$GEN_DIR/clojure" "$APP_DIR/target/core-src/clojure" "$APP_DIR/target"
-[[ -n "$core_backup" ]] && cp -p "$core_backup" "$GEN_DIR/clojure/core.cpp" && rm "$core_backup"
 
 # 1. clojure.core via the core2 rename.
 cp "$JANK_SRC_DIR/compiler+runtime/src/jank/clojure/core.jank" \
@@ -61,6 +56,21 @@ cmp -s "$GEN_DIR/clojure/core.cpp.tmp" "$GEN_DIR/clojure/core.cpp" 2>/dev/null \
   && rm "$GEN_DIR/clojure/core.cpp.tmp" \
   || mv "$GEN_DIR/clojure/core.cpp.tmp" "$GEN_DIR/clojure/core.cpp"
 
+# 1b. clojure.string via the string2 rename (same baked-in managed load fn).
+sed 's/(ns clojure\.string/(ns clojure.string2/' \
+  "$JANK_SRC_DIR/compiler+runtime/src/jank/clojure/string.jank" \
+  > "$APP_DIR/target/core-src/clojure/string2.jank"
+echo "==> compile-module clojure.string2 (string.jank copy) -> cpp"
+"$JANK_BIN" --module-path "$APP_DIR/target/core-src" \
+  --target-dir "$APP_DIR/target/gen-raw" --output-target cpp \
+  compile-module clojure.string2
+str2_cpp="$(find "$APP_DIR/target/gen-raw" -name 'string2.cpp' | head -1)"
+[[ -n "$str2_cpp" ]] || { echo "string2.cpp was not emitted" >&2; exit 1; }
+sed 's/string2/string/g' "$str2_cpp" > "$GEN_DIR/clojure/string.cpp.tmp"
+cmp -s "$GEN_DIR/clojure/string.cpp.tmp" "$GEN_DIR/clojure/string.cpp" 2>/dev/null \
+  && rm "$GEN_DIR/clojure/string.cpp.tmp" \
+  || mv "$GEN_DIR/clojure/string.cpp.tmp" "$GEN_DIR/clojure/string.cpp"
+
 # 2. The application module and its dependencies.
 echo "==> compile-module $MAIN_NS -> cpp"
 MODULE_PATH=""
@@ -72,13 +82,22 @@ MODULE_PATH="$MODULE_PATH:$ROOT/lib"
 "$JANK_BIN" --module-path "$MODULE_PATH" -I "$ROOT/cpp" \
   --target-dir "$APP_DIR/target/gen-raw" \
   --output-target cpp compile-module "$MAIN_NS"
+emitted_list="$(mktemp)"
+printf 'clojure/core.cpp\nclojure/string.cpp\n' > "$emitted_list"
 while IFS= read -r cpp; do
   rel="${cpp#*\/_cache\/}"
   rel="${rel#*\/}"
-  [[ "$rel" == "clojure/core2.cpp" ]] && continue
+  [[ "$rel" == "clojure/core2.cpp" || "$rel" == "clojure/string2.cpp" ]] && continue
+  printf '%s\n' "$rel" >> "$emitted_list"
   mkdir -p "$GEN_DIR/$(dirname "$rel")"
-  cp "$cpp" "$GEN_DIR/$rel"
+  dst="$GEN_DIR/$rel"
+  cmp -s "$cpp" "$dst" 2>/dev/null || cp "$cpp" "$dst"
 done < <(find "$APP_DIR/target/gen-raw" -name '*.cpp' | sort)
+while IFS= read -r old; do
+  rel="${old#"$GEN_DIR"/}"
+  grep -Fxq "$rel" "$emitted_list" || rm -f "$old"
+done < <(find "$GEN_DIR" -name '*.cpp')
+rm -f "$emitted_list"
 
 echo "generated:"
 find "$GEN_DIR" -name '*.cpp' -exec ls -lh {} \;

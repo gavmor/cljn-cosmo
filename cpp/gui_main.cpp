@@ -192,7 +192,15 @@ int main(int argc, char const **argv)
     desc.window_title = "jank + Dear ImGui + ImPlot (APE)";
     desc.high_dpi = true;
     desc.enable_clipboard = true;
-    desc.logger.func = slog_func;
+    desc.logger.func = [](const char *tag, uint32_t log_level, uint32_t log_item_id,
+                          const char *message_or_null, uint32_t line_nr,
+                          const char *filename_or_null, void *user_data) {
+      if (log_item_id == SAPP_LOGITEM_LINUX_X11_QUERY_SYSTEM_DPI_FAILED &&
+          !ui::debug_enabled())
+        return;
+      slog_func(tag, log_level, log_item_id, message_or_null, line_nr,
+                filename_or_null, user_data);
+    };
     sapp_run(&desc);
     return 0;
   };

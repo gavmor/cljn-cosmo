@@ -16,10 +16,12 @@ for arg in "$@"; do
       "$KIT/scripts/fetch-host-jank.sh"
       "$KIT/scripts/fetch-vendor.sh"
       "$KIT/scripts/fetch-gui.sh"
-      "$KIT/scripts/fetch-net.sh" ;;
+      "$KIT/scripts/fetch-net.sh"
+      "$KIT/scripts/fetch-json.sh" ;;
     --sysroot)
       "$KIT/scripts/build-sysroot.sh"
-      "$KIT/scripts/build-net.sh" ;;
+      "$KIT/scripts/build-net.sh"
+      "$KIT/scripts/build-json.sh" ;;
     *) echo "unknown arg: $arg" >&2; exit 2 ;;
   esac
 done

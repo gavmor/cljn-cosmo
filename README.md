@@ -73,7 +73,7 @@ caller. No build machinery.
 
 ## Status
 
-Kit **v0.4.0** (opt-in `:net/http` non-blocking HTTP/HTTPS capability via `cpp-httplib` + `mbedTLS 3.6` + `ada-url` + `/zip/cacert.pem` + streaming `miniz` gunzip on `:console` and `:gui`, zero-byte cost when omitted; `kit.diag` + `KIT_DEBUG` diagnostics; generic scenario-catalog runner `kit.scenarios`; ImGui tab bar + uniform button bevel; B612 cockpit font embedded, OFL-1.1; border-discipline primitives; ADR-011 bridge — see KIT.md). Prior kit CI-verified on Linux/macOS/Windows for all
+Kit **v0.4.1** (opt-in `:data/json` `yyjson` JSON/JSONL-to-EDN bridge + generalized ImPlot `ImPlotScale_Time`, bars, scatter, `FitPoint` candlesticks, synced ImPlot/ImNodes palette, and ImGui popup modals; opt-in `:net/http` non-blocking HTTP/HTTPS capability via `cpp-httplib` + `mbedTLS 3.6` + `ada-url` + `/zip/cacert.pem` + streaming `miniz` gunzip on `:console` and `:gui`, zero-byte cost when omitted; `kit.diag` + `KIT_DEBUG` diagnostics; generic scenario-catalog runner `kit.scenarios`; ImGui tab bar + uniform button bevel; B612 cockpit font embedded, OFL-1.1 — see KIT.md). Prior kit CI-verified on Linux/macOS/Windows for all
 three apps above; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
 commit (upstream has no versioned releases yet; alpha, beta
 upcoming). Cosmopolitan 5.1.0 — macOS users need a current APE

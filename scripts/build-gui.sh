@@ -50,6 +50,12 @@ if has_cap net/http; then
   )
   LINK_EXTRA=(-Wl,--gc-sections)
 fi
+if has_cap data/json; then
+  CAP_DEFS+=(-DKIT_DATA_JSON)
+  [[ -f "$SYSROOT/lib/libyyjson.a" ]] || "$ROOT/scripts/build-json.sh"
+  NET_LIBS+=("$SYSROOT/lib/libyyjson.a")
+  LINK_EXTRA=(-Wl,--gc-sections)
+fi
 echo "capabilities: $KIT_CAPABILITIES"
 
 # Incremental: skip when object pair is newer than source. Header changes
@@ -181,6 +187,11 @@ if has_cap net/http; then
     -DMBEDTLS_USER_CONFIG_FILE="\"$SYSROOT/include/mbedtls_user_config.h\""
   add "$BUILD_DIR/net_bridge.o"
 fi
+if has_cap data/json; then
+  compile_cxx "$ROOT/cpp/json_bridge.cpp" "$BUILD_DIR/json_bridge.o" -Os \
+    -I"$ROOT/cpp" -I"$ROOT/vendor/json"
+  add "$BUILD_DIR/json_bridge.o"
+fi
 
 # Generated jank C++ (clojure.core + app.core).
 while IFS= read -r src; do
@@ -191,7 +202,7 @@ while IFS= read -r src; do
   add "$obj"
 done < <(find "$GEN_DIR" -name '*.cpp' | sort)
 
-cosmoc++ "${objs[@]}" ${KIT_KEEP_SYMBOLS:+-g} $([ -n "$KIT_KEEP_SYMBOLS" ] || echo -s) "${LINK_EXTRA[@]}" -Wl,--wrap=fflush -Wl,--wrap=fclose \
+cosmoc++ "${objs[@]}" ${KIT_KEEP_SYMBOLS:+-g} $([ -n "${KIT_KEEP_SYMBOLS:-}" ] || echo -s) "${LINK_EXTRA[@]}" -Wl,--wrap=fflush -Wl,--wrap=fclose \
   -Wl,--whole-archive "$SYSROOT/lib/libjank-static-runtime.a" -Wl,--no-whole-archive \
   "${NET_LIBS[@]}" \
   "$SYSROOT/lib/libcpptrace.a" "$SYSROOT/lib/libgctba.a" "$SYSROOT/lib/libgc.a" \

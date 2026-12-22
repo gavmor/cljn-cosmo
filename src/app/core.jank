@@ -13,6 +13,11 @@
                           ui.begin_plot begin-plot
                           ui.plot_line plot-line
                           ui.end_plot end-plot
+                          ui.set_palette set-palette!
+                          ui.button_colored button-colored
+                          ui.text_strikethrough text-strikethrough
+                          ui.diamond_rule diamond-rule
+                          ui.elapsed_seconds ui-elapsed
                           gui_elapsed_seconds elapsed-seconds}))
 
 ;; State lives in Clojure; the bridge only draws. draw-frame! is called
@@ -26,11 +31,19 @@
        (range 256)))
 
 (defn draw-frame! []
+  (when (= 0 (:frames @state))
+    ;; exercise kit 0.3.4 palette primitive in CI smoke
+    (set-palette! false 0.93 0.87 0.72 0.97 0.93 0.82
+                  0.72 0.45 0.10 0.16 0.12 0.08))
   (swap! state update :frames inc)
   (let [t (elapsed-seconds)
         {:keys [amplitude frequency frames]} @state]
     (when (begin-window "jank + ImGui + ImPlot")
-      (text (str "frame " frames "  t=" (int t) "s"))
+      (text (str "frame " frames "  t=" (int t) "s"
+                 "  ui-t=" (int (ui-elapsed))))
+      (diamond-rule 0.72 0.45 0.10)
+      (button-colored "colored button" 180.0 0.72 0.45 0.10)
+      (text-strikethrough 0.55 0.10 0.12 "crossed-out drive")
       (swap! state assoc
              :amplitude (slider "amplitude" amplitude 0.1 2.0)
              :frequency (slider "frequency" frequency 0.1 4.0))

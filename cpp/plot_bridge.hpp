@@ -18,6 +18,14 @@ namespace ui
 
 void set_light_style();
 void set_dark_style();
+// Palette: base light/dark style recolored from 4 RGB triples
+// (window bg, frame/surface, accent, text). Generic theming
+// primitive; apps own their named palettes.
+void set_palette(bool dark, double bg_r, double bg_g, double bg_b,
+                 double sf_r, double sf_g, double sf_b,
+                 double ac_r, double ac_g, double ac_b,
+                 double tx_r, double tx_g, double tx_b);
+double elapsed_seconds();
 bool begin_window(std::string const &title);
 void end_window();
 void text(std::string const &s);
@@ -63,6 +71,14 @@ void text_wrapped(double r, double g, double b, std::string const &s);
 bool selectable(std::string const &label, bool selected);
 bool button_width(std::string const &label, double width);
 void dummy(double width, double height);
+// Colored button (width 0 = auto); label ink chosen by luminance.
+bool button_colored(std::string const &label, double width,
+                    double r, double g, double b);
+// Colored text with a rule through its midline (crossed-out state).
+void text_strikethrough(double r, double g, double b,
+                        std::string const &s);
+// Full-width rule with diamond/octagram lattice marks.
+void diamond_rule(double r, double g, double b);
 bool begin_table_ex(std::string const &id, int columns, double height);
 void table_setup_column(std::string const &label, double width);
 void table_headers_row();

@@ -49,6 +49,50 @@ void set_dark_style()
 #endif
 }
 
+void set_palette(bool dark, double bg_r, double bg_g, double bg_b,
+                 double sf_r, double sf_g, double sf_b,
+                 double ac_r, double ac_g, double ac_b,
+                 double tx_r, double tx_g, double tx_b)
+{
+  if (dark) set_dark_style(); else set_light_style();
+  auto &style = ImGui::GetStyle();
+  style.FrameRounding = 2.0f;
+  style.ChildRounding = 2.0f;
+  style.WindowRounding = 2.0f;
+  ImVec4 bg((float)bg_r, (float)bg_g, (float)bg_b, 1.0f);
+  ImVec4 sf((float)sf_r, (float)sf_g, (float)sf_b, 1.0f);
+  ImVec4 ac((float)ac_r, (float)ac_g, (float)ac_b, 1.0f);
+  ImVec4 tx((float)tx_r, (float)tx_g, (float)tx_b, 1.0f);
+  auto mix = [](ImVec4 a, ImVec4 b, float t) {
+    return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+                  a.z + (b.z - a.z) * t, 1.0f);
+  };
+  auto *col = style.Colors;
+  col[ImGuiCol_WindowBg] = bg;
+  col[ImGuiCol_ChildBg] = sf;
+  col[ImGuiCol_PopupBg] = sf;
+  col[ImGuiCol_Text] = tx;
+  col[ImGuiCol_TextDisabled] = mix(tx, bg, 0.45f);
+  col[ImGuiCol_Border] = mix(ac, bg, 0.35f);
+  col[ImGuiCol_FrameBg] = mix(sf, tx, dark ? 0.10f : 0.06f);
+  col[ImGuiCol_FrameBgHovered] = mix(sf, ac, 0.25f);
+  col[ImGuiCol_FrameBgActive] = mix(sf, ac, 0.40f);
+  col[ImGuiCol_Button] = mix(sf, ac, 0.35f);
+  col[ImGuiCol_ButtonHovered] = mix(sf, ac, 0.55f);
+  col[ImGuiCol_ButtonActive] = ac;
+  col[ImGuiCol_Header] = mix(sf, ac, 0.45f);
+  col[ImGuiCol_HeaderHovered] = mix(sf, ac, 0.60f);
+  col[ImGuiCol_HeaderActive] = ac;
+  col[ImGuiCol_Separator] = mix(ac, bg, 0.30f);
+  col[ImGuiCol_CheckMark] = ac;
+  col[ImGuiCol_SliderGrab] = ac;
+  col[ImGuiCol_SliderGrabActive] = mix(ac, tx, 0.20f);
+  col[ImGuiCol_ScrollbarBg] = sf;
+  col[ImGuiCol_ScrollbarGrab] = mix(sf, ac, 0.45f);
+}
+
+double elapsed_seconds() { return gui_elapsed_seconds(); }
+
 bool begin_window(std::string const &title)
 {
   ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_FirstUseEver);
@@ -315,6 +359,62 @@ bool button_width(std::string const &label, double width)
 void dummy(double width, double height)
 {
   ImGui::Dummy(ImVec2((float)width, (float)height));
+}
+
+bool button_colored(std::string const &label, double width,
+                    double r, double g, double b)
+{
+  ImVec4 bg((float)r, (float)g, (float)b, 1.0f);
+  double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+  ImVec4 ink = lum > 0.55 ? ImVec4(0.10f, 0.08f, 0.05f, 1.0f)
+                          : ImVec4(0.97f, 0.95f, 0.90f, 1.0f);
+  ImGui::PushStyleColor(ImGuiCol_Button, bg);
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                        ImVec4(bg.x * 1.15f, bg.y * 1.15f,
+                               bg.z * 1.15f, 1.0f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                        ImVec4(bg.x * 0.85f, bg.y * 0.85f,
+                               bg.z * 0.85f, 1.0f));
+  ImGui::PushStyleColor(ImGuiCol_Text, ink);
+  bool hit = ImGui::Button(label.c_str(),
+                           ImVec2((float)width, 0));
+  ImGui::PopStyleColor(4);
+  return hit;
+}
+
+void text_strikethrough(double r, double g, double b,
+                        std::string const &s)
+{
+  ImVec2 pos = ImGui::GetCursorScreenPos();
+  ImGui::TextColored(ImVec4((float)r, (float)g, (float)b, 1.0f),
+                     "%s", s.c_str());
+  ImVec2 size = ImGui::CalcTextSize(s.c_str());
+  float y = pos.y + size.y * 0.55f;
+  ImGui::GetWindowDrawList()->AddLine(
+      ImVec2(pos.x, y), ImVec2(pos.x + size.x, y),
+      IM_COL32((int)(r * 255), (int)(g * 255), (int)(b * 255), 255),
+      1.5f);
+}
+
+void diamond_rule(double r, double g, double b)
+{
+  float width = ImGui::GetContentRegionAvail().x;
+  if (width < 40.0f) width = 40.0f;
+  ImVec2 pos = ImGui::GetCursorScreenPos();
+  float cy = pos.y + 7.0f;
+  ImU32 col = IM_COL32((int)(r * 255), (int)(g * 255),
+                       (int)(b * 255), 255);
+  auto *dl = ImGui::GetWindowDrawList();
+  dl->AddLine(ImVec2(pos.x, cy), ImVec2(pos.x + width, cy), col, 1.0f);
+  // diamond + octagram lattice: alternating rotated squares
+  for (float x = pos.x + 8.0f; x < pos.x + width - 4.0f; x += 28.0f)
+  {
+    ImVec2 pts[4] = {ImVec2(x, cy - 5.0f), ImVec2(x + 5.0f, cy),
+                     ImVec2(x, cy + 5.0f), ImVec2(x - 5.0f, cy)};
+    dl->AddPolyline(pts, 4, col, ImDrawFlags_Closed, 1.2f);
+    dl->AddCircleFilled(ImVec2(x, cy), 1.4f, col);
+  }
+  ImGui::Dummy(ImVec2(width, 14.0f));
 }
 
 bool begin_table_ex(std::string const &id, int columns, double height)

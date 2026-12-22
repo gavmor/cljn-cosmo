@@ -442,6 +442,11 @@ void text_wrapped(double r, double g, double b, std::string const &s)
   ImGui::PopTextWrapPos();
 }
 
+double text_width(std::string const &s)
+{
+  return ImGui::CalcTextSize(s.c_str()).x;
+}
+
 bool selectable(std::string const &label, bool selected)
 {
   return ImGui::Selectable(label.c_str(), selected);
@@ -858,6 +863,14 @@ void node_begin_static(int id, std::string const &title)
 void node_set_pos(int id, double x, double y)
 {
   ImNodes::SetNodeGridSpacePos(id, ImVec2((float)x, (float)y));
+}
+double node_width(int id)
+{
+  return ImNodes::GetNodeDimensions(id).x;
+}
+double node_height(int id)
+{
+  return ImNodes::GetNodeDimensions(id).y;
 }
 #endif
 

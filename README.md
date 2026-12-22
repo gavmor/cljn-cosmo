@@ -16,7 +16,7 @@ Write `app.edn` in your app repo:
 
 ```edn
 {:app/name "my-app"
- :kit/version "0.3.12"            ; the only version you state
+ :kit/version "0.3.13"            ; the only version you state
  :binaries
  [{:name "my-app" :kind :console :entry cli.core}
   {:name "my-studio" :kind :gui :entry studio.core
@@ -73,7 +73,7 @@ caller. No build machinery.
 
 ## Status
 
-Kit **v0.3.12** (ImGui tab bar + uniform button bevel; B612 cockpit font embedded, OFL-1.1; border-discipline primitives before it:
+Kit **v0.3.13** (ImGui tab bar + uniform button bevel; B612 cockpit font embedded, OFL-1.1; border-discipline primitives before it:
 SeparatorText, indent; ADR-011 bridge before it — see KIT.md). Prior kit CI-verified on Linux/macOS/Windows for all
 three apps above; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
 commit (upstream has no versioned releases yet; alpha, beta

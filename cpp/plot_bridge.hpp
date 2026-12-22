@@ -68,6 +68,10 @@ void set_cursor(double x, double y);
 void set_next_item_width(double width);
 void text_colored(double r, double g, double b, std::string const &s);
 void text_wrapped(double r, double g, double b, std::string const &s);
+// Measured width of s in the current font (CalcTextSize) --
+// layout math must use this, not per-character guesses (B612
+// metrics are wider than the old ProggyClean assumptions).
+double text_width(std::string const &s);
 bool selectable(std::string const &label, bool selected);
 bool button_width(std::string const &label, double width);
 void dummy(double width, double height);
@@ -184,6 +188,11 @@ void node_title_color(double r, double g, double b);
 void node_title_color_pop();
 void node_begin_static(int id, std::string const &title);
 void node_set_pos(int id, double x, double y);
+// Actual rendered node size from the previous frame
+// (ImNodes::GetNodeDimensions); 0 before first render. Layout
+// code spaces columns/rows from these, never fixed guesses.
+double node_width(int id);
+double node_height(int id);
 void series_clear();
 void series_push(double x, double y);
 bool begin_plot(std::string const &title);

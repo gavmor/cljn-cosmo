@@ -79,6 +79,17 @@ void text_strikethrough(double r, double g, double b,
                         std::string const &s);
 // Full-width rule with diamond/octagram lattice marks.
 void diamond_rule(double r, double g, double b);
+// ImDrawList connector from cursor: style 0 solid, 1 dashed,
+// 2 dotted; end node circle. Advances cursor one line.
+void draw_connector(int style, double r, double g, double b);
+// Outer-container filigree: rect + diamond corners at cursor,
+// width = content region, given height. Does not advance.
+void frame_rect(double height, double r, double g, double b);
+// Filled rounded badge with luminance-chosen ink.
+void badge(double r, double g, double b, std::string const &s);
+// Wrapped colored text at a font scale (read-aloud inset).
+void text_scaled_wrapped(double r, double g, double b,
+                         double scale, std::string const &s);
 bool begin_table_ex(std::string const &id, int columns, double height);
 void table_setup_column(std::string const &label, double width);
 void table_headers_row();

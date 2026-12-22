@@ -22,6 +22,32 @@ std::vector<double> series_y;
 std::map<std::string, std::vector<double>> named_x;
 std::map<std::string, std::vector<double>> named_y;
 int pane_color_depth = 0;
+
+ImU32 col32(double r, double g, double b, int a = 255)
+{
+  auto clamp255 = [](double v) {
+    int i = (int)(v * 255.0 + 0.5);
+    return i < 0 ? 0 : (i > 255 ? 255 : i);
+  };
+  return IM_COL32(clamp255(r), clamp255(g), clamp255(b), a);
+}
+
+// RAII scoped style pushes: pop on every exit path.
+struct StyleColors
+{
+  int n = 0;
+  void push(ImGuiCol idx, ImVec4 col)
+  {
+    ImGui::PushStyleColor(idx, col);
+    ++n;
+  }
+  ~StyleColors() { if (n) ImGui::PopStyleColor(n); }
+};
+struct FontScale
+{
+  FontScale(float scale) { ImGui::SetWindowFontScale(scale); }
+  ~FontScale() { ImGui::SetWindowFontScale(1.0f); }
+};
 } // namespace
 
 namespace ui
@@ -368,18 +394,14 @@ bool button_colored(std::string const &label, double width,
   double lum = 0.299 * r + 0.587 * g + 0.114 * b;
   ImVec4 ink = lum > 0.55 ? ImVec4(0.10f, 0.08f, 0.05f, 1.0f)
                           : ImVec4(0.97f, 0.95f, 0.90f, 1.0f);
-  ImGui::PushStyleColor(ImGuiCol_Button, bg);
-  ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                        ImVec4(bg.x * 1.15f, bg.y * 1.15f,
-                               bg.z * 1.15f, 1.0f));
-  ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                        ImVec4(bg.x * 0.85f, bg.y * 0.85f,
-                               bg.z * 0.85f, 1.0f));
-  ImGui::PushStyleColor(ImGuiCol_Text, ink);
-  bool hit = ImGui::Button(label.c_str(),
-                           ImVec2((float)width, 0));
-  ImGui::PopStyleColor(4);
-  return hit;
+  StyleColors scope;
+  scope.push(ImGuiCol_Button, bg);
+  scope.push(ImGuiCol_ButtonHovered,
+             ImVec4(bg.x * 1.15f, bg.y * 1.15f, bg.z * 1.15f, 1.0f));
+  scope.push(ImGuiCol_ButtonActive,
+             ImVec4(bg.x * 0.85f, bg.y * 0.85f, bg.z * 0.85f, 1.0f));
+  scope.push(ImGuiCol_Text, ink);
+  return ImGui::Button(label.c_str(), ImVec2((float)width, 0));
 }
 
 void text_strikethrough(double r, double g, double b,
@@ -392,7 +414,7 @@ void text_strikethrough(double r, double g, double b,
   float y = pos.y + size.y * 0.55f;
   ImGui::GetWindowDrawList()->AddLine(
       ImVec2(pos.x, y), ImVec2(pos.x + size.x, y),
-      IM_COL32((int)(r * 255), (int)(g * 255), (int)(b * 255), 255),
+      col32(r, g, b),
       1.5f);
 }
 
@@ -402,8 +424,7 @@ void diamond_rule(double r, double g, double b)
   if (width < 40.0f) width = 40.0f;
   ImVec2 pos = ImGui::GetCursorScreenPos();
   float cy = pos.y + 7.0f;
-  ImU32 col = IM_COL32((int)(r * 255), (int)(g * 255),
-                       (int)(b * 255), 255);
+  ImU32 col = col32(r, g, b);
   auto *dl = ImGui::GetWindowDrawList();
   dl->AddLine(ImVec2(pos.x, cy), ImVec2(pos.x + width, cy), col, 1.0f);
   // diamond + octagram lattice: alternating rotated squares
@@ -415,6 +436,73 @@ void diamond_rule(double r, double g, double b)
     dl->AddCircleFilled(ImVec2(x, cy), 1.4f, col);
   }
   ImGui::Dummy(ImVec2(width, 14.0f));
+}
+
+void draw_connector(int style, double r, double g, double b)
+{
+  ImVec2 pos = ImGui::GetCursorScreenPos();
+  float cy = pos.y + 7.0f;
+  float x0 = pos.x + 14.0f, x1 = pos.x + 74.0f;
+  ImU32 col = col32(r, g, b);
+  auto *dl = ImGui::GetWindowDrawList();
+  dl->AddCircle(ImVec2(pos.x + 7.0f, cy), 4.0f, col, 0, 1.4f);
+  if (style == 0)
+    dl->AddLine(ImVec2(x0, cy), ImVec2(x1, cy), col, 1.6f);
+  else if (style == 1)
+    for (float x = x0; x < x1; x += 10.0f)
+      dl->AddLine(ImVec2(x, cy), ImVec2(x + 6.0f, cy), col, 1.6f);
+  else
+    for (float x = x0; x < x1; x += 8.0f)
+      dl->AddCircleFilled(ImVec2(x + 2.0f, cy), 1.6f, col);
+  // arrowhead diamond at the target end
+  ImVec2 pts[4] = {ImVec2(x1 + 6.0f, cy), ImVec2(x1 + 11.0f, cy - 4.0f),
+                   ImVec2(x1 + 16.0f, cy), ImVec2(x1 + 11.0f, cy + 4.0f)};
+  dl->AddPolyline(pts, 4, col, ImDrawFlags_Closed, 1.2f);
+  ImGui::Dummy(ImVec2(96.0f, 14.0f));
+}
+
+void frame_rect(double height, double r, double g, double b)
+{
+  float width = ImGui::GetContentRegionAvail().x;
+  ImVec2 pos = ImGui::GetCursorScreenPos();
+  ImU32 col = col32(r, g, b);
+  auto *dl = ImGui::GetWindowDrawList();
+  dl->AddRect(pos, ImVec2(pos.x + width, pos.y + (float)height),
+              col, 2.0f, 0, 1.2f);
+  ImVec2 corners[4] = {pos, ImVec2(pos.x + width, pos.y),
+                       ImVec2(pos.x + width, pos.y + (float)height),
+                       ImVec2(pos.x, pos.y + (float)height)};
+  for (auto corner : corners)
+  {
+    ImVec2 pts[4] = {ImVec2(corner.x, corner.y - 5.0f),
+                     ImVec2(corner.x + 5.0f, corner.y),
+                     ImVec2(corner.x, corner.y + 5.0f),
+                     ImVec2(corner.x - 5.0f, corner.y)};
+    dl->AddPolyline(pts, 4, col, ImDrawFlags_Closed, 1.2f);
+  }
+}
+
+void badge(double r, double g, double b, std::string const &s)
+{
+  ImVec2 pos = ImGui::GetCursorScreenPos();
+  ImVec2 size = ImGui::CalcTextSize(s.c_str());
+  ImVec2 pad(6.0f, 2.0f);
+  auto *dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(pos, ImVec2(pos.x + size.x + pad.x * 2,
+                                pos.y + size.y + pad.y * 2),
+                    col32(r, g, b), 3.0f);
+  double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+  ImU32 ink = lum > 0.55 ? IM_COL32(26, 20, 13, 255)
+                         : IM_COL32(247, 242, 230, 255);
+  dl->AddText(ImVec2(pos.x + pad.x, pos.y + pad.y), ink, s.c_str());
+  ImGui::Dummy(ImVec2(size.x + pad.x * 2, size.y + pad.y * 2));
+}
+
+void text_scaled_wrapped(double r, double g, double b,
+                         double scale, std::string const &s)
+{
+  FontScale scope((float)scale);
+  text_wrapped(r, g, b, s);
 }
 
 bool begin_table_ex(std::string const &id, int columns, double height)

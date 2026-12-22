@@ -9,7 +9,7 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.3.4"            ; the only version the app states
+ :kit/version "0.3.5"            ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
   {:name "rules-studio" :kind :gui :entry studio.core
@@ -49,7 +49,8 @@ major bump.
 - `ui.begin_child`/`ui.end_child`: multi-pane layout inside a window.
 - `ui.begin_root`/`ui.end_root`: window locked to viewport, outer scrolling disabled; `ui.viewport_width/height` for per-frame layout math. `ui.begin_pane(id,w,h,scrollable,r,g,b)`/`ui.end_pane`: sized child pane with surface color, scrollbar only when scrollable. `ui.same_line_at`, `ui.set_next_item_width`, `ui.text_colored`, `ui.selectable`, `ui.button_width`, `ui.dummy`: layout/emphasis primitives.
 - `ui.text_wrapped(r,g,b,s)`: coloured text wrapped at the pane edge (kit 0.3.3+).
-- Kit 0.3.4 theming: `ui.set_palette(dark,bg,surface,accent,text)` (4 RGB triples; recolors base light/dark style), `ui.button_colored(label,width,r,g,b)` (ink by luminance), `ui.text_strikethrough(r,g,b,s)`, `ui.diamond_rule(r,g,b)` (lattice rule), `ui.elapsed_seconds()` (frame clock for pulse/shimmer).
+- Kit 0.3.5 theming: `ui.set_palette(dark,bg,surface,accent,text)` (4 RGB triples; recolors base light/dark style), `ui.button_colored(label,width,r,g,b)` (ink by luminance), `ui.text_strikethrough(r,g,b,s)`, `ui.diamond_rule(r,g,b)` (lattice rule), `ui.elapsed_seconds()` (frame clock for pulse/shimmer).
+- Kit 0.3.5 drawlist: `ui.draw_connector(style,r,g,b)` (0 solid/1 dashed/2 dotted, node circle + diamond arrowhead), `ui.frame_rect(h,r,g,b)` (outer-container filigree rect, diamond corners), `ui.badge(r,g,b,s)`, `ui.text_scaled_wrapped(r,g,b,scale,s)`. Bridge style pushes are RAII-scoped; colors convert via one IM_COL32 helper.
 - `ui.begin_table_ex(id,cols,h)` + `ui.table_setup_column(label,width)` (0 = stretch) + `ui.table_headers_row`: fixed numeric columns, vertical scroll body.
 - Plots: `ui.named_series_clear/push`, `ui.begin_plot_ex(title,w,h,log_x)`, `ui.plot_named_line`, `ui.plot_vline`.
 - Nodes: `ui.node_selected/select/clear_selection`, `ui.node_title_color/pop` for cross-highlighting and semantic accents.

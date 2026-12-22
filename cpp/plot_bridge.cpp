@@ -102,8 +102,11 @@ void set_palette(bool dark, double bg_r, double bg_g, double bg_b,
     ImVec4 dis = mix(tx, bg, 0.45f);
     float v = dis.x > dis.y ? (dis.x > dis.z ? dis.x : dis.z)
                             : (dis.y > dis.z ? dis.y : dis.z);
-    // V floor/ceiling so disabled text never vanishes
-    if (dark && v < 0.45f) dis = mix(dis, tx, 0.6f);
+    // ADR-011 contrast floor: HSV value inversion strands
+    // mid-grey (V~0.5) TextDisabled at mid-grey; enforce an
+    // explicit V floor (dark) / ceiling (light) so small muted
+    // GM notes never vanish against the surface.
+    if (dark && v < 0.55f) dis = mix(dis, tx, 0.65f);
     if (!dark && v > 0.55f) dis = mix(dis, tx, 0.6f);
     col[ImGuiCol_TextDisabled] = dis;
   }
@@ -114,9 +117,36 @@ void set_palette(bool dark, double bg_r, double bg_g, double bg_b,
   col[ImGuiCol_Button] = mix(sf, ac, 0.35f);
   col[ImGuiCol_ButtonHovered] = mix(sf, ac, 0.55f);
   col[ImGuiCol_ButtonActive] = ac;
-  col[ImGuiCol_Header] = mix(sf, ac, 0.45f);
-  col[ImGuiCol_HeaderHovered] = mix(sf, ac, 0.60f);
-  col[ImGuiCol_HeaderActive] = ac;
+  // ADR-011: Header* is shared by collapsing headers, tree nodes,
+  // selectables and menu items -- it must NOT borrow the
+  // interactive accent, or static headings read as clickable.
+  // Neutral surface/card tint; hover/active shift toward ink only.
+  col[ImGuiCol_Header] = mix(sf, tx, dark ? 0.14f : 0.10f);
+  col[ImGuiCol_HeaderHovered] = mix(sf, tx, dark ? 0.20f : 0.16f);
+  col[ImGuiCol_HeaderActive] = mix(sf, tx, dark ? 0.26f : 0.22f);
+  // Tab slots, 1.91.5 names (TabSelected/TabDimmed/
+  // TabDimmedSelected; TabActive/TabUnfocused* are 1.90.9-
+  // renamed aliases, not used). Selected carries the accent
+  // overline only; dimmed tabs sink toward the canvas.
+  col[ImGuiCol_Tab] = mix(sf, bg, 0.35f);
+  col[ImGuiCol_TabHovered] = mix(sf, ac, 0.35f);
+  col[ImGuiCol_TabSelected] = sf;
+  col[ImGuiCol_TabSelectedOverline] = ac;
+  col[ImGuiCol_TabDimmed] = mix(sf, bg, 0.60f);
+  col[ImGuiCol_TabDimmedSelected] = mix(sf, bg, 0.30f);
+  col[ImGuiCol_TabDimmedSelectedOverline] = mix(ac, bg, 0.45f);
+  // Inline clickable links share the interactive accent.
+  col[ImGuiCol_TextLink] = ac;
+  col[ImGuiCol_BorderShadow] =
+      ImVec4(0.0f, 0.0f, 0.0f, dark ? 0.45f : 0.22f);
+  col[ImGuiCol_PlotHistogram] = ac;
+  col[ImGuiCol_PlotHistogramHovered] = mix(ac, tx, 0.20f);
+  col[ImGuiCol_TableHeaderBg] = mix(sf, tx, dark ? 0.16f : 0.12f);
+  col[ImGuiCol_TableBorderStrong] = mix(ac, bg, 0.35f);
+  col[ImGuiCol_TableBorderLight] = mix(sf, tx, 0.18f);
+  col[ImGuiCol_TableRowBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+  col[ImGuiCol_TableRowBgAlt] =
+      ImVec4(tx.x, tx.y, tx.z, dark ? 0.06f : 0.05f);
   col[ImGuiCol_Separator] = mix(ac, bg, 0.30f);
   col[ImGuiCol_CheckMark] = ac;
   col[ImGuiCol_SliderGrab] = ac;
@@ -476,8 +506,22 @@ void frame_rect(double height, double r, double g, double b)
   ImVec2 pos = ImGui::GetCursorScreenPos();
   ImU32 col = col32(r, g, b);
   auto *dl = ImGui::GetWindowDrawList();
+  // Skeuomorphic depth: offset drop shadow, then bevel pair
+  // (light inner top/left, dark inner bottom/right) inside the
+  // filigree rect. Outer containers only -- callers keep inner
+  // cards clean (ADR-011 clutter guard).
+  dl->AddRect(ImVec2(pos.x + 2.0f, pos.y + 2.0f),
+              ImVec2(pos.x + width + 2.0f, pos.y + (float)height + 2.0f),
+              IM_COL32(0, 0, 0, 70), 2.0f, 0, 1.2f);
   dl->AddRect(pos, ImVec2(pos.x + width, pos.y + (float)height),
               col, 2.0f, 0, 1.2f);
+  dl->AddLine(ImVec2(pos.x + 1.0f, pos.y + 1.0f),
+              ImVec2(pos.x + width - 1.0f, pos.y + 1.0f),
+              IM_COL32(255, 255, 255, 60), 1.0f);
+  dl->AddLine(ImVec2(pos.x + 1.0f, pos.y + (float)height - 1.0f),
+              ImVec2(pos.x + width - 1.0f,
+                     pos.y + (float)height - 1.0f),
+              IM_COL32(0, 0, 0, 60), 1.0f);
   ImVec2 corners[4] = {pos, ImVec2(pos.x + width, pos.y),
                        ImVec2(pos.x + width, pos.y + (float)height),
                        ImVec2(pos.x, pos.y + (float)height)};
@@ -497,9 +541,19 @@ void badge(double r, double g, double b, std::string const &s)
   ImVec2 size = ImGui::CalcTextSize(s.c_str());
   ImVec2 pad(6.0f, 2.0f);
   auto *dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled(pos, ImVec2(pos.x + size.x + pad.x * 2,
-                                pos.y + size.y + pad.y * 2),
-                    col32(r, g, b), 3.0f);
+  // Drop shadow + multi-color gradient (lighter top edge) so
+  // badges read as stamped medallions, not flat chips.
+  dl->AddRectFilled(ImVec2(pos.x + 1.0f, pos.y + 2.0f),
+                    ImVec2(pos.x + size.x + pad.x * 2 + 1.0f,
+                           pos.y + size.y + pad.y * 2 + 2.0f),
+                    IM_COL32(0, 0, 0, 80), 3.0f);
+  dl->AddRectFilledMultiColor(
+      pos, ImVec2(pos.x + size.x + pad.x * 2,
+                  pos.y + size.y + pad.y * 2),
+      col32(r * 1.18, g * 1.18, b * 1.18),
+      col32(r * 1.18, g * 1.18, b * 1.18),
+      col32(r * 0.82, g * 0.82, b * 0.82),
+      col32(r * 0.82, g * 0.82, b * 0.82));
   double lum = 0.299 * r + 0.587 * g + 0.114 * b;
   ImU32 ink = lum > 0.55 ? IM_COL32(26, 20, 13, 255)
                          : IM_COL32(247, 242, 230, 255);
@@ -513,6 +567,156 @@ void push_text_color(double r, double g, double b)
                         ImVec4((float)r, (float)g, (float)b, 1.0f));
 }
 void pop_style_color() { ImGui::PopStyleColor(); }
+
+// ---------- kit 0.3.7: ADR-011 stack + drawlist surface ----------
+void push_color_slot(int slot, double r, double g, double b,
+                     double a)
+{
+  if (slot < 0 || slot >= ImGuiCol_COUNT) return;
+  ImGui::PushStyleColor((ImGuiCol)slot,
+                        ImVec4((float)r, (float)g, (float)b,
+                               (float)a));
+}
+void pop_style_colors(int n)
+{
+  if (n > 0) ImGui::PopStyleColor(n);
+}
+void push_id(std::string const &id) { ImGui::PushID(id.c_str()); }
+void pop_id() { ImGui::PopID(); }
+void push_font_default() { ImGui::PushFont(nullptr); }
+void pop_font() { ImGui::PopFont(); }
+double content_avail_x() { return ImGui::GetContentRegionAvail().x; }
+double content_avail_y() { return ImGui::GetContentRegionAvail().y; }
+double cursor_screen_x() { return ImGui::GetCursorScreenPos().x; }
+double cursor_screen_y() { return ImGui::GetCursorScreenPos().y; }
+void set_cursor_screen(double x, double y)
+{
+  ImGui::SetCursorScreenPos(ImVec2((float)x, (float)y));
+}
+bool begin_child_bordered(std::string const &id, double width,
+                          double height, bool scrollable)
+{
+  ImGuiWindowFlags flags =
+      scrollable ? ImGuiWindowFlags_None
+                 : ImGuiWindowFlags_NoScrollbar;
+  return ImGui::BeginChild(id.c_str(),
+                           ImVec2((float)width, (float)height),
+                           ImGuiChildFlags_Borders, flags);
+}
+double cursor_pos_x() { return ImGui::GetCursorPos().x; }
+double cursor_pos_y() { return ImGui::GetCursorPos().y; }
+bool table_set_column_index(int column)
+{
+  return ImGui::TableSetColumnIndex(column);
+}
+void add_line_screen(double x1, double y1, double x2, double y2,
+                     double r, double g, double b, double a,
+                     double thickness)
+{
+  ImGui::GetWindowDrawList()->AddLine(
+      ImVec2((float)x1, (float)y1), ImVec2((float)x2, (float)y2),
+      col32(r, g, b, (int)(a * 255.0 + 0.5)), (float)thickness);
+}
+void add_rect_screen(double x1, double y1, double x2, double y2,
+                     double r, double g, double b, double a,
+                     double thickness)
+{
+  ImGui::GetWindowDrawList()->AddRect(
+      ImVec2((float)x1, (float)y1), ImVec2((float)x2, (float)y2),
+      col32(r, g, b, (int)(a * 255.0 + 0.5)), 2.0f, 0,
+      (float)thickness);
+}
+void add_circle_filled_screen(double x, double y, double radius,
+                              double r, double g, double b,
+                              double a)
+{
+  ImGui::GetWindowDrawList()->AddCircleFilled(
+      ImVec2((float)x, (float)y), (float)radius,
+      col32(r, g, b, (int)(a * 255.0 + 0.5)));
+}
+void accent_rule(double r, double g, double b)
+{
+  float width = ImGui::GetContentRegionAvail().x;
+  if (width < 40.0f) width = 40.0f;
+  ImVec2 pos = ImGui::GetCursorScreenPos();
+  auto *dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilledMultiColor(
+      pos, ImVec2(pos.x + width, pos.y + 3.0f),
+      col32(r * 1.15, g * 1.15, b * 1.15), col32(r, g, b),
+      col32(r * 0.8, g * 0.8, b * 0.8),
+      col32(r * 0.9, g * 0.9, b * 0.9));
+  ImGui::Dummy(ImVec2(width, 6.0f));
+}
+void gradient_panel(double height, double tr, double tg, double tb,
+                    double br, double bg, double bb)
+{
+  float width = ImGui::GetContentRegionAvail().x;
+  ImVec2 pos = ImGui::GetCursorScreenPos();
+  ImVec2 end(pos.x + width, pos.y + (float)height);
+  auto *dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(ImVec2(pos.x + 2.0f, pos.y + 3.0f),
+                    ImVec2(end.x + 2.0f, end.y + 3.0f),
+                    IM_COL32(0, 0, 0, 70), 3.0f);
+  dl->AddRectFilledMultiColor(pos, end, col32(tr, tg, tb),
+                              col32(tr, tg, tb), col32(br, bg, bb),
+                              col32(br, bg, bb));
+  dl->AddLine(ImVec2(pos.x + 1.0f, pos.y + 1.0f),
+              ImVec2(end.x - 1.0f, pos.y + 1.0f),
+              IM_COL32(255, 255, 255, 55), 1.0f);
+  dl->AddLine(ImVec2(pos.x + 1.0f, end.y - 1.0f),
+              ImVec2(end.x - 1.0f, end.y - 1.0f),
+              IM_COL32(0, 0, 0, 55), 1.0f);
+}
+void seal_medallion(double r, double g, double b,
+                    std::string const &s)
+{
+  ImVec2 pos = ImGui::GetCursorScreenPos();
+  ImVec2 size = ImGui::CalcTextSize(s.c_str());
+  float radius = 9.0f;
+  ImVec2 center(pos.x + radius + 2.0f, pos.y + radius + 1.0f);
+  auto *dl = ImGui::GetWindowDrawList();
+  // Out-of-order layering: channel 0 = shadow + gradient disc,
+  // channel 1 = ring, diamond stamp and label.
+  dl->ChannelsSplit(2);
+  dl->ChannelsSetCurrent(0);
+  dl->AddCircleFilled(ImVec2(center.x + 1.5f, center.y + 2.0f),
+                      radius, IM_COL32(0, 0, 0, 90));
+  dl->AddCircleFilled(center, radius, col32(r, g, b));
+  dl->AddCircleFilled(ImVec2(center.x - 2.5f, center.y - 3.0f),
+                      radius * 0.55f,
+                      col32(r * 1.25, g * 1.25, b * 1.25, 160));
+  dl->ChannelsSetCurrent(1);
+  dl->AddCircle(center, radius - 1.5f,
+                col32(r * 0.65, g * 0.65, b * 0.65), 0, 1.4f);
+  ImVec2 pts[4] = {ImVec2(center.x, center.y - 4.0f),
+                   ImVec2(center.x + 4.0f, center.y),
+                   ImVec2(center.x, center.y + 4.0f),
+                   ImVec2(center.x - 4.0f, center.y)};
+  dl->AddPolyline(pts, 4, IM_COL32(247, 242, 230, 230),
+                  ImDrawFlags_Closed, 1.2f);
+  dl->AddText(ImVec2(pos.x + radius * 2 + 8.0f,
+                     pos.y + (radius * 2 - size.y) * 0.5f + 1.0f),
+              col32(r, g, b), s.c_str());
+  dl->ChannelsMerge();
+  ImGui::Dummy(ImVec2(radius * 2 + 8.0f + size.x, radius * 2 + 2.0f));
+}
+bool invisible_button(std::string const &id, double width,
+                      double height)
+{
+  return ImGui::InvisibleButton(
+      id.c_str(), ImVec2((float)width, (float)height));
+}
+bool item_hovered() { return ImGui::IsItemHovered(); }
+bool item_active() { return ImGui::IsItemActive(); }
+void channels_split(int count)
+{
+  ImGui::GetWindowDrawList()->ChannelsSplit(count);
+}
+void channels_set_current(int index)
+{
+  ImGui::GetWindowDrawList()->ChannelsSetCurrent(index);
+}
+void channels_merge() { ImGui::GetWindowDrawList()->ChannelsMerge(); }
 
 void text_scaled_wrapped(double r, double g, double b,
                          double scale, std::string const &s)

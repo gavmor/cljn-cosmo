@@ -91,6 +91,63 @@ void badge(double r, double g, double b, std::string const &s);
 // Scoped-token push/pop (balanced by caller try/finally).
 void push_text_color(double r, double g, double b);
 void pop_style_color();
+// Kit 0.3.7 (ADR-011): generic scoped stack + drawlist surface.
+// push_color_slot takes an ImGuiCol_ index (app theme module owns
+// the name->index table, verified vs Dear ImGui 1.91.5 imgui.h);
+// pop_style_colors(n) balances n pushes. push_font_default is
+// PushFont(nullptr): 1.91.5 has no 2-arg PushFont(font,0.0f)
+// (that arrived in 1.92), so default-font push preserves the
+// current unscaled size without double-scaling.
+void push_color_slot(int slot, double r, double g, double b,
+                     double a);
+void pop_style_colors(int n);
+void push_id(std::string const &id);
+void pop_id();
+void push_font_default();
+void pop_font();
+double content_avail_x();
+double content_avail_y();
+double cursor_screen_x();
+double cursor_screen_y();
+void set_cursor_screen(double x, double y);
+// BeginChild with ImGuiChildFlags_Borders; caller must call
+// end_child() unconditionally (try/finally), whatever this returns.
+bool begin_child_bordered(std::string const &id, double width,
+                          double height, bool scrollable);
+double cursor_pos_x();
+double cursor_pos_y();
+bool table_set_column_index(int column);
+// Screen-space ImDrawList primitives (IM_COL32 via col32 helper).
+void add_line_screen(double x1, double y1, double x2, double y2,
+                     double r, double g, double b, double a,
+                     double thickness);
+void add_rect_screen(double x1, double y1, double x2, double y2,
+                     double r, double g, double b, double a,
+                     double thickness);
+void add_circle_filled_screen(double x, double y, double radius,
+                              double r, double g, double b,
+                              double a);
+// Full-content-width semantic top rule at cursor; advances 6px.
+void accent_rule(double r, double g, double b);
+// Skeuomorphic panel backdrop at cursor (does not advance):
+// offset drop shadow + AddRectFilledMultiColor gradient + bevel
+// (light top/left, dark bottom/right). Width = content region.
+void gradient_panel(double height, double tr, double tg, double tb,
+                    double br, double bg, double bb);
+// Wax-seal medallion + label: ChannelsSplit shadow/gradient disc
+// under foreground ring + text; advances cursor.
+void seal_medallion(double r, double g, double b,
+                    std::string const &s);
+// InvisibleButton hitbox paired with custom drawlist art.
+bool invisible_button(std::string const &id, double width,
+                      double height);
+bool item_hovered();
+bool item_active();
+// ImDrawListSplitter channels on the window draw list; caller
+// balances split/merge (try/finally macro on the jank side).
+void channels_split(int count);
+void channels_set_current(int index);
+void channels_merge();
 void text_scaled_wrapped(double r, double g, double b,
                          double scale, std::string const &s);
 bool begin_table_ex(std::string const &id, int columns, double height);

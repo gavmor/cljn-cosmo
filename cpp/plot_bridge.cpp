@@ -48,6 +48,32 @@ struct FontScale
   FontScale(float scale) { ImGui::SetWindowFontScale(scale); }
   ~FontScale() { ImGui::SetWindowFontScale(1.0f); }
 };
+// One skeuomorphic treatment for EVERY button variant: a
+// 1px bevel (light top/left, dark bottom/right) overlaid on
+// the item rect ImGui just drew. Plain, width and colored
+// buttons all pass through here, so shading can never be
+// present on one button and absent on its neighbour.
+bool shaded_button(std::string const &label, ImVec2 size)
+{
+  bool clicked = ImGui::Button(label.c_str(), size);
+  ImVec2 mn = ImGui::GetItemRectMin();
+  ImVec2 mx = ImGui::GetItemRectMax();
+  auto *dl = ImGui::GetWindowDrawList();
+  bool held = ImGui::IsItemActive();
+  ImU32 hi = held ? IM_COL32(0, 0, 0, 55)
+                  : IM_COL32(255, 255, 255, 75);
+  ImU32 lo = held ? IM_COL32(255, 255, 255, 45)
+                  : IM_COL32(0, 0, 0, 70);
+  dl->AddLine(ImVec2(mn.x + 2.0f, mn.y + 1.0f),
+              ImVec2(mx.x - 2.0f, mn.y + 1.0f), hi, 1.0f);
+  dl->AddLine(ImVec2(mn.x + 1.0f, mn.y + 2.0f),
+              ImVec2(mn.x + 1.0f, mx.y - 2.0f), hi, 1.0f);
+  dl->AddLine(ImVec2(mn.x + 2.0f, mx.y - 1.0f),
+              ImVec2(mx.x - 2.0f, mx.y - 1.0f), lo, 1.0f);
+  dl->AddLine(ImVec2(mx.x - 1.0f, mn.y + 2.0f),
+              ImVec2(mx.x - 1.0f, mx.y - 2.0f), lo, 1.0f);
+  return clicked;
+}
 } // namespace
 
 namespace ui
@@ -183,7 +209,7 @@ double slider_double(std::string const &label, double value, double lo, double h
 
 bool button(std::string const &label)
 {
-  return ImGui::Button(label.c_str());
+  return shaded_button(label, ImVec2(0, 0));
 }
 
 std::string input_text(std::string const &label, std::string const &initial)
@@ -417,7 +443,7 @@ bool selectable(std::string const &label, bool selected)
 
 bool button_width(std::string const &label, double width)
 {
-  return ImGui::Button(label.c_str(), ImVec2((float)width, 0));
+  return shaded_button(label, ImVec2((float)width, 0));
 }
 
 void dummy(double width, double height)
@@ -439,7 +465,55 @@ bool button_colored(std::string const &label, double width,
   scope.push(ImGuiCol_ButtonActive,
              ImVec4(bg.x * 0.85f, bg.y * 0.85f, bg.z * 0.85f, 1.0f));
   scope.push(ImGuiCol_Text, ink);
-  return ImGui::Button(label.c_str(), ImVec2((float)width, 0));
+  return shaded_button(label, ImVec2((float)width, 0));
+}
+
+// True tab geometry (kit 0.3.10): fixed width/height for every
+// tab in a strip, top corners rounded, square bottom. Active
+// tab: fill = caller surface color, accent overline, NO bottom
+// border and fill extends 2px below the baseline so it visually
+// connects to the pane beneath; inactive tabs sit on the same
+// baseline with a bottom border. Text centered; bold when
+// active. Returns true on click.
+extern ImFont *kit_bold_font;
+bool tab_button(std::string const &label, double width,
+                double height, bool active,
+                double fr, double fg, double fb,
+                double tr, double tg, double tb,
+                double ar, double ag, double ab)
+{
+  ImVec2 pos = ImGui::GetCursorScreenPos();
+  float w = (float)width, h = (float)height;
+  bool clicked = ImGui::InvisibleButton(
+      ("##tab-" + label).c_str(), ImVec2(w, h));
+  bool hovered = ImGui::IsItemHovered();
+  auto *dl = ImGui::GetWindowDrawList();
+  ImVec2 mx(pos.x + w, pos.y + h + (active ? 2.0f : 0.0f));
+  double lift = hovered && !active ? 1.10 : 1.0;
+  dl->AddRectFilled(pos, mx, col32(fr * lift, fg * lift, fb * lift),
+                    6.0f, ImDrawFlags_RoundCornersTop);
+  ImU32 edge = col32(ar, ag, ab, active ? 255 : 140);
+  // top + side borders; bottom only when inactive
+  dl->AddLine(ImVec2(pos.x + 6.0f, pos.y + 0.5f),
+              ImVec2(mx.x - 6.0f, pos.y + 0.5f), edge, 1.0f);
+  dl->AddLine(ImVec2(pos.x + 0.5f, pos.y + 6.0f),
+              ImVec2(pos.x + 0.5f, pos.y + h), edge, 1.0f);
+  dl->AddLine(ImVec2(mx.x - 0.5f, pos.y + 6.0f),
+              ImVec2(mx.x - 0.5f, pos.y + h), edge, 1.0f);
+  if (active)
+    dl->AddRectFilled(ImVec2(pos.x + 6.0f, pos.y),
+                      ImVec2(mx.x - 6.0f, pos.y + 3.0f),
+                      col32(ar, ag, ab));
+  else
+    dl->AddLine(ImVec2(pos.x, pos.y + h - 0.5f),
+                ImVec2(mx.x, pos.y + h - 0.5f), edge, 1.0f);
+  if (active && kit_bold_font) ImGui::PushFont(kit_bold_font);
+  ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+  dl->AddText(ImVec2(pos.x + (w - ts.x) * 0.5f,
+                     pos.y + (h - ts.y) * 0.5f),
+              col32(tr, tg, tb), label.c_str());
+  if (active && kit_bold_font) ImGui::PopFont();
+  return clicked;
 }
 
 void text_strikethrough(double r, double g, double b,

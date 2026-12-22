@@ -74,6 +74,14 @@ void dummy(double width, double height);
 // Colored button (width 0 = auto); label ink chosen by luminance.
 bool button_colored(std::string const &label, double width,
                     double r, double g, double b);
+// True tab (kit 0.3.10): fixed w/h, rounded top, square bottom;
+// active fill extends below baseline (connects to pane), accent
+// overline, bold label. fill/text/accent rgb triples.
+bool tab_button(std::string const &label, double width,
+                double height, bool active,
+                double fr, double fg, double fb,
+                double tr, double tg, double tb,
+                double ar, double ag, double ab);
 // Colored text with a rule through its midline (crossed-out state).
 void text_strikethrough(double r, double g, double b,
                         std::string const &s);

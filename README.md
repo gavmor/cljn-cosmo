@@ -16,7 +16,7 @@ Write `app.edn` in your app repo:
 
 ```edn
 {:app/name "my-app"
- :kit/version "0.3.5"            ; the only version you state
+ :kit/version "0.3.6"            ; the only version you state
  :binaries
  [{:name "my-app" :kind :console :entry cli.core}
   {:name "my-studio" :kind :gui :entry studio.core
@@ -73,7 +73,7 @@ caller. No build machinery.
 
 ## Status
 
-Kit **v0.3.5**. CI-verified on Linux/macOS/Windows for all three
+Kit **v0.3.6**. CI-verified on Linux/macOS/Windows for all three
 apps above; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
 commit (upstream has no versioned releases yet; alpha, beta
 upcoming). Cosmopolitan 5.1.0 — macOS users need a current APE

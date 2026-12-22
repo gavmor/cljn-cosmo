@@ -88,6 +88,9 @@ void frame_rect(double height, double r, double g, double b);
 // Filled rounded badge with luminance-chosen ink.
 void badge(double r, double g, double b, std::string const &s);
 // Wrapped colored text at a font scale (read-aloud inset).
+// Scoped-token push/pop (balanced by caller try/finally).
+void push_text_color(double r, double g, double b);
+void pop_style_color();
 void text_scaled_wrapped(double r, double g, double b,
                          double scale, std::string const &s);
 bool begin_table_ex(std::string const &id, int columns, double height);

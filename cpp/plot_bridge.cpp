@@ -98,7 +98,15 @@ void set_palette(bool dark, double bg_r, double bg_g, double bg_b,
   col[ImGuiCol_ChildBg] = sf;
   col[ImGuiCol_PopupBg] = sf;
   col[ImGuiCol_Text] = tx;
-  col[ImGuiCol_TextDisabled] = mix(tx, bg, 0.45f);
+  {
+    ImVec4 dis = mix(tx, bg, 0.45f);
+    float v = dis.x > dis.y ? (dis.x > dis.z ? dis.x : dis.z)
+                            : (dis.y > dis.z ? dis.y : dis.z);
+    // V floor/ceiling so disabled text never vanishes
+    if (dark && v < 0.45f) dis = mix(dis, tx, 0.6f);
+    if (!dark && v > 0.55f) dis = mix(dis, tx, 0.6f);
+    col[ImGuiCol_TextDisabled] = dis;
+  }
   col[ImGuiCol_Border] = mix(ac, bg, 0.35f);
   col[ImGuiCol_FrameBg] = mix(sf, tx, dark ? 0.10f : 0.06f);
   col[ImGuiCol_FrameBgHovered] = mix(sf, ac, 0.25f);
@@ -440,6 +448,7 @@ void diamond_rule(double r, double g, double b)
 
 void draw_connector(int style, double r, double g, double b)
 {
+  style = style < 0 ? 0 : (style > 2 ? 2 : style); // clamped
   ImVec2 pos = ImGui::GetCursorScreenPos();
   float cy = pos.y + 7.0f;
   float x0 = pos.x + 14.0f, x1 = pos.x + 74.0f;
@@ -497,6 +506,13 @@ void badge(double r, double g, double b, std::string const &s)
   dl->AddText(ImVec2(pos.x + pad.x, pos.y + pad.y), ink, s.c_str());
   ImGui::Dummy(ImVec2(size.x + pad.x * 2, size.y + pad.y * 2));
 }
+
+void push_text_color(double r, double g, double b)
+{
+  ImGui::PushStyleColor(ImGuiCol_Text,
+                        ImVec4((float)r, (float)g, (float)b, 1.0f));
+}
+void pop_style_color() { ImGui::PopStyleColor(); }
 
 void text_scaled_wrapped(double r, double g, double b,
                          double scale, std::string const &s)

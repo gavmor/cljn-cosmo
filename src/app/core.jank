@@ -22,6 +22,8 @@
                           ui.frame_rect frame-rect
                           ui.badge badge
                           ui.text_scaled_wrapped text-scaled
+                          ui.push_text_color push-text-color
+                          ui.pop_style_color pop-style-color
                           gui_elapsed_seconds elapsed-seconds}))
 
 ;; State lives in Clojure; the bridge only draws. draw-frame! is called
@@ -53,6 +55,9 @@
       (draw-connector 0 0.80 0.62 0.15)
       (draw-connector 1 0.85 0.55 0.12)
       (draw-connector 2 0.45 0.45 0.45)
+      (push-text-color 0.62 0.08 0.12)
+      (text "scoped token text")
+      (pop-style-color)
       (text-scaled 0.16 0.12 0.08 1.15 "scaled read-aloud")
       (swap! state assoc
              :amplitude (slider "amplitude" amplitude 0.1 2.0)

@@ -113,6 +113,10 @@ void set_palette(bool dark, double bg_r, double bg_g, double bg_b,
   style.WindowRounding = 2.0f;
   style.TabRounding = 6.0f;
   style.TabBorderSize = 1.0f;
+  style.TabBarBorderSize = 1.0f;
+  style.TabBarOverlineSize = 3.0f;
+  // No TabMinWidthBase in 1.91.5 (arrived 1.92); tab widths
+  // are label-driven, heights/baseline ImGui-owned.
   ImVec4 bg((float)bg_r, (float)bg_g, (float)bg_b, 1.0f);
   ImVec4 sf((float)sf_r, (float)sf_g, (float)sf_b, 1.0f);
   ImVec4 ac((float)ac_r, (float)ac_g, (float)ac_b, 1.0f);
@@ -470,31 +474,38 @@ bool button_colored(std::string const &label, double width,
   return shaded_button(label, ImVec2((float)width, 0));
 }
 
-// Real ImGui tab bar (kit 0.3.11): BeginTabBar/BeginTabItem
+// Real ImGui tab bar (kit 0.3.11+): BeginTabBar/BeginTabItem
 // own the geometry -- equal height, shared baseline, selected
-// tab connects to the content below. Palette slots Tab /
-// TabHovered / TabSelected (+Overline) / TabDimmed* are set in
-// set_palette. tab_item returns true only on the frame the
-// user selects a not-currently-active tab; the caller then
-// flips its own state and passes active=true next frame
-// (ImGuiTabItemFlags_SetSelected keeps ImGui in sync).
+// tab connects to the content below (pane rendered decoupled,
+// after end_tab_bar). Palette slots Tab / TabHovered /
+// TabSelected (+Overline) / TabDimmed* set in set_palette;
+// DrawSelectedOverline draws the accent overline.
+// begin_tab_item: EndTabItem ONLY when it returns true
+// (conditional End, unlike BeginChild). active=true passes
+// ImGuiTabItemFlags_SetSelected every frame, so programmatic
+// mode changes (Run Conflict jump, Start Delve) resync ImGui's
+// selection; the caller emits a switch only on transition:
+// selected && !active.
 bool begin_tab_bar(std::string const &id)
 {
-  return ImGui::BeginTabBar(id.c_str(),
-                            ImGuiTabBarFlags_None);
+  return ImGui::BeginTabBar(
+      id.c_str(), ImGuiTabBarFlags_DrawSelectedOverline);
 }
 void end_tab_bar() { ImGui::EndTabBar(); }
-bool tab_item(std::string const &label, bool active)
+bool begin_tab_item(std::string const &label, bool active)
 {
   ImGuiTabItemFlags flags =
       active ? ImGuiTabItemFlags_SetSelected
              : ImGuiTabItemFlags_None;
-  if (ImGui::BeginTabItem(label.c_str(), nullptr, flags))
-  {
-    ImGui::EndTabItem();
-    return !active;
-  }
-  return false;
+  return ImGui::BeginTabItem(label.c_str(), nullptr, flags);
+}
+void end_tab_item() { ImGui::EndTabItem(); }
+// Utility actions as trailing tab-item buttons: same bar,
+// enforced right side, never selectable as a mode.
+bool tab_item_button(std::string const &label)
+{
+  return ImGui::TabItemButton(
+      label.c_str(), ImGuiTabItemFlags_Trailing);
 }
 
 void text_strikethrough(double r, double g, double b,

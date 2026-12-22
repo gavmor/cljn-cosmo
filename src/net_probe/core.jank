@@ -1,0 +1,54 @@
+(ns net-probe.core
+  (:include "net_bridge.hpp")
+  (:refer-global :rename {net.start            net-start
+                          net.poll             net-poll
+                          net.http_status      net-http-status
+                          net.response_headers net-response-headers
+                          net.response_body    net-response-body
+                          net.error_message    net-error-message
+                          net.cancel           net-cancel
+                          net.release          net-release
+                          net.sleep_ms         net-sleep-ms}))
+
+(defn- await-handle [h]
+  (loop []
+    (let [st (net-poll h)]
+      (if (= st 0)
+        (do (net-sleep-ms 10)
+            (recur))
+        st))))
+
+(defn -main [& args]
+  (let [cmd (first args)]
+    (cond
+      (= cmd "cancel")
+      (let [url (second args)
+            h   (net-start "GET" url "" "" 10000)]
+        (net-sleep-ms 50)
+        (net-cancel h)
+        (net-release h)
+        (println "canceled-and-released" (net-poll h)))
+
+      :else
+      (let [method  (or cmd "GET")
+            url     (or (second args) "https://sparcero.com/")
+            headers (or (nth args 2 nil) "")
+            body    (or (nth args 3 nil) "")
+            timeout (if-let [t (nth args 4 nil)] (cpp/std.atoi t) 10000)
+            h       (net-start method url headers body timeout)]
+        (try
+          (let [st (await-handle h)]
+            (println "POLL" st)
+            (if (= st 1)
+              (do
+                (println "STATUS" (net-http-status h))
+                (println "HEADERS_BEGIN")
+                (print (net-response-headers h))
+                (println "HEADERS_END")
+                (println "BODY_LEN" (count (net-response-body h)))
+                (println "BODY_BEGIN")
+                (println (net-response-body h))
+                (println "BODY_END"))
+              (println "ERROR" (net-error-message h))))
+          (finally
+            (net-release h)))))))

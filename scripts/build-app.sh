@@ -66,6 +66,24 @@ ENTRY_NS="${ENTRY_NS:-portable-app.core}"
 ENTRY_LOAD_FN="${ENTRY_LOAD_FN:-jank_load_portable_app_core}"
 DEFS+=(-DJANK_ENTRY_NS="\"$ENTRY_NS\"" -DJANK_ENTRY_LOAD_FN="$ENTRY_LOAD_FN")
 
+# Opt-in capabilities (e.g. KIT_CAPABILITIES=net/http). Unrequested
+# capabilities compile zero code and link zero libraries.
+KIT_CAPABILITIES="${KIT_CAPABILITIES:-}"
+has_cap() { [[ ",$KIT_CAPABILITIES," == *",$1,"* || ",$KIT_CAPABILITIES," == *",${1#*/},"* ]]; }
+NET_LIBS=()
+LINK_EXTRA=()
+if has_cap net/http; then
+  DEFS+=(-DKIT_NET_HTTP)
+  [[ -f "$SYSROOT/lib/libmbedtls.a" && -f "$SYSROOT/lib/libada.a" ]] || "$ROOT/scripts/build-net.sh"
+  NET_LIBS=(
+    "$SYSROOT/lib/libada.a"
+    "$SYSROOT/lib/libmbedtls.a"
+    "$SYSROOT/lib/libmbedx509.a"
+    "$SYSROOT/lib/libmbedcrypto.a"
+  )
+  LINK_EXTRA=(-Wl,--gc-sections)
+fi
+
 objs=()
 compile cpp/ape_main.cpp "$BUILD_DIR/ape_main_${ENTRY_LOAD_FN}.o"
 objs+=("$BUILD_DIR/ape_main_${ENTRY_LOAD_FN}.o")
@@ -73,6 +91,26 @@ compile cpp/open_memstream.cpp "$BUILD_DIR/open_memstream.o"
 objs+=("$BUILD_DIR/open_memstream.o")
 compile cpp/fs_bridge.cpp "$BUILD_DIR/fs_bridge.o"
 objs+=("$BUILD_DIR/fs_bridge.o")
+if has_cap net/http; then
+  echo "  cpp/net_bridge.cpp"
+  NET_FLAGS=(
+    -I"$ROOT/cpp" -I"$ROOT/vendor/net" -I"$ROOT/vendor/net/mbedtls/include"
+    -I"$CR/third-party/zip/src"
+    -DMBEDTLS_USER_CONFIG_FILE="\"$SYSROOT/include/mbedtls_user_config.h\""
+  )
+  if [[ -n "${SEQUENTIAL:-}" ]]; then
+    bindir="$(dirname "$(command -v cosmoc++)")"
+    mkdir -p "$BUILD_DIR/.aarch64"
+    "$bindir/x86_64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 -Os $SECTIONS -w -frtti -fexceptions \
+      "${NET_FLAGS[@]}" -c "$ROOT/cpp/net_bridge.cpp" -o "$BUILD_DIR/net_bridge.o"
+    "$bindir/aarch64-unknown-cosmo-c++" -U__linux__ -std=gnu++20 -Os $SECTIONS -w -frtti -fexceptions \
+      "${NET_FLAGS[@]}" -c "$ROOT/cpp/net_bridge.cpp" -o "$BUILD_DIR/.aarch64/net_bridge.o"
+  else
+    cosmoc++ -std=gnu++20 -Os $SECTIONS -w -frtti -fexceptions \
+      "${NET_FLAGS[@]}" -c "$ROOT/cpp/net_bridge.cpp" -o "$BUILD_DIR/net_bridge.o"
+  fi
+  objs+=("$BUILD_DIR/net_bridge.o")
+fi
 while IFS= read -r src; do
   obj="$BUILD_DIR/$(echo "${src#"$GEN_DIR"/}" | tr '/' '_').o"
   compile "$src" "$obj"
@@ -82,8 +120,13 @@ done < <(find "$GEN_DIR" -name '*.cpp' | sort)
 # Whole-archive the jank runtime: generated code and the runtime reference
 # each other, and module load functions must not be GC'd by the linker.
 # (Upstream AOT link does the equivalent via --whole-archive on Linux.)
-cosmoc++ "${objs[@]}" ${KIT_KEEP_SYMBOLS:+-g} $([ -n "$KIT_KEEP_SYMBOLS" ] || echo -s) -Wl,--wrap=fflush -Wl,--wrap=fclose \
+cosmoc++ "${objs[@]}" ${KIT_KEEP_SYMBOLS:+-g} $([ -n "$KIT_KEEP_SYMBOLS" ] || echo -s) "${LINK_EXTRA[@]}" -Wl,--wrap=fflush -Wl,--wrap=fclose \
   -Wl,--whole-archive "$SYSROOT/lib/libjank-static-runtime.a" -Wl,--no-whole-archive \
+  "${NET_LIBS[@]}" \
   "$SYSROOT/lib/libcpptrace.a" "$SYSROOT/lib/libgctba.a" "$SYSROOT/lib/libgc.a" \
   -lpthread -lm -o "$OUT_BIN"
+if has_cap net/http; then
+  [[ -s "$ROOT/vendor/net/cacert.pem" ]] || "$ROOT/scripts/fetch-net.sh"
+  zip -qj "$OUT_BIN" "$ROOT/vendor/net/cacert.pem"
+fi
 echo "Built APE binary: $OUT_BIN ($(du -h "$OUT_BIN" | cut -f1))"

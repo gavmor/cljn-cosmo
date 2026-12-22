@@ -52,13 +52,14 @@ jobs:
             .cosmo-sysroot
             vendor
             .toolchain/host-jank
-          key: sysroot-v2-${{ hashFiles('mise.toml', 'scripts/fetch-*.sh', 'scripts/build-sysroot.sh', 'scripts/build_runtime.py', 'scripts/patch-vendor.py') }}
+          key: sysroot-v3-${{ hashFiles('mise.toml', 'scripts/fetch-*.sh', 'scripts/build-sysroot.sh', 'scripts/build-net.sh', 'scripts/build_runtime.py', 'scripts/patch-vendor.py') }}
 
-      - name: Fetch host jank, vendor, GUI deps
+      - name: Fetch host jank, vendor, GUI, and net deps
         run: |
           mise exec -- ./scripts/fetch-host-jank.sh
           mise exec -- ./scripts/fetch-vendor.sh
           mise exec -- ./scripts/fetch-gui.sh
+          mise exec -- ./scripts/fetch-net.sh
 
       - name: Kit jank tests
         run: |
@@ -67,12 +68,28 @@ jobs:
           ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.diag-test
 
       - name: Build sysroot
-        run: mise exec -- ./scripts/build-sysroot.sh
+        run: |
+          mise exec -- ./scripts/build-sysroot.sh
+          mise exec -- ./scripts/build-net.sh
 
-      - name: Build portable-app.com
+      - name: Manifest unit tests
+        run: .toolchain/host-jank/usr/local/bin/jank --module-path bin:test run-main kit.manifest-test
+
+      - name: Build portable-app.com (offline, zero :net/http)
         run: |
           mise exec -- ./scripts/emit-cpp.sh portable-app.core
           mise exec -- ./scripts/build-app.sh
+
+      - name: Build net-probe.com (opt-in :net/http)
+        run: |
+          mise exec -- env GEN_DIR=$PWD/target/gen-net \
+            ./scripts/emit-cpp.sh net-probe.core
+          mise exec -- env GEN_DIR=$PWD/target/gen-net \
+            BUILD_DIR=$PWD/target/net-obj \
+            OUT_BIN=$PWD/target/net-probe.com \
+            ENTRY_NS=net-probe.core ENTRY_LOAD_FN=jank_load_net_probe_core \
+            KIT_CAPABILITIES=net/http \
+            ./scripts/build-app.sh
 
       - name: Build jank-implot.com
         run: |
@@ -88,11 +105,17 @@ jobs:
           ./target/portable-app.com CI | tee /tmp/portable.out
           grep -q "Hello from portable jank on CI!" /tmp/portable.out
           grep -q "2 + 40 = 42" /tmp/portable.out
+          # Zero-regression gate: offline binary must contain zero mbedTLS / cacert payload
+          ! unzip -l target/portable-app.com 2>/dev/null | grep -q cacert.pem
+          ! strings target/portable-app.com | grep -q "mbedtls_ssl_handshake"
+          # Opt-in :net/http loopback integration test
+          python3 test/net/loopback_test.py ./target/net-probe.com
           KIT_SMOKE_COMBO=1 JANK_GUI_FRAMES=60 timeout 120 xvfb-run -a \
             -s "-screen 0 1280x800x24" ./target/jank-implot.com \
             | tee /tmp/gui.out
           grep -q "gui: 60 frames" /tmp/gui.out
           head -c 6 target/portable-app.com | grep -q MZqFpD
+          head -c 6 target/net-probe.com | grep -q MZqFpD
           head -c 6 target/jank-implot.com | grep -q MZqFpD
 
       - name: Release

@@ -70,7 +70,7 @@ jobs:
             kit/.cosmo-sysroot
             kit/vendor
             kit/.toolchain/host-jank
-          key: kit-sysroot-${{ hashFiles('kit/mise.toml', 'kit/scripts/fetch-*.sh', 'kit/scripts/build-sysroot.sh', 'kit/scripts/build_runtime.py', 'kit/scripts/patch-vendor.py') }}
+          key: kit-sysroot-${{ hashFiles('kit/mise.toml', 'kit/scripts/fetch-*.sh', 'kit/scripts/build-sysroot.sh', 'kit/scripts/build-net.sh', 'kit/scripts/build_runtime.py', 'kit/scripts/patch-vendor.py') }}
 
       - name: Fetch + sysroot
         working-directory: kit
@@ -78,7 +78,9 @@ jobs:
           mise exec -- ./scripts/fetch-host-jank.sh
           mise exec -- ./scripts/fetch-vendor.sh
           mise exec -- ./scripts/fetch-gui.sh
+          mise exec -- ./scripts/fetch-net.sh
           mise exec -- ./scripts/build-sysroot.sh
+          mise exec -- ./scripts/build-net.sh
 
       - name: App tests
         if: inputs.test-command != ''

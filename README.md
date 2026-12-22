@@ -73,14 +73,13 @@ caller. No build machinery.
 
 ## Status
 
-Kit **v0.3.18** (generic scenario-catalog runner `kit.scenarios`; ImGui tab bar + uniform button bevel; B612 cockpit font embedded, OFL-1.1; border-discipline primitives before it:
-SeparatorText, indent; ADR-011 bridge before it — see KIT.md). Prior kit CI-verified on Linux/macOS/Windows for all
+Kit **v0.4.0** (opt-in `:net/http` non-blocking HTTP/HTTPS capability via `cpp-httplib` + `mbedTLS 3.6` + `ada-url` + `/zip/cacert.pem` + streaming `miniz` gunzip on `:console` and `:gui`, zero-byte cost when omitted; `kit.diag` + `KIT_DEBUG` diagnostics; generic scenario-catalog runner `kit.scenarios`; ImGui tab bar + uniform button bevel; B612 cockpit font embedded, OFL-1.1; border-discipline primitives; ADR-011 bridge — see KIT.md). Prior kit CI-verified on Linux/macOS/Windows for all
 three apps above; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
 commit (upstream has no versioned releases yet; alpha, beta
 upcoming). Cosmopolitan 5.1.0 — macOS users need a current APE
 loader for its `cosmo_dlopen`.
 
-Known limits: no networking story, no asset embedding (data files
+Known limits: no asset embedding (data files
 read by path), widget vocabulary is the bridge (see KIT.md),
 long computations block the frame loop unless chunked.
 

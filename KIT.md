@@ -9,18 +9,24 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.3.18"            ; the only version the app states
+ :kit/version "0.4.0"             ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
+  {:name "rules-sync" :kind :console :entry cli.sync
+   :capabilities #{:net/http}}
   {:name "rules-studio" :kind :gui :entry studio.core
    :capabilities #{:ui/core :ui/plots :ui/nodes}}]
  :source-paths ["src"]}
 ```
 
 - `:kind :console` — entry namespace provides `-main`.
+  `:capabilities` is optional (default `#{}`); shared capabilities
+  such as `:net/http` are allowed, while `:ui/*` capabilities are
+  rejected.
 - `:kind :gui` — entry namespace provides `draw-frame!`.
   `:capabilities` is an optional set, default `#{:ui/core}`;
-  `:ui/plots` compiles ImPlot, `:ui/nodes` compiles imnodes.
+  `:ui/plots` compiles ImPlot, `:ui/nodes` compiles imnodes,
+  `:net/http` compiles the non-blocking HTTP/HTTPS client.
   Unrequested capabilities are not compiled or linked.
 - No flags, paths to scripts, or toolchain versions in the manifest.
   No `:assets` in v1; data files stay plain files read by path.
@@ -46,6 +52,7 @@ major bump.
 ## Kit primitives
 
 - `fs.list_dir` (`(:include "fs_bridge.hpp")`, rename `fs.list_dir`): sorted entry names of a directory, newline-joined, empty on failure. Portable via Cosmopolitan POSIX `opendir/readdir`; available in console and GUI binaries. Call at startup or on explicit rescan, not per frame.
+- Kit 0.4.0 `:net/http` (`(:include "net_bridge.hpp")`, opt-in on `:console` and `:gui`; zero bytes compiled/linked when omitted): non-blocking handle-based HTTP/1.1 + TLS 1.2/1.3 client (`cpp-httplib` + `mbedTLS 3.6` with `MBEDTLS_THREADING_C` + `ada-url` + streaming `miniz` gzip inflation). Runs on detached pure-C++ threads off Boehm GC and OpenGL (`shared_ptr<Slot>` with acquire/release ordering so `release(h)` is safe at any lifecycle state including in-flight). Primitives: `net.start(method,url,headers_raw,body,timeout_ms)` → handle, `net.poll(h)` (`0` pending, `1` complete, `-1` error, `-2` canceled, `-3` invalid), `net.http_status(h)`, `net.response_headers(h)`, `net.response_body(h)`, `net.error_message(h)`, `net.cancel(h)`, `net.release(h)`, `net.sleep_ms(ms)`. Redirects are disabled (`set_follow_location(false)`) to prevent cross-origin `Authorization` leaks; responses capped at 32 MiB; Mozilla `cacert.pem` packed into `/zip/cacert.pem` with `KIT_CA_BUNDLE`/`SSL_CERT_FILE` override.
 - `ui.begin_child`/`ui.end_child`: multi-pane layout inside a window.
 - `ui.begin_root`/`ui.end_root`: window locked to viewport, outer scrolling disabled; `ui.viewport_width/height` for per-frame layout math. `ui.begin_pane(id,w,h,scrollable,r,g,b)`/`ui.end_pane`: sized child pane with surface color, scrollbar only when scrollable. `ui.same_line_at`, `ui.set_next_item_width`, `ui.text_colored`, `ui.selectable`, `ui.button_width`, `ui.dummy`: layout/emphasis primitives.
 - `ui.text_wrapped(r,g,b,s)`: coloured text wrapped at the pane edge (kit 0.3.3+).

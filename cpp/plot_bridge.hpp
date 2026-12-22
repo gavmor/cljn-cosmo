@@ -74,14 +74,13 @@ void dummy(double width, double height);
 // Colored button (width 0 = auto); label ink chosen by luminance.
 bool button_colored(std::string const &label, double width,
                     double r, double g, double b);
-// True tab (kit 0.3.10): fixed w/h, rounded top, square bottom;
-// active fill extends below baseline (connects to pane), accent
-// overline, bold label. fill/text/accent rgb triples.
-bool tab_button(std::string const &label, double width,
-                double height, bool active,
-                double fr, double fg, double fb,
-                double tr, double tg, double tb,
-                double ar, double ag, double ab);
+// Real ImGui tab bar (kit 0.3.11): begin_tab_bar/end_tab_bar
+// bracket tab_item(label, active) calls; tab_item returns true
+// on the frame a non-active tab is selected. TabSelected /
+// TabDimmed palette slots come from set_palette.
+bool begin_tab_bar(std::string const &id);
+void end_tab_bar();
+bool tab_item(std::string const &label, bool active);
 // Colored text with a rule through its midline (crossed-out state).
 void text_strikethrough(double r, double g, double b,
                         std::string const &s);

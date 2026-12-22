@@ -111,6 +111,8 @@ void set_palette(bool dark, double bg_r, double bg_g, double bg_b,
   style.FrameRounding = 2.0f;
   style.ChildRounding = 2.0f;
   style.WindowRounding = 2.0f;
+  style.TabRounding = 6.0f;
+  style.TabBorderSize = 1.0f;
   ImVec4 bg((float)bg_r, (float)bg_g, (float)bg_b, 1.0f);
   ImVec4 sf((float)sf_r, (float)sf_g, (float)sf_b, 1.0f);
   ImVec4 ac((float)ac_r, (float)ac_g, (float)ac_b, 1.0f);
@@ -468,52 +470,31 @@ bool button_colored(std::string const &label, double width,
   return shaded_button(label, ImVec2((float)width, 0));
 }
 
-// True tab geometry (kit 0.3.10): fixed width/height for every
-// tab in a strip, top corners rounded, square bottom. Active
-// tab: fill = caller surface color, accent overline, NO bottom
-// border and fill extends 2px below the baseline so it visually
-// connects to the pane beneath; inactive tabs sit on the same
-// baseline with a bottom border. Text centered; bold when
-// active. Returns true on click.
-extern ImFont *kit_bold_font;
-bool tab_button(std::string const &label, double width,
-                double height, bool active,
-                double fr, double fg, double fb,
-                double tr, double tg, double tb,
-                double ar, double ag, double ab)
+// Real ImGui tab bar (kit 0.3.11): BeginTabBar/BeginTabItem
+// own the geometry -- equal height, shared baseline, selected
+// tab connects to the content below. Palette slots Tab /
+// TabHovered / TabSelected (+Overline) / TabDimmed* are set in
+// set_palette. tab_item returns true only on the frame the
+// user selects a not-currently-active tab; the caller then
+// flips its own state and passes active=true next frame
+// (ImGuiTabItemFlags_SetSelected keeps ImGui in sync).
+bool begin_tab_bar(std::string const &id)
 {
-  ImVec2 pos = ImGui::GetCursorScreenPos();
-  float w = (float)width, h = (float)height;
-  bool clicked = ImGui::InvisibleButton(
-      ("##tab-" + label).c_str(), ImVec2(w, h));
-  bool hovered = ImGui::IsItemHovered();
-  auto *dl = ImGui::GetWindowDrawList();
-  ImVec2 mx(pos.x + w, pos.y + h + (active ? 2.0f : 0.0f));
-  double lift = hovered && !active ? 1.10 : 1.0;
-  dl->AddRectFilled(pos, mx, col32(fr * lift, fg * lift, fb * lift),
-                    6.0f, ImDrawFlags_RoundCornersTop);
-  ImU32 edge = col32(ar, ag, ab, active ? 255 : 140);
-  // top + side borders; bottom only when inactive
-  dl->AddLine(ImVec2(pos.x + 6.0f, pos.y + 0.5f),
-              ImVec2(mx.x - 6.0f, pos.y + 0.5f), edge, 1.0f);
-  dl->AddLine(ImVec2(pos.x + 0.5f, pos.y + 6.0f),
-              ImVec2(pos.x + 0.5f, pos.y + h), edge, 1.0f);
-  dl->AddLine(ImVec2(mx.x - 0.5f, pos.y + 6.0f),
-              ImVec2(mx.x - 0.5f, pos.y + h), edge, 1.0f);
-  if (active)
-    dl->AddRectFilled(ImVec2(pos.x + 6.0f, pos.y),
-                      ImVec2(mx.x - 6.0f, pos.y + 3.0f),
-                      col32(ar, ag, ab));
-  else
-    dl->AddLine(ImVec2(pos.x, pos.y + h - 0.5f),
-                ImVec2(mx.x, pos.y + h - 0.5f), edge, 1.0f);
-  if (active && kit_bold_font) ImGui::PushFont(kit_bold_font);
-  ImVec2 ts = ImGui::CalcTextSize(label.c_str());
-  dl->AddText(ImVec2(pos.x + (w - ts.x) * 0.5f,
-                     pos.y + (h - ts.y) * 0.5f),
-              col32(tr, tg, tb), label.c_str());
-  if (active && kit_bold_font) ImGui::PopFont();
-  return clicked;
+  return ImGui::BeginTabBar(id.c_str(),
+                            ImGuiTabBarFlags_None);
+}
+void end_tab_bar() { ImGui::EndTabBar(); }
+bool tab_item(std::string const &label, bool active)
+{
+  ImGuiTabItemFlags flags =
+      active ? ImGuiTabItemFlags_SetSelected
+             : ImGuiTabItemFlags_None;
+  if (ImGui::BeginTabItem(label.c_str(), nullptr, flags))
+  {
+    ImGui::EndTabItem();
+    return !active;
+  }
+  return false;
 }
 
 void text_strikethrough(double r, double g, double b,

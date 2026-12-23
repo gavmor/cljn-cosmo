@@ -1,5 +1,5 @@
 (ns kit.diag
-  "Field diagnostics (kit 0.3.18). Apps wire in 1-2 lines:
+  "Field diagnostics (kit 0.3.19). Apps wire in 1-2 lines:
 
      (:require [kit.diag :as diag])
      (diag/watch-state! app-state (fn [s] (select-keys s [:view])))
@@ -31,13 +31,13 @@
   "Level>=1: print a startup/state milestone."
   [& xs]
   (when (>= (level) 1)
-    (apply println "[kit-diag]" xs) (flush)))
+    (apply println "[kit-diag]" xs)) ;; no (flush): unimplemented in pinned jank AOT (TODO port flesh))
 
 (defn echo!
   "Level>=2: per-frame echo."
   [& xs]
   (when (>= (level) 2)
-    (apply println "[kit-diag]" xs) (flush)))
+    (apply println "[kit-diag]" xs)) ;; no (flush): unimplemented in pinned jank AOT (TODO port flesh))
 
 (defn watch-state!
   "add-watch on atom `a`; when (summary-fn state) changes

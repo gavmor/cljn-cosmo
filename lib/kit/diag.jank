@@ -31,13 +31,13 @@
   "Level>=1: print a startup/state milestone."
   [& xs]
   (when (>= (level) 1)
-    (apply println "[kit-diag]" xs)) ;; no (flush): unimplemented in pinned jank AOT (TODO port flesh))
+    (apply println "[kit-diag]" xs))) ;; no (flush): unimplemented in pinned jank AOT
 
 (defn echo!
   "Level>=2: per-frame echo."
   [& xs]
   (when (>= (level) 2)
-    (apply println "[kit-diag]" xs)) ;; no (flush): unimplemented in pinned jank AOT (TODO port flesh))
+    (apply println "[kit-diag]" xs))) ;; no (flush): unimplemented in pinned jank AOT
 
 (defn watch-state!
   "add-watch on atom `a`; when (summary-fn state) changes

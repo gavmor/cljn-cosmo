@@ -5,7 +5,7 @@
      (diag/watch-state! app-state (fn [s] (select-keys s [:view])))
 
    Level is max(KIT_DEBUG, <APP>_DEBUG): call
-   (diag/ensure-init! "MYAPP_DEBUG" state summary-fn) on
+   (diag/ensure-init! \"MYAPP_DEBUG\" state summary-fn) on
    the first frame to register
    the app alias (also forwarded to the C++ bridge, so its
    milestones/breadcrumb agree). 1 = milestones, warnings,

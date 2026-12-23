@@ -1,5 +1,5 @@
 (ns kit.diag
-  "Field diagnostics (kit 0.3.17). Apps wire in 1-2 lines:
+  "Field diagnostics (kit 0.3.18). Apps wire in 1-2 lines:
 
      (:require [kit.diag :as diag])
      (diag/watch-state! app-state (fn [s] (select-keys s [:view])))
@@ -13,14 +13,15 @@
   (:include "cstdlib")
   (:refer-global :rename {std.getenv getenv}))
 
-(defn- parse-level [v]
-  (cond (nil? v) 0
-        (= "2" (cpp/std.string v)) 2
-        :else 1))
+(defn- parse-level [env-name]
+  (let [v (getenv env-name)]
+    (cond (nil? v) 0
+          (= "2" (cpp/std.string v)) 2
+          :else 1)))
 
 (defonce ^:private cached-level
-  (max (parse-level (getenv "KIT_DEBUG"))
-       (parse-level (getenv "DEPTHCRAWL_DEBUG"))))
+  (max (parse-level "KIT_DEBUG")
+       (parse-level "DEPTHCRAWL_DEBUG")))
 
 (defn level
   "Cached debug level, read once at load."

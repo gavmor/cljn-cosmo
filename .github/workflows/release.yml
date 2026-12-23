@@ -11,8 +11,12 @@ on:
 permissions:
   contents: write
 
+# Never cancel a build: unique group per commit. A shared per-ref
+# group with cancel-in-progress: false still lets GitHub cancel the
+# *pending* run when a newer push arrives, so intermediate mains
+# would never build/release. Per-sha groups queue nothing away.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:

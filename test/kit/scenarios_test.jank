@@ -1,0 +1,85 @@
+(ns kit.scenarios-test
+  (:require [kit.scenarios :as scenarios]))
+
+;; Toy counter domain: env is the cap, state {:n k}.
+(defn- counter-step [cap state cmd]
+  (case (:type cmd)
+    :inc (let [n (+ (:n state) (:by cmd 1))]
+           (if (> n cap)
+             [:invalid {:code :counter/over-cap :cap cap}]
+             [:valid (assoc state :n n)]))
+    [:invalid {:code :counter/unknown-command}]))
+
+(def contexts {:counter counter-step})
+
+(def catalog
+  [{:name "inc folds" :context :counter
+    :init (fn [_] {:n 0})
+    :cmds [{:type :inc} {:type :inc :by 2}]
+    :expect (fn [s] (= 3 (:n s)))}
+   {:name "init as value" :context :counter
+    :init {:n 5}
+    :cmds [{:type :inc}]
+    :expect (fn [s] (= 6 (:n s)))}
+   {:name "expect-invalid continues unchanged" :context :counter
+    :init {:n 9}
+    :cmds [{:cmd {:type :inc :by 5}
+            :expect-invalid? true
+            :expect-code :counter/over-cap}
+           {:type :inc}]
+    :expect (fn [s] (= 10 (:n s)))}
+   {:name "expect-invalid wrong code fails" :context :counter
+    :init {:n 9}
+    :cmds [{:cmd {:type :inc :by 5}
+            :expect-invalid? true
+            :expect-code :counter/nope}]
+    :expect (fn [s] (= 9 (:n s)))}
+   {:name "legacy invalid reaches expect" :context :counter
+    :init {:n 0}
+    :cmds [{:type :bogus}]
+    :expect (fn [r] (and (= :invalid (first r))
+                         (= :counter/unknown-command
+                            (:code (second r)))))}
+   {:name "own step bypasses contexts" :context :nowhere
+    :step counter-step
+    :init {:n 1}
+    :cmds [{:type :inc}]
+    :expect (fn [s] (= 2 (:n s)))}
+   {:name "failing expect" :context :counter
+    :init {:n 0}
+    :cmds []
+    :expect (fn [s] (= 1 (:n s)))}])
+
+(defn check [label expected actual]
+  (println (if (= expected actual) "ok  " "FAIL") label
+           (when (not= expected actual)
+             (str "expected " (pr-str expected)
+                  " got " (pr-str actual))))
+  (= expected actual))
+
+(defn -main [& args]
+  (let [results (scenarios/run-all 10 contexts catalog)
+        by-name (into {} results)
+        checks
+        [(check "inc folds" true (get by-name "inc folds"))
+         (check "init as value" true (get by-name "init as value"))
+         (check "expect-invalid continues" true
+                (get by-name "expect-invalid continues unchanged"))
+         (check "wrong code fails" false
+                (get by-name "expect-invalid wrong code fails"))
+         (check "legacy invalid" true
+                (get by-name "legacy invalid reaches expect"))
+         (check "own step" true
+                (get by-name "own step bypasses contexts"))
+         (check "failing expect" false (get by-name "failing expect"))
+         (check "failures lists both" 2
+                (count (scenarios/failures results)))
+         (check "all-pass? false" false (scenarios/all-pass? results))
+         (check "report! agrees" false (scenarios/report! results))
+         (check "unknown context fails scenario" ["x" false]
+                (scenarios/run-scenario
+                 10 contexts
+                 {:name "x" :context :nope :init {}
+                  :cmds [] :expect (fn [_] true)}))]]
+    (when-not (every? true? checks) (cpp/std.exit 1))
+    (println "all scenario runner tests passed")))

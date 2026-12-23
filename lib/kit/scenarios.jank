@@ -1,0 +1,96 @@
+(ns kit.scenarios
+  "Generic scenario-catalog runner (kit 0.3.14), extracted from
+   depthcrawl-manager's ADR-006 catalog.
+
+   A scenario is a data record:
+
+     {:name    \"ap/ep2-threat-raises-difficulty\"
+      :context :character            ; key into the contexts map
+      :init    (fn [env] state)      ; or a plain initial state value
+      :cmds    [cmd ...]             ; command maps, folded in order
+      :expect  (fn [state] bool)}
+
+   The app supplies the step functions as a contexts map
+   {context-kw step-fn}, where each step has the unified contract
+
+     (step env state cmd) -> [:valid new-state]
+                           | [:invalid {:code :some/kw ...}]
+
+   `env` is whatever the app's steps close over conceptually but
+   take explicitly (a dataset, a ruleset, a model); pass nil if
+   the steps need none. A scenario may instead carry its own
+   :step fn, bypassing the contexts map.
+
+   A cmd entry may be wrapped:
+     {:cmd {...} :expect-invalid? true :expect-code :some/kw}
+   The step must then return :invalid (with that :code when
+   given) and folding continues on the unchanged state. This is
+   how gaps are recorded as assertions of current behavior:
+   closing a gap flips the scenario deliberately.
+
+   Any other :invalid stops the fold and :expect receives the
+   [:invalid ...] result itself (legacy unknown-command shape).
+
+   run-scenario -> [name pass?]; run-all maps it over a catalog.
+   Single-source the catalog in the app and invoke run-all from
+   both the test suite and the CLI checks, so they cannot drift.")
+
+(defn- initial-state [env init]
+  (if (fn? init) (init env) init))
+
+(defn- step-for [contexts scenario]
+  (or (:step scenario)
+      (get contexts (:context scenario))))
+
+(defn run-scenario
+  "Fold one scenario's cmds through its context step.
+   Returns [name pass?]."
+  [env contexts {:keys [name init cmds expect] :as scenario}]
+  ;; Unknown context (no :step, not in contexts) fails the
+  ;; scenario outright rather than throwing mid-catalog.
+  (if-not (step-for contexts scenario)
+    [name false]
+    (let [step (step-for contexts scenario)
+        result (reduce
+                (fn [acc entry]
+                  (let [wrapped? (contains? entry :cmd)
+                        cmd (if wrapped? (:cmd entry) entry)
+                        r (step env (:state acc) cmd)]
+                    (cond
+                      (and wrapped? (:expect-invalid? entry))
+                      (assoc acc :ok?
+                             (and (:ok? acc)
+                                  (= :invalid (first r))
+                                  (or (nil? (:expect-code entry))
+                                      (= (:expect-code entry)
+                                         (:code (second r))))))
+                      (= :valid (first r))
+                      (assoc acc :state (second r))
+                      :else
+                      (reduced (assoc acc :result r)))))
+                {:state (initial-state env init) :ok? true}
+                cmds)]
+    [name (boolean (and (:ok? result)
+                        (expect (or (:result result)
+                                    (:state result)))))])))
+
+(defn run-all
+  "Run a whole catalog. Returns [[name pass?] ...] in order."
+  [env contexts catalog]
+  (mapv #(run-scenario env contexts %) catalog))
+
+(defn failures
+  "The [name false] entries of a run-all result."
+  [results]
+  (filterv (fn [[_ ok]] (not ok)) results))
+
+(defn all-pass? [results]
+  (empty? (failures results)))
+
+(defn report!
+  "CLI/test integration: print one ok/FAIL line per scenario,
+   return true iff all passed. Callers decide how to exit."
+  [results]
+  (doseq [[n ok] results]
+    (println (if ok "ok  " "FAIL") n))
+  (all-pass? results))

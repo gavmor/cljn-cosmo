@@ -12,7 +12,7 @@ on:
         type: string
         default: ""
       test-command:
-        description: "Optional command run in the app dir with host jank available (JANK_BIN set)"
+        description: "Optional command run in the app dir with host jank available (JANK_BIN and KIT_DIR set; add $KIT_DIR/lib to --module-path for kit.* namespaces)"
         type: string
         default: ""
       artifact-name:
@@ -85,6 +85,7 @@ jobs:
         working-directory: app
         env:
           JANK_BIN: ${{ github.workspace }}/kit/.toolchain/host-jank/usr/local/bin/jank
+          KIT_DIR: ${{ github.workspace }}/kit
         run: ${{ inputs.test-command }}
 
       # GUI/bridge objects (imgui, sokol shims, plot_bridge) depend only

@@ -9,7 +9,7 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.3.13"            ; the only version the app states
+ :kit/version "0.3.14"            ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
   {:name "rules-studio" :kind :gui :entry studio.core
@@ -60,6 +60,47 @@ major bump.
 - Plots: `ui.named_series_clear/push`, `ui.begin_plot_ex(title,w,h,log_x)`, `ui.plot_named_line`, `ui.plot_vline`.
 - Nodes: `ui.node_selected/select/clear_selection`, `ui.node_title_color/pop` for cross-highlighting and semantic accents.
 - `KIT_WINDOW_W`/`KIT_WINDOW_H` env override initial GUI window size.
+
+## Scenario catalogs (`kit.scenarios`, kit 0.3.14)
+
+Generic acceptance-scenario runner, extracted from
+depthcrawl-manager's ADR-006 catalog (where actual-play episodes
+are translated into scenarios). A scenario is a data record:
+
+```clojure
+{:name "ap/ep2-threat-raises-difficulty"
+ :context :character                 ; key into the contexts map
+ :init (fn [env] state)              ; or a plain state value
+ :cmds [{:type :pool/adjust ...}     ; folded in order
+        {:cmd {:type :extended/advance :points -1}
+         :expect-invalid? true
+         :expect-code :extended/negative-points}]
+ :expect (fn [state] bool)}
+```
+
+The app supplies step functions as a contexts map
+`{context-kw step-fn}`; each step follows the unified contract
+`(step env state cmd) -> [:valid new-state] | [:invalid {:code :kw}]`.
+`env` is whatever the steps take explicitly (dataset, ruleset,
+model; nil if none). A scenario may carry its own `:step` instead
+of a `:context`. Wrapped `:expect-invalid?` entries must be
+rejected (with `:expect-code` when given) and folding continues
+on the unchanged state -- gaps recorded as assertions of current
+behavior flip deliberately when closed. Any other `:invalid`
+stops the fold and `:expect` receives the result.
+
+```clojure
+(require '[kit.scenarios :as scenarios])
+(scenarios/run-all env contexts catalog)   ; -> [[name pass?] ...]
+(scenarios/report! results)                ; ok/FAIL lines, bool
+(scenarios/failures results)               ; [[name false] ...]
+```
+
+Single-source the catalog in the app and invoke `run-all` from
+both the test suite and the CLI checks so they cannot drift.
+`lib/` is on the module path for every app build (unrequired kit
+namespaces are not compiled in); in CI test-commands add
+`$KIT_DIR/lib` to `--module-path`.
 
 ## Binary size
 

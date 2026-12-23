@@ -56,6 +56,11 @@ jobs:
           mise exec -- ./scripts/fetch-vendor.sh
           mise exec -- ./scripts/fetch-gui.sh
 
+      - name: Kit jank tests
+        run: |
+          ./.toolchain/host-jank/usr/local/bin/jank --module-path bin:test run-main kit.manifest-test
+          ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.scenarios-test
+
       - name: Build sysroot
         run: mise exec -- ./scripts/build-sysroot.sh
 

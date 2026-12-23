@@ -66,6 +66,9 @@ echo "==> compile-module $MAIN_NS -> cpp"
 MODULE_PATH=""
 IFS=: read -ra _sp <<< "$SOURCE_PATHS"
 for _d in "${_sp[@]}"; do MODULE_PATH="${MODULE_PATH:+$MODULE_PATH:}$APP_DIR/$_d"; done
+# Kit library namespaces (kit.scenarios, ...) resolve for every app;
+# unrequired ones are not compiled into the binary.
+MODULE_PATH="$MODULE_PATH:$ROOT/lib"
 "$JANK_BIN" --module-path "$MODULE_PATH" -I "$ROOT/cpp" \
   --target-dir "$APP_DIR/target/gen-raw" \
   --output-target cpp compile-module "$MAIN_NS"

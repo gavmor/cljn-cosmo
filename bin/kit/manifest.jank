@@ -7,7 +7,7 @@
 ;; Shell (-main): CLI dispatch, file IO, printing, exit codes.
 ;; Manifest is data only: read-string with *read-eval* false.
 
-(def kit-version "0.3.15")
+(def kit-version "0.3.16")
 (def kinds #{:console :gui})
 (def capabilities #{:ui/core :ui/plots :ui/nodes})
 

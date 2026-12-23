@@ -20,10 +20,15 @@ namespace ui
 // APEs link -s (stripped), so runtime stack frames are empty;
 // this breadcrumb is the diagnostic. KIT_KEEP_SYMBOLS=1 at
 // build time omits -s for a symbol-bearing debug build.
+int debug_level(); // cached max(KIT_DEBUG, DEPTHCRAWL_DEBUG); 1 milestones/warnings, 2 per-frame echo
 bool debug_enabled();
 void debug_log(char const *msg);
+void set_frame_no(long n);
 char const *last_ui_call();
 void note_ui_call(char const *fn, std::string const &label);
+// App wrappers call this when a label was nil (coerced to "");
+// warns once per fn at level>=1, breadcrumb shows <nil> not "".
+void note_nil_label(char const *fn);
 
 void set_light_style();
 void set_dark_style();

@@ -33,6 +33,7 @@
 #include <unistd.h>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 
 #define JANK_MODULE(ns, load_fn) extern "C" void load_fn();
 #include "modules.inc"
@@ -103,10 +104,16 @@ void frame_cb()
   simgui_new_frame(&frame);
 
   elapsed += frame.delta_time;
+  ui::set_frame_no(frame_count + 1);
   if (frame_count == 0) ui::debug_log("frame 1: calling draw-frame!");
   try { jank_call0(jank_deref(draw_frame_var)); }
+  catch (std::exception const &e) {
+    std::fprintf(stderr, "[kit-debug] C++ exception in draw-frame! frame %ld: %s; last ui call: %s\n",
+                 frame_count + 1, e.what(), ui::last_ui_call());
+    throw;
+  }
   catch (...) {
-    std::fprintf(stderr, "[kit-debug] exception in draw-frame! frame %ld; last ui call: %s\n",
+    std::fprintf(stderr, "[kit-debug] jank/unknown exception in draw-frame! frame %ld; last ui call: %s\n",
                  frame_count + 1, ui::last_ui_call());
     throw;
   }

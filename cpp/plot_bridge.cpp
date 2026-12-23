@@ -80,16 +80,55 @@ bool shaded_button(std::string const &label, ImVec2 size)
 
 namespace ui
 {
-namespace { std::string last_call; }
-bool debug_enabled() {
-  return std::getenv("KIT_DEBUG") || std::getenv("DEPTHCRAWL_DEBUG");
+namespace {
+// Fixed buffers, no allocation on the ui-call path.
+char last_fn[64] = "";
+char last_label[64] = "";
+char last_call_buf[160] = "";
+long frame_no = 0;
+char nil_warned[16][64] = {};
+int nil_warned_count = 0;
+void copy64(char *dst, char const *src) {
+  std::strncpy(dst, src ? src : "", 63); dst[63] = '\0';
 }
+} // namespace
+int debug_level() {
+  static int level = [] {
+    auto parse = [](char const *v) { return v ? std::atoi(v) : 0; };
+    int a = parse(std::getenv("KIT_DEBUG"));
+    int b = parse(std::getenv("DEPTHCRAWL_DEBUG"));
+    // Bare flag with non-numeric value still means level 1.
+    if (std::getenv("KIT_DEBUG") && a == 0) a = 1;
+    if (std::getenv("DEPTHCRAWL_DEBUG") && b == 0) b = 1;
+    return a > b ? a : b;
+  }();
+  return level;
+}
+bool debug_enabled() { return debug_level() >= 1; }
 void debug_log(char const *msg) {
   if (debug_enabled()) { std::fprintf(stderr, "[kit-debug] %s\n", msg); std::fflush(stderr); }
 }
-char const *last_ui_call() { return last_call.c_str(); }
+void set_frame_no(long n) { frame_no = n; }
+char const *last_ui_call() {
+  std::snprintf(last_call_buf, sizeof last_call_buf,
+                "frame %ld %s label=\"%s\"", frame_no, last_fn, last_label);
+  return last_call_buf;
+}
 void note_ui_call(char const *fn, std::string const &label) {
-  last_call = std::string(fn) + " label=\"" + label.substr(0, 120) + "\"";
+  copy64(last_fn, fn);
+  copy64(last_label, label.c_str());
+  if (debug_level() >= 2)
+    std::fprintf(stderr, "[kit-debug] frame %ld ui %s\n", frame_no, last_ui_call());
+}
+void note_nil_label(char const *fn) {
+  copy64(last_fn, fn);
+  copy64(last_label, "<nil>");
+  if (!debug_enabled()) return;
+  for (int i = 0; i < nil_warned_count; ++i)
+    if (std::strcmp(nil_warned[i], fn) == 0) return; // dedupe per fn
+  if (nil_warned_count < 16) copy64(nil_warned[nil_warned_count++], fn);
+  std::fprintf(stderr, "[kit-debug] warning: nil label passed to %s (coerced to \"\", further warnings suppressed)\n", fn);
+  std::fflush(stderr);
 }
 
 void set_light_style()

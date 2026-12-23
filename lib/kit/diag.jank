@@ -1,0 +1,53 @@
+(ns kit.diag
+  "Field diagnostics (kit 0.3.17). Apps wire in 1-2 lines:
+
+     (:require [kit.diag :as diag])
+     (diag/watch-state! app-state (fn [s] (select-keys s [:view])))
+
+   Level is the cached max of KIT_DEBUG and <APP>_DEBUG-style
+   vars passed to level (default KIT_DEBUG/DEPTHCRAWL_DEBUG):
+   1 = milestones, warnings, state notices; 2 = per-frame echo.
+   Release APEs are stripped (-s) so stack frames print empty;
+   milestones + the bridge last-ui-call breadcrumb are the
+   field report."
+  (:include "cstdlib")
+  (:refer-global :rename {std.getenv getenv}))
+
+(defn- parse-level [v]
+  (cond (nil? v) 0
+        (= "2" (cpp/std.string v)) 2
+        :else 1))
+
+(defonce ^:private cached-level
+  (max (parse-level (getenv "KIT_DEBUG"))
+       (parse-level (getenv "DEPTHCRAWL_DEBUG"))))
+
+(defn level
+  "Cached debug level, read once at load."
+  [] cached-level)
+
+(defn milestone!
+  "Level>=1: print a startup/state milestone."
+  [& xs]
+  (when (>= (level) 1)
+    (apply println "[kit-diag]" xs) (flush)))
+
+(defn echo!
+  "Level>=2: per-frame echo."
+  [& xs]
+  (when (>= (level) 2)
+    (apply println "[kit-diag]" xs) (flush)))
+
+(defn watch-state!
+  "add-watch on atom `a`; when (summary-fn state) changes
+   (not= guard, so frame counters etc. stay silent), print a
+   level-1 notice old -> new. No-op below level 1.
+   Returns the atom."
+  [a summary-fn]
+  (when (>= (level) 1)
+    (add-watch a :kit-diag
+               (fn [_ _ old new]
+                 (let [o (summary-fn old) n (summary-fn new)]
+                   (when (not= o n)
+                     (milestone! "state" o "->" n))))))
+  a)

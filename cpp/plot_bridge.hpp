@@ -15,6 +15,15 @@ extern "C" double gui_elapsed_seconds();
 
 namespace ui
 {
+// KIT_DEBUG=1 (or DEPTHCRAWL_DEBUG): startup milestones +
+// last ui call label recorded; printed on exception. Release
+// APEs link -s (stripped), so runtime stack frames are empty;
+// this breadcrumb is the diagnostic. KIT_KEEP_SYMBOLS=1 at
+// build time omits -s for a symbol-bearing debug build.
+bool debug_enabled();
+void debug_log(char const *msg);
+char const *last_ui_call();
+void note_ui_call(char const *fn, std::string const &label);
 
 void set_light_style();
 void set_dark_style();

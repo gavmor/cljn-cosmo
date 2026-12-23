@@ -169,7 +169,7 @@ while IFS= read -r src; do
   add "$obj"
 done < <(find "$GEN_DIR" -name '*.cpp' | sort)
 
-cosmoc++ "${objs[@]}" -s -Wl,--wrap=fflush -Wl,--wrap=fclose \
+cosmoc++ "${objs[@]}" ${KIT_KEEP_SYMBOLS:+-g} $([ -n "$KIT_KEEP_SYMBOLS" ] || echo -s) -Wl,--wrap=fflush -Wl,--wrap=fclose \
   -Wl,--whole-archive "$SYSROOT/lib/libjank-static-runtime.a" -Wl,--no-whole-archive \
   "$SYSROOT/lib/libcpptrace.a" "$SYSROOT/lib/libgctba.a" "$SYSROOT/lib/libgc.a" \
   -lpthread -lm -o "$OUT_BIN"

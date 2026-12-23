@@ -11,6 +11,8 @@
 #include "implot.h"
 #endif
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <vector>
@@ -78,6 +80,17 @@ bool shaded_button(std::string const &label, ImVec2 size)
 
 namespace ui
 {
+namespace { std::string last_call; }
+bool debug_enabled() {
+  return std::getenv("KIT_DEBUG") || std::getenv("DEPTHCRAWL_DEBUG");
+}
+void debug_log(char const *msg) {
+  if (debug_enabled()) { std::fprintf(stderr, "[kit-debug] %s\n", msg); std::fflush(stderr); }
+}
+char const *last_ui_call() { return last_call.c_str(); }
+void note_ui_call(char const *fn, std::string const &label) {
+  last_call = std::string(fn) + " label=\"" + label.substr(0, 120) + "\"";
+}
 
 void set_light_style()
 {
@@ -203,6 +216,7 @@ void end_window()
 
 void text(std::string const &s)
 {
+  note_ui_call("text", s);
   ImGui::TextUnformatted(s.c_str());
 }
 
@@ -215,11 +229,13 @@ double slider_double(std::string const &label, double value, double lo, double h
 
 bool button(std::string const &label)
 {
+  note_ui_call("button", label);
   return shaded_button(label, ImVec2(0, 0));
 }
 
 std::string input_text(std::string const &label, std::string const &initial)
 {
+  note_ui_call("input_text", label);
   static std::map<std::string, std::array<char, 256>> buffers;
   auto &buf = buffers[label];
   if (buf[0] == '\0' && !initial.empty())
@@ -279,6 +295,7 @@ void smoke_combo_search()
 std::string combo_search(std::string const &label, std::string const &current,
                          std::string const &options_csv)
 {
+  note_ui_call("combo_search", label);
   std::string selected = current;
   std::vector<std::string> options;
   std::string cur;
@@ -337,6 +354,7 @@ void progress(double fraction, std::string const &label)
 
 bool checkbox(std::string const &label, bool value)
 {
+  note_ui_call("checkbox", label);
   auto v = value;
   ImGui::Checkbox(label.c_str(), &v);
   return v;
@@ -365,6 +383,7 @@ void same_line()
 
 bool begin_table(std::string const &id, int columns)
 {
+  note_ui_call("begin_table", id);
   return ImGui::BeginTable(id.c_str(), columns,
                            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg);
 }
@@ -432,11 +451,13 @@ void set_next_item_width(double width) { ImGui::SetNextItemWidth((float)width); 
 
 void text_colored(double r, double g, double b, std::string const &s)
 {
+  note_ui_call("text_colored", s);
   ImGui::TextColored(ImVec4((float)r, (float)g, (float)b, 1.0f), "%s", s.c_str());
 }
 
 void text_wrapped(double r, double g, double b, std::string const &s)
 {
+  note_ui_call("text_wrapped", s);
   ImGui::PushTextWrapPos(0.0f);
   ImGui::TextColored(ImVec4((float)r, (float)g, (float)b, 1.0f), "%s", s.c_str());
   ImGui::PopTextWrapPos();
@@ -449,11 +470,13 @@ double text_width(std::string const &s)
 
 bool selectable(std::string const &label, bool selected)
 {
+  note_ui_call("selectable", label);
   return ImGui::Selectable(label.c_str(), selected);
 }
 
 bool button_width(std::string const &label, double width)
 {
+  note_ui_call("button_width", label);
   return shaded_button(label, ImVec2((float)width, 0));
 }
 
@@ -465,6 +488,7 @@ void dummy(double width, double height)
 bool button_colored(std::string const &label, double width,
                     double r, double g, double b)
 {
+  note_ui_call("button_colored", label);
   ImVec4 bg((float)r, (float)g, (float)b, 1.0f);
   double lum = 0.299 * r + 0.587 * g + 0.114 * b;
   ImVec4 ink = lum > 0.55 ? ImVec4(0.10f, 0.08f, 0.05f, 1.0f)
@@ -493,12 +517,14 @@ bool button_colored(std::string const &label, double width,
 // selected && !active.
 bool begin_tab_bar(std::string const &id)
 {
+  note_ui_call("begin_tab_bar", id);
   return ImGui::BeginTabBar(
       id.c_str(), ImGuiTabBarFlags_DrawSelectedOverline);
 }
 void end_tab_bar() { ImGui::EndTabBar(); }
 bool begin_tab_item(std::string const &label, bool active)
 {
+  note_ui_call("begin_tab_item", label);
   ImGuiTabItemFlags flags =
       active ? ImGuiTabItemFlags_SetSelected
              : ImGuiTabItemFlags_None;
@@ -509,6 +535,7 @@ void end_tab_item() { ImGui::EndTabItem(); }
 // enforced right side, never selectable as a mode.
 bool tab_item_button(std::string const &label)
 {
+  note_ui_call("tab_item_button", label);
   return ImGui::TabItemButton(
       label.c_str(), ImGuiTabItemFlags_Trailing);
 }
@@ -692,6 +719,7 @@ void separator_text(std::string const &label)
 }
 bool begin_table_plain(std::string const &id, int columns)
 {
+  note_ui_call("begin_table_plain", id);
   return ImGui::BeginTable(id.c_str(), columns,
                            ImGuiTableFlags_RowBg);
 }

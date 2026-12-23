@@ -82,7 +82,7 @@ done < <(find "$GEN_DIR" -name '*.cpp' | sort)
 # Whole-archive the jank runtime: generated code and the runtime reference
 # each other, and module load functions must not be GC'd by the linker.
 # (Upstream AOT link does the equivalent via --whole-archive on Linux.)
-cosmoc++ "${objs[@]}" -s -Wl,--wrap=fflush -Wl,--wrap=fclose \
+cosmoc++ "${objs[@]}" ${KIT_KEEP_SYMBOLS:+-g} $([ -n "$KIT_KEEP_SYMBOLS" ] || echo -s) -Wl,--wrap=fflush -Wl,--wrap=fclose \
   -Wl,--whole-archive "$SYSROOT/lib/libjank-static-runtime.a" -Wl,--no-whole-archive \
   "$SYSROOT/lib/libcpptrace.a" "$SYSROOT/lib/libgctba.a" "$SYSROOT/lib/libgc.a" \
   -lpthread -lm -o "$OUT_BIN"

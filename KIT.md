@@ -9,7 +9,7 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.3.14"            ; the only version the app states
+ :kit/version "0.3.15"            ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
   {:name "rules-studio" :kind :gui :entry studio.core
@@ -61,7 +61,7 @@ major bump.
 - Nodes: `ui.node_selected/select/clear_selection`, `ui.node_title_color/pop` for cross-highlighting and semantic accents.
 - `KIT_WINDOW_W`/`KIT_WINDOW_H` env override initial GUI window size.
 
-## Scenario catalogs (`kit.scenarios`, kit 0.3.14)
+## Scenario catalogs (`kit.scenarios`, kit 0.3.15)
 
 Generic acceptance-scenario runner, extracted from
 depthcrawl-manager's ADR-006 catalog (where actual-play episodes
@@ -109,3 +109,7 @@ Kit 0.3.2+: runtime compiled `-Os` with `-ffunction-sections
 assimilates/destroys an APE). Fat APE ~18 MB console / ~23 MB GUI,
 down from ~52/57 MB at `-O0`. App/GUI TUs stay `-O0`+sections
 (generated core at `-Os` OOMs); `math.cpp`/`range.cpp` pinned `-O0`.
+
+## Debug diagnostics (kit 0.3.15)
+
+`KIT_DEBUG=1 ./app.com` prints startup milestones (clojure.core, entry module, init, frame 1) to stderr and, on an exception in `draw-frame!`, the last bridge ui call + label. Release APEs are linked `-s` (stripped for size), which is why runtime stack traces show empty frames; the last-ui-call breadcrumb replaces symbols for field reports. For a symbol-bearing build, set `KIT_KEEP_SYMBOLS=1` when building (omits `-s`, adds `-g`).

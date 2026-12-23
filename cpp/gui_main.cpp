@@ -57,6 +57,7 @@ double elapsed = 0.0;
 
 void init_cb()
 {
+  ui::debug_log("init_cb: sokol/imgui setup");
   sg_desc desc{};
   desc.environment = sglue_environment();
   desc.logger.func = slog_func;
@@ -102,7 +103,14 @@ void frame_cb()
   simgui_new_frame(&frame);
 
   elapsed += frame.delta_time;
-  jank_call0(jank_deref(draw_frame_var));
+  if (frame_count == 0) ui::debug_log("frame 1: calling draw-frame!");
+  try { jank_call0(jank_deref(draw_frame_var)); }
+  catch (...) {
+    std::fprintf(stderr, "[kit-debug] exception in draw-frame! frame %ld; last ui call: %s\n",
+                 frame_count + 1, ui::last_ui_call());
+    throw;
+  }
+  if (frame_count == 0) ui::debug_log("frame 1: draw-frame! returned");
   if (std::getenv("KIT_SMOKE_COMBO"))
     ui::smoke_combo_search();
 
@@ -155,11 +163,14 @@ int main(int argc, char const **argv)
   }
 
   auto const fn = [](int const, char const **) {
+    ui::debug_log("loading clojure.core");
     jank_load_clojure_core();
 #define JANK_MODULE(ns, load_fn) jank_module_register(ns, &load_fn);
 #include "modules.inc"
 #undef JANK_MODULE
+    ui::debug_log("loading entry module");
     JANK_GUI_ENTRY_LOAD_FN();
+    ui::debug_log("entry loaded; starting sapp_run");
     draw_frame_var = jank_var_intern_c(JANK_GUI_ENTRY_NS, "draw-frame!");
 
     sapp_desc desc{};

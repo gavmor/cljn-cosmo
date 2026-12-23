@@ -56,6 +56,9 @@ Full contract: [KIT.md](KIT.md).
 - [depthcrawl-manager](https://github.com/gavmor/depthcrawl-manager) —
   TTRPG GM desktop tool: setting-agnostic pure engine, runtime-loaded
   EDN datasets, character creation, conflict resolution.
+- [sparcero-workbench](https://github.com/gavmor/sparcero-workbench) —
+  CLI + Dear ImGui/ImPlot desktop workbench for Sparcero EU/UK
+  MiFID II, US IEX, FX, and ISIN APIs.
 
 Each holds sources, tests, examples, `app.edn`, and a thin workflow
 caller. No build machinery.
@@ -75,7 +78,7 @@ caller. No build machinery.
 
 Kit **v0.3.19** (generic scenario-catalog runner `kit.scenarios`; ImGui tab bar + uniform button bevel; B612 cockpit font embedded, OFL-1.1; border-discipline primitives before it:
 SeparatorText, indent; ADR-011 bridge before it — see KIT.md). Prior kit CI-verified on Linux/macOS/Windows for all
-three apps above; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
+four apps above; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
 commit (upstream has no versioned releases yet; alpha, beta
 upcoming). Cosmopolitan 5.1.0 — macOS users need a current APE
 loader for its `cosmo_dlopen`.

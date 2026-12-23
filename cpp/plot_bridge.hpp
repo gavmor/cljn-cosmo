@@ -15,12 +15,13 @@ extern "C" double gui_elapsed_seconds();
 
 namespace ui
 {
-// KIT_DEBUG=1 (or DEPTHCRAWL_DEBUG): startup milestones +
+// KIT_DEBUG=1 (or the app alias registered via set_debug_env):
 // last ui call label recorded; printed on exception. Release
 // APEs link -s (stripped), so runtime stack frames are empty;
 // this breadcrumb is the diagnostic. KIT_KEEP_SYMBOLS=1 at
 // build time omits -s for a symbol-bearing debug build.
-int debug_level(); // cached max(KIT_DEBUG, DEPTHCRAWL_DEBUG); 1 milestones/warnings, 2 per-frame echo
+int debug_level(); // cached max(KIT_DEBUG, app alias); 1 milestones/warnings, 2 per-frame echo
+void set_debug_env(char const *env_name); // register <APP>_DEBUG alias; call from entry load
 bool debug_enabled();
 void debug_log(char const *msg);
 void set_frame_no(long n);

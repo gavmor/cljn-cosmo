@@ -9,7 +9,7 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.3.19"            ; the only version the app states
+ :kit/version "0.3.20"            ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
   {:name "rules-studio" :kind :gui :entry studio.core
@@ -61,7 +61,7 @@ major bump.
 - Nodes: `ui.node_selected/select/clear_selection`, `ui.node_title_color/pop` for cross-highlighting and semantic accents.
 - `KIT_WINDOW_W`/`KIT_WINDOW_H` env override initial GUI window size.
 
-## Scenario catalogs (`kit.scenarios`, kit 0.3.19)
+## Scenario catalogs (`kit.scenarios`, kit 0.3.14)
 
 Generic acceptance-scenario runner, extracted from
 depthcrawl-manager's ADR-006 catalog (where actual-play episodes
@@ -112,6 +112,6 @@ down from ~52/57 MB at `-O0`. App/GUI TUs stay `-O0`+sections
 
 ## Debug diagnostics (kit 0.3.19)
 
-`KIT_DEBUG=1 ./app.com` prints startup milestones (clojure.core, entry module, init, frame 1), deduped nil-label warnings, and projection notices to stderr; `KIT_DEBUG=2` adds per-frame/per-ui-call echo. Level is the cached max of `KIT_DEBUG`/`DEPTHCRAWL_DEBUG`, read once. On an exception in `draw-frame!` (C++ `what()` or jank/unknown) it dumps frame number + last bridge ui call + label (`<nil>` distinct from `""`), kept in fixed 64-char buffers with no allocation on the ui path. Release APEs are linked `-s` (stripped for size), which is why runtime stack traces show empty frames; the last-ui-call breadcrumb replaces symbols for field reports. For a symbol-bearing build, set `KIT_KEEP_SYMBOLS=1` when building (omits `-s`, adds `-g`).
+`KIT_DEBUG=1 ./app.com` prints startup milestones (clojure.core, entry module, init, frame 1), deduped nil-label warnings, and projection notices to stderr; `KIT_DEBUG=2` adds per-frame/per-ui-call echo. Level is max(`KIT_DEBUG`, the app alias registered with `(diag/ensure-init! "MYAPP_DEBUG" state summary-fn)` on the first frame); the alias is forwarded to the C++ bridge so milestones and the breadcrumb agree. Milestones before the first frame (clojure.core, entry load, init) honour `KIT_DEBUG` only — registration is deferred to `draw-frame!` because AOT compile-module executes top-level forms in the host JIT, where bridge symbols may not resolve. On an exception in `draw-frame!` (C++ `what()` or jank/unknown) it dumps frame number + last bridge ui call + label (`<nil>` distinct from `""`), kept in fixed 64-char buffers with no allocation on the ui path. Release APEs are linked `-s` (stripped for size), which is why runtime stack traces show empty frames; the last-ui-call breadcrumb replaces symbols for field reports. For a symbol-bearing build, set `KIT_KEEP_SYMBOLS=1` when building (omits `-s`, adds `-g`).
 
-`kit.diag` (lib, 0.3.19): `(diag/level)`, `(diag/milestone! …)`, `(diag/echo! …)`, `(diag/watch-state! atom summary-fn)` — add-watch with `not=` guard on the summary, so apps wire diagnostics in 1–2 lines.
+`kit.diag` (lib, 0.3.19; alias registration 0.3.20): `(diag/ensure-init! "MYAPP_DEBUG" state summary-fn)`, `(diag/level)`, `(diag/milestone! …)`, `(diag/echo! …)`, `(diag/watch-state! atom summary-fn)` — add-watch with `not=` guard on the summary, so apps wire diagnostics in 2–3 lines.

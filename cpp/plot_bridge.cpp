@@ -92,17 +92,22 @@ void copy64(char *dst, char const *src) {
   std::strncpy(dst, src ? src : "", 63); dst[63] = '\0';
 }
 } // namespace
-int debug_level() {
-  static int level = [] {
-    auto parse = [](char const *v) { return v ? std::atoi(v) : 0; };
-    int a = parse(std::getenv("KIT_DEBUG"));
-    int b = parse(std::getenv("DEPTHCRAWL_DEBUG"));
-    // Bare flag with non-numeric value still means level 1.
-    if (std::getenv("KIT_DEBUG") && a == 0) a = 1;
-    if (std::getenv("DEPTHCRAWL_DEBUG") && b == 0) b = 1;
-    return a > b ? a : b;
-  }();
+namespace {
+int parse_debug_env(char const *name) {
+  char const *v = name ? std::getenv(name) : nullptr;
+  if (!v) return 0;
+  int n = std::atoi(v);
+  return n == 0 ? 1 : n; // bare/non-numeric flag still means level 1
+}
+int &debug_level_ref() {
+  static int level = parse_debug_env("KIT_DEBUG");
   return level;
+}
+} // namespace
+int debug_level() { return debug_level_ref(); }
+void set_debug_env(char const *env_name) {
+  int n = parse_debug_env(env_name);
+  if (n > debug_level_ref()) debug_level_ref() = n;
 }
 bool debug_enabled() { return debug_level() >= 1; }
 void debug_log(char const *msg) {

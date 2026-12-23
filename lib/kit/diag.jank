@@ -4,14 +4,19 @@
      (:require [kit.diag :as diag])
      (diag/watch-state! app-state (fn [s] (select-keys s [:view])))
 
-   Level is the cached max of KIT_DEBUG and <APP>_DEBUG-style
-   vars passed to level (default KIT_DEBUG/DEPTHCRAWL_DEBUG):
-   1 = milestones, warnings, state notices; 2 = per-frame echo.
+   Level is max(KIT_DEBUG, <APP>_DEBUG): call
+   (diag/ensure-init! "MYAPP_DEBUG" state summary-fn) on
+   the first frame to register
+   the app alias (also forwarded to the C++ bridge, so its
+   milestones/breadcrumb agree). 1 = milestones, warnings,
+   state notices; 2 = per-frame echo.
    Release APEs are stripped (-s) so stack frames print empty;
    milestones + the bridge last-ui-call breadcrumb are the
    field report."
   (:include "cstdlib")
-  (:refer-global :rename {std.getenv getenv}))
+  (:include "plot_bridge.hpp")
+  (:refer-global :rename {std.getenv getenv
+                          ui.set_debug_env set-debug-env!}))
 
 (defn- parse-level [env-name]
   (let [v (getenv env-name)]
@@ -19,13 +24,17 @@
           (= "2" (cpp/std.string v)) 2
           :else 1)))
 
-(defonce ^:private cached-level
-  (max (parse-level "KIT_DEBUG")
-       (parse-level "DEPTHCRAWL_DEBUG")))
+(defonce ^:private level-atom (atom (parse-level "KIT_DEBUG")))
 
-(defn level
-  "Cached debug level, read once at load."
-  [] cached-level)
+(defn init!
+  "Register the app's <APP>_DEBUG alias. Call once at entry
+   load, before watch-state!."
+  [env-name]
+  (set-debug-env! env-name)
+  (swap! level-atom max (parse-level env-name))
+  @level-atom)
+
+(defn level [] @level-atom)
 
 (defn milestone!
   "Level>=1: print a startup/state milestone."
@@ -51,4 +60,17 @@
                  (let [o (summary-fn old) n (summary-fn new)]
                    (when (not= o n)
                      (milestone! "state" o "->" n))))))
+  a)
+
+(defonce ^:private initialized? (atom false))
+
+(defn ensure-init!
+  "First-frame wiring: register alias + watch, once. Deferred
+   to draw-frame! because AOT compile-module executes top-level
+   forms in the host JIT, where bridge symbols may not resolve."
+  [env-name a summary-fn]
+  (when-not @initialized?
+    (reset! initialized? true)
+    (init! env-name)
+    (watch-state! a summary-fn))
   a)

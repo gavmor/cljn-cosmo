@@ -64,7 +64,7 @@ jobs:
         run: |
           ./.toolchain/host-jank/usr/local/bin/jank --module-path bin:test run-main kit.manifest-test
           ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.scenarios-test
-          ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.diag-test
+          CPLUS_INCLUDE_PATH=$PWD/cpp ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.diag-test
 
       - name: Build sysroot
         run: mise exec -- ./scripts/build-sysroot.sh

@@ -13,6 +13,7 @@
    Release APEs are stripped (-s) so stack frames print empty;
    milestones + the bridge last-ui-call breadcrumb are the
    field report."
+  (:include "cstdio")
   (:include "cstdlib")
   (:include "plot_bridge.hpp")
   (:refer-global :rename {std.getenv getenv

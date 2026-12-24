@@ -1,0 +1,101 @@
+(ns kit.test-driver
+  "Minimal jank FFI surface over kit::test_driver (:ui/test-driver capability).
+   Every primitive returns a tagged Result vector:
+     [:ok data]  |  [:err {:code kw :msg str ...}]
+
+   Works identically against both interpreter backends:
+     - Null backend (KIT_GUI_NULL=1 / --null-backend): fast, zero display/GPU.
+     - OpenGL/Xvfb backend (xvfb-run ... --test-driver): full rendering + PNG screenshots."
+  (:include "kit_test_driver_proc.hpp")
+  (:require [clojure.string :as str])
+  (:refer-global :rename {kit.test_proc.spawn      proc-spawn
+                          kit.test_proc.rpc        proc-rpc
+                          kit.test_proc.close_proc proc-close}))
+
+(defonce ^:private active-handle (atom nil))
+
+(defn- parse-edn-reply [s]
+  (try
+    (binding [*read-eval* false]
+      (let [v (read-string s)]
+        (if (and (vector? v) (contains? #{:ok :err} (first v)))
+          v
+          [:err {:code :protocol-error :msg (str "Unexpected driver reply: " s)}])))
+    (catch cpp/std.exception e
+      [:err {:code :protocol-error :msg (str "Failed to parse driver EDN: " s)}])))
+
+(defn- shell-quote [s]
+  (str "'" (str/replace (str s) "'" "'\"'\"'") "'"))
+
+(defn connect-process!
+  "Starts an external GUI APE in --test-driver mode and attaches the active
+   driver session. Options:
+     :binary       path to compiled GUI APE (e.g. \"./target/sparcero-studio.com\")
+     :backend      :null (default, fast renderless) | :xvfb (OpenGL + screenshots)
+     :env          optional map of env var strings (e.g. {\"SPARCERO_API_TOKEN\" \"\"})
+     :args         optional extra CLI args vector"
+  [{:keys [binary backend env args]
+    :or   {backend :null env {} args []}}]
+  (when @active-handle
+    (try (proc-close @active-handle) (catch cpp/std.exception _ nil))
+    (reset! active-handle nil))
+  (let [env' (cond-> (into {} env)
+               (= backend :null) (assoc "KIT_GUI_NULL" "1")
+               true              (assoc "KIT_TEST_DRIVER" "1"))
+        env-str (str/join " " (map (fn [[k v]] (str k "=" (shell-quote v))) env'))
+        cmd-args (concat [binary "--test-driver"]
+                         (when (= backend :null) ["--null-backend"])
+                         args)
+        bin-cmd (str/join " " (map shell-quote cmd-args))
+        full-cmd (if (= backend :xvfb)
+                   (str env-str " xvfb-run -a -s \"-screen 0 1280x800x24\" " bin-cmd)
+                   (str env-str " " bin-cmd))
+        hid (proc-spawn full-cmd)]
+    (if (pos? hid)
+      (do
+        (reset! active-handle hid)
+        [:ok {:handle hid :backend backend}])
+      [:err {:code :spawn-failed :msg (str "Failed to start test driver: " full-cmd)}])))
+
+(defn disconnect-process!
+  "Cleanly shuts down the active --test-driver subprocess."
+  ([] (disconnect-process! @active-handle))
+  ([hid]
+   (when (and hid (pos? hid))
+     (try (proc-rpc hid "[:quit]") (catch cpp/std.exception _ nil))
+     (let [rc (proc-close hid)]
+       (when (= hid @active-handle)
+         (reset! active-handle nil))
+       [:ok {:exit-code rc}]))))
+
+(defn- send-cmd! [cmd-vec]
+  (if-let [hid @active-handle]
+    (parse-edn-reply (proc-rpc hid (pr-str cmd-vec)))
+    [:err {:code :not-connected :msg "No active test-driver session; call connect-process! first"}]))
+
+;; ---------- Public Minimal Interface (5 primitives for ApplicationForAT) ----------
+
+(defn step!
+  "Advances the GUI frame loop by `n` frames."
+  [n]
+  (send-cmd! [:step (long n)]))
+
+(defn click!
+  "Clicks the visible widget matching `label` (returns :widget-not-found + :visible on miss)."
+  [label]
+  (send-cmd! [:click (str label)]))
+
+(defn type!
+  "Focuses the widget matching `label`, replaces its contents with `text`, and presses Enter."
+  [label text]
+  (send-cmd! [:type (str label) (str text)]))
+
+(defn visible-widgets
+  "Returns [:ok [{:label ... :kind ... :x ... :y ... :w ... :h ...} ...]] for the current frame."
+  []
+  (send-cmd! [:visible-widgets]))
+
+(defn screenshot!
+  "Captures the current framebuffer to PNG at `path` (returns :null-backend under null backend)."
+  [path]
+  (send-cmd! [:screenshot (str path)]))

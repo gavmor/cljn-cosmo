@@ -7,9 +7,11 @@
 ;; Shell (-main): CLI dispatch, file IO, printing, exit codes.
 ;; Manifest is data only: read-string with *read-eval* false.
 
-(def kit-version "0.3.22")
+(def kit-version "0.4.2")
 (def kinds #{:console :gui})
-(def capabilities #{:ui/core :ui/plots :ui/nodes})
+(def ui-capabilities #{:ui/core :ui/plots :ui/nodes :ui/test-driver})
+(def shared-capabilities #{:net/http :data/json})
+(def capabilities (into ui-capabilities shared-capabilities))
 
 ;; ---------- pure core ----------
 
@@ -17,6 +19,11 @@
   (binding [*read-eval* false] (read-string s)))
 
 (defn- blank? [s] (or (not (string? s)) (empty? s) (every? #(= % \space) s)))
+
+(defn- cap-token [c]
+  (if (namespace c)
+    (str (namespace c) "/" (name c))
+    (name c)))
 
 (defn validate
   "Returns {:valid? bool :errors [string ...]} accumulating all errors."
@@ -52,10 +59,20 @@
                   (when-not (symbol? (:entry b))
                     (err! (str "binary " (:name b)
                                ": :entry must be a namespace symbol")))
-                  (when (and (= :console (:kind b)) (contains? b :capabilities))
+                  (when (and (contains? b :capabilities) (not (set? (:capabilities b))))
                     (err! (str "binary " (:name b)
-                               ": :capabilities not allowed on :console")))
-                  (when (= :gui (:kind b))
+                               ": :capabilities must be a set")))
+                  (when (and (= :console (:kind b)) (set? (:capabilities b)))
+                    (doseq [c (:capabilities b)]
+                      (cond
+                        (contains? ui-capabilities c)
+                        (err! (str "binary " (:name b)
+                                   ": UI capability " c " not allowed on :console"))
+                        (not (contains? shared-capabilities c))
+                        (err! (str "binary " (:name b)
+                                   ": unknown capability " c)))))
+                  (when (and (= :gui (:kind b))
+                             (or (not (contains? b :capabilities)) (set? (:capabilities b))))
                     (doseq [c (:capabilities b #{:ui/core})]
                       (when-not (contains? capabilities c)
                         (err! (str "binary " (:name b)
@@ -69,7 +86,7 @@
               (fn [bs] (mapv (fn [b]
                                (if (= :gui (:kind b))
                                  (update b :capabilities #(or % #{:ui/core}))
-                                 b))
+                                 (update b :capabilities #(or % #{}))))
                              bs)))))
 
 (defn- load-fn [entry]
@@ -80,17 +97,20 @@
   Shell executes these; nothing here touches IO or subprocesses."
   [m]
   (mapv (fn [b]
-          (let [caps (if (= :gui (:kind b)) (:capabilities b) #{})]
+          (let [caps (or (:capabilities b) (if (= :gui (:kind b)) #{:ui/core} #{}))]
             {:name (:name b)
              :kind (:kind b)
              :entry (:entry b)
              :load-fn (load-fn (:entry b))
              :entry-tu (if (= :gui (:kind b)) "cpp/gui_main.cpp" "cpp/ape_main.cpp")
              :capabilities caps
-             :capability-flags (mapv name (sort caps))
+             :capability-flags (mapv cap-token (sort caps))
              :defines (cond-> []
                         (contains? caps :ui/plots) (conj "KIT_UI_PLOTS")
-                        (contains? caps :ui/nodes) (conj "KIT_UI_NODES"))
+                        (contains? caps :ui/nodes) (conj "KIT_UI_NODES")
+                        (contains? caps :ui/test-driver) (conj "KIT_UI_TEST_DRIVER")
+                        (contains? caps :net/http) (conj "KIT_NET_HTTP")
+                        (contains? caps :data/json) (conj "KIT_DATA_JSON"))
              :source-paths (:source-paths m)
              :out (str "target/" (:name b) ".com")}))
         (:binaries m)))

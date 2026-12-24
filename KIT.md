@@ -9,18 +9,24 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.3.22"            ; the only version the app states
+ :kit/version "0.4.2"             ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
+  {:name "rules-sync" :kind :console :entry cli.sync
+   :capabilities #{:net/http}}
   {:name "rules-studio" :kind :gui :entry studio.core
    :capabilities #{:ui/core :ui/plots :ui/nodes}}]
  :source-paths ["src"]}
 ```
 
 - `:kind :console` — entry namespace provides `-main`.
+  `:capabilities` is optional (default `#{}`); shared capabilities
+  such as `:net/http` are allowed, while `:ui/*` capabilities are
+  rejected.
 - `:kind :gui` — entry namespace provides `draw-frame!`.
   `:capabilities` is an optional set, default `#{:ui/core}`;
-  `:ui/plots` compiles ImPlot, `:ui/nodes` compiles imnodes.
+  `:ui/plots` compiles ImPlot, `:ui/nodes` compiles imnodes,
+  `:net/http` compiles the non-blocking HTTP/HTTPS client.
   Unrequested capabilities are not compiled or linked.
 - No flags, paths to scripts, or toolchain versions in the manifest.
   No `:assets` in v1; data files stay plain files read by path.
@@ -46,6 +52,7 @@ major bump.
 ## Kit primitives
 
 - `fs.list_dir` (`(:include "fs_bridge.hpp")`, rename `fs.list_dir`): sorted entry names of a directory, newline-joined, empty on failure. Portable via Cosmopolitan POSIX `opendir/readdir`; available in console and GUI binaries. Call at startup or on explicit rescan, not per frame.
+- Kit 0.4.0 `:net/http` (`(:include "net_bridge.hpp")`, opt-in on `:console` and `:gui`; zero bytes compiled/linked when omitted): non-blocking handle-based HTTP/1.1 + TLS 1.2/1.3 client (`cpp-httplib` + `mbedTLS 3.6` with `MBEDTLS_THREADING_C` + `ada-url` + streaming `miniz` gzip inflation). Runs on detached pure-C++ threads off Boehm GC and OpenGL (`shared_ptr<Slot>` with acquire/release ordering so `release(h)` is safe at any lifecycle state including in-flight). Primitives: `net.start(method,url,headers_raw,body,timeout_ms)` → handle, `net.poll(h)` (`0` pending, `1` complete, `-1` error, `-2` canceled, `-3` invalid), `net.http_status(h)`, `net.response_headers(h)`, `net.response_body(h)`, `net.error_message(h)`, `net.cancel(h)`, `net.release(h)`, `net.sleep_ms(ms)`. Redirects are disabled (`set_follow_location(false)`) to prevent cross-origin `Authorization` leaks; responses capped at 32 MiB; Mozilla `cacert.pem` packed into `/zip/cacert.pem` with `KIT_CA_BUNDLE`/`SSL_CERT_FILE` override.
 - `ui.begin_child`/`ui.end_child`: multi-pane layout inside a window.
 - `ui.begin_root`/`ui.end_root`: window locked to viewport, outer scrolling disabled; `ui.viewport_width/height` for per-frame layout math. `ui.begin_pane(id,w,h,scrollable,r,g,b)`/`ui.end_pane`: sized child pane with surface color, scrollbar only when scrollable. `ui.same_line_at`, `ui.set_next_item_width`, `ui.text_colored`, `ui.selectable`, `ui.button_width`, `ui.dummy`: layout/emphasis primitives.
 - `ui.text_wrapped(r,g,b,s)`: coloured text wrapped at the pane edge (kit 0.3.3+).
@@ -57,8 +64,11 @@ major bump.
 - Kit 0.3.8 (border discipline): `ui.begin_child_plain(id,w,h,scrollable)` (borderless child — grouping by surface shift/whitespace, one bordered layer per zone; end unconditionally), `ui.separator_text(label)` (spanning heading + rule), `ui.begin_table_plain(id,cols)` (RowBg only, no Borders flags), `ui.indent(px)`/`ui.unindent(px)`. Additive; bordered variants unchanged.
 - Kit 0.3.9 (B612 font): GUI default font is **B612 Regular 15px** (Airbus/PolarSys cockpit typeface, SIL OFL-1.1; license at `cpp/fonts/OFL.txt`, embedded compressed-base85 via `AddFontFromMemoryCompressedBase85TTF`, replacing ProggyClean; fallback to ImGui default on load failure). `ui.push_font_bold()`/`pop_font()` switches to B612 Bold. No icon-font merge.
 - `ui.begin_table_ex(id,cols,h)` + `ui.table_setup_column(label,width)` (0 = stretch) + `ui.table_headers_row`: fixed numeric columns, vertical scroll body.
-- Plots: `ui.named_series_clear/push`, `ui.begin_plot_ex(title,w,h,log_x)`, `ui.plot_named_line`, `ui.plot_vline`.
+- Kit 0.4.1 `:data/json` (`(:include "json_bridge.hpp")`, opt-in on `:console` and `:gui`; zero bytes when omitted): non-throwing JSON & streaming JSONL → EDN bridge over `ibireme/yyjson` (ANSI C89, off Boehm GC, RAII `unique_ptr`, string-keyed EDN maps, full `std::to_chars` IEEE-754 precision, 64-bit ints preserved). Primitives: `json.to_edn(s)`, `json.jsonl_to_edn(s)` returning `"[:ok <edn>]"` or `"[:err {:code :json-parse :msg \"...\"}]"`.
+- Plots (`:ui/plots`): `ui.named_series_clear/push`, `ui.begin_plot_ex(title,w,h,log_x)`, `ui.plot_named_line`, `ui.plot_vline`; Kit 0.4.1 adds `ui.begin_plot_axes(title,w,h,x_label,y_label,time_x,log_x)` (`ImPlotScale_Time` in UTC Unix seconds), `ui.plot_named_bars(name,label,bar_width,r,g,b,a)`, `ui.plot_named_scatter(name,label,marker_size,r,g,b,a)`, `ui.ohlc_clear/push` + `ui.plot_ohlc_candles` (custom drawlist candles with `ImPlot::FitPoint` Y-axis auto-fit), and synchronized `ImPlot`/`ImNodes` styles in `ui.set_palette`.
+- Modals (Kit 0.4.1): `ui.open_popup(id)`, `ui.begin_popup_modal(title)`/`ui.end_popup()` (centered, constrained 480–820px; call `end_popup` ONLY when `begin_popup_modal` returns true), `ui.close_current_popup()`.
 - Nodes: `ui.node_selected/select/clear_selection`, `ui.node_title_color/pop` for cross-highlighting and semantic accents.
+- Headless & Xvfb GUI Test Driver (`:ui/test-driver`, opt-in on `:gui`; zero bytes when omitted): enables `IMGUI_ENABLE_TEST_ENGINE` item-info hooks + deterministic `ImGuiIO` frame stepping + line-delimited EDN `--test-driver` stdio server over both a renderless null backend (`--null-backend` / `KIT_GUI_NULL=1`, zero display/GPU) and full OpenGL/Xvfb (`glReadPixels` → PNG via runtime `miniz`). Exposed to jank via `kit.test-driver` (`step!`, `click!`, `type!`, `visible-widgets`, `screenshot!`, returning `[:ok ...]` or `[:err {:code ... :visible [...]}]`).
 - `KIT_WINDOW_W`/`KIT_WINDOW_H` env override initial GUI window size.
 
 ## Scenario catalogs (`kit.scenarios`, kit 0.3.14)

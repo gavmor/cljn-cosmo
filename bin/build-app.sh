@@ -15,8 +15,13 @@ for arg in "$@"; do
     --fetch)
       "$KIT/scripts/fetch-host-jank.sh"
       "$KIT/scripts/fetch-vendor.sh"
-      "$KIT/scripts/fetch-gui.sh" ;;
-    --sysroot) "$KIT/scripts/build-sysroot.sh" ;;
+      "$KIT/scripts/fetch-gui.sh"
+      "$KIT/scripts/fetch-net.sh"
+      "$KIT/scripts/fetch-json.sh" ;;
+    --sysroot)
+      "$KIT/scripts/build-sysroot.sh"
+      "$KIT/scripts/build-net.sh"
+      "$KIT/scripts/build-json.sh" ;;
     *) echo "unknown arg: $arg" >&2; exit 2 ;;
   esac
 done
@@ -35,7 +40,7 @@ export SOURCE_PATHS
 while IFS=$'\t' read -r tag name kind entry caps; do
   [[ "$tag" == "binary" ]] || continue
   load_fn="jank_load_$(echo "$entry" | tr '.-' '__')"
-  echo "==> $name ($kind, entry $entry, capabilities $caps)"
+  echo "==> $name ($kind, entry $entry, capabilities ${caps:-none})"
   GEN_DIR="$APP_DIR/target/gen-$name" "$KIT/scripts/emit-cpp.sh" "$entry"
   if [[ "$kind" == "gui" ]]; then
     GEN_DIR="$APP_DIR/target/gen-$name" \
@@ -49,6 +54,7 @@ while IFS=$'\t' read -r tag name kind entry caps; do
     BUILD_DIR="$APP_DIR/target/obj-$name" \
     OUT_BIN="$APP_DIR/target/$name.com" \
     ENTRY_NS="$entry" ENTRY_LOAD_FN="$load_fn" \
+    KIT_CAPABILITIES="$caps" \
       "$KIT/scripts/build-app.sh"
   fi
 done <<<"$PLAN"

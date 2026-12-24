@@ -29,13 +29,40 @@ COSMO_HOME="$(dirname "$(dirname "$(command -v cosmocc)")")"
 BINDIR="$(dirname "$(command -v cosmoc++)")"
 OPT="${JANK_APP_OPT:--O0}" # generated clojure.core at -Os: minutes + OOM; runtime carries the size win
 SECTIONS="-ffunction-sections -fdata-sections"
-# Capability gating (kit): KIT_CAPABILITIES=core,plots,nodes (default all
-# for direct kit use; manifest driver always sets it explicitly).
-KIT_CAPABILITIES="${KIT_CAPABILITIES:-core,plots,nodes}"
+# Capability gating (kit): KIT_CAPABILITIES=ui/core,ui/plots,ui/nodes,net/http
+# (also accepts legacy unqualified core,plots,nodes for direct kit use;
+# manifest driver always sets qualified tokens explicitly).
+KIT_CAPABILITIES="${KIT_CAPABILITIES:-ui/core,ui/plots,ui/nodes}"
 CAP_DEFS=()
-has_cap() { [[ ",$KIT_CAPABILITIES," == *",$1,"* ]]; }
-has_cap plots && CAP_DEFS+=(-DKIT_UI_PLOTS)
-has_cap nodes && CAP_DEFS+=(-DKIT_UI_NODES)
+has_cap() { [[ ",$KIT_CAPABILITIES," == *",$1,"* || ",$KIT_CAPABILITIES," == *",${1#*/},"* ]]; }
+has_cap ui/plots && CAP_DEFS+=(-DKIT_UI_PLOTS)
+has_cap ui/nodes && CAP_DEFS+=(-DKIT_UI_NODES)
+IMGUI_TEST_DEFS=()
+TD_SUFFIX=""
+if has_cap ui/test-driver; then
+  CAP_DEFS+=(-DKIT_UI_TEST_DRIVER -DIMGUI_ENABLE_TEST_ENGINE)
+  IMGUI_TEST_DEFS+=(-DIMGUI_ENABLE_TEST_ENGINE)
+  TD_SUFFIX="_td"
+fi
+NET_LIBS=()
+LINK_EXTRA=()
+if has_cap net/http; then
+  CAP_DEFS+=(-DKIT_NET_HTTP)
+  [[ -f "$SYSROOT/lib/libmbedtls.a" && -f "$SYSROOT/lib/libada.a" ]] || "$ROOT/scripts/build-net.sh"
+  NET_LIBS=(
+    "$SYSROOT/lib/libada.a"
+    "$SYSROOT/lib/libmbedtls.a"
+    "$SYSROOT/lib/libmbedx509.a"
+    "$SYSROOT/lib/libmbedcrypto.a"
+  )
+  LINK_EXTRA=(-Wl,--gc-sections)
+fi
+if has_cap data/json; then
+  CAP_DEFS+=(-DKIT_DATA_JSON)
+  [[ -f "$SYSROOT/lib/libyyjson.a" ]] || "$ROOT/scripts/build-json.sh"
+  NET_LIBS+=("$SYSROOT/lib/libyyjson.a")
+  LINK_EXTRA=(-Wl,--gc-sections)
+fi
 echo "capabilities: $KIT_CAPABILITIES"
 
 # Incremental: skip when object pair is newer than source. Header changes
@@ -135,30 +162,48 @@ add "$BUILD_DIR/win32_tweaks.o"
 GUI_SRCS=("$GUI/imgui/imgui.cpp" "$GUI/imgui/imgui_draw.cpp"
            "$GUI/imgui/imgui_tables.cpp" "$GUI/imgui/imgui_widgets.cpp"
            "$GUI/imsearch/imsearch.cpp" "$GUI/imgui-knobs/imgui-knobs.cpp" "$GUI/imgui-toggle/imgui_toggle.cpp" "$GUI/imgui-toggle/imgui_toggle_palette.cpp" "$GUI/imgui-toggle/imgui_toggle_presets.cpp" "$GUI/imgui-toggle/imgui_toggle_renderer.cpp")
-has_cap plots && GUI_SRCS+=("$GUI/implot/implot.cpp" "$GUI/implot/implot_items.cpp")
-has_cap nodes && GUI_SRCS+=("$GUI/imnodes/imnodes.cpp")
+has_cap ui/plots && GUI_SRCS+=("$GUI/implot/implot.cpp" "$GUI/implot/implot_items.cpp")
+has_cap ui/nodes && GUI_SRCS+=("$GUI/imnodes/imnodes.cpp")
 for src in "${GUI_SRCS[@]}"; do
-  obj="$BUILD_DIR/$(basename "${src%.cpp}").o"
-  compile_cxx "$src" "$obj" "${GUI_INCLUDES[@]}"
+  obj="$BUILD_DIR/$(basename "${src%.cpp}")${TD_SUFFIX}.o"
+  compile_cxx "$src" "$obj" "${GUI_INCLUDES[@]}" "${IMGUI_TEST_DEFS[@]}"
   add "$obj"
 done
 
 # Bridge + GUI main + open_memstream shim.
 GUI_ENTRY_NS="${GUI_ENTRY_NS:-app.core}"
 GUI_ENTRY_LOAD_FN="${GUI_ENTRY_LOAD_FN:-jank_load_app_core}"
-compile_cxx "$ROOT/cpp/plot_bridge.cpp" "$BUILD_DIR/plot_bridge_${KIT_CAPABILITIES//,/_}.o" "${GUI_INCLUDES[@]}" "${CAP_DEFS[@]}"
-add "$BUILD_DIR/plot_bridge_${KIT_CAPABILITIES//,/_}.o"
-compile_cxx "$ROOT/cpp/gui_main.cpp" "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}.o" \
+CAP_SLUG="$(echo "$KIT_CAPABILITIES" | tr ',/' '__')"
+compile_cxx "$ROOT/cpp/plot_bridge.cpp" "$BUILD_DIR/plot_bridge_${CAP_SLUG}.o" "${GUI_INCLUDES[@]}" "${CAP_DEFS[@]}"
+add "$BUILD_DIR/plot_bridge_${CAP_SLUG}.o"
+if has_cap ui/test-driver; then
+  compile_cxx "$ROOT/cpp/kit_test_driver.cpp" "$BUILD_DIR/kit_test_driver.o" \
+    "${GUI_INCLUDES[@]}" "${CAP_DEFS[@]}" -I"$CR/third-party/zip/src"
+  add "$BUILD_DIR/kit_test_driver.o"
+fi
+compile_cxx "$ROOT/cpp/gui_main.cpp" "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}${TD_SUFFIX}.o" \
   "${GUI_INCLUDES[@]}" "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" "${CAP_DEFS[@]}" \
   -DJANK_GUI_ENTRY_NS="\"$GUI_ENTRY_NS\"" \
   -DJANK_GUI_ENTRY_LOAD_FN="$GUI_ENTRY_LOAD_FN" \
   -include "$ROOT/cpp/cosmo_shim.hpp"
-add "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}.o"
+add "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}${TD_SUFFIX}.o"
 compile_cxx "$ROOT/cpp/open_memstream.cpp" "$BUILD_DIR/open_memstream.o" \
   "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" -include "$ROOT/cpp/cosmo_shim.hpp"
 add "$BUILD_DIR/open_memstream.o"
 compile_cxx "$ROOT/cpp/fs_bridge.cpp" "$BUILD_DIR/fs_bridge.o" "${GUI_INCLUDES[@]}"
 add "$BUILD_DIR/fs_bridge.o"
+if has_cap net/http; then
+  compile_cxx "$ROOT/cpp/net_bridge.cpp" "$BUILD_DIR/net_bridge.o" -Os \
+    -I"$ROOT/cpp" -I"$ROOT/vendor/net" -I"$ROOT/vendor/net/mbedtls/include" \
+    -I"$CR/third-party/zip/src" \
+    -DMBEDTLS_USER_CONFIG_FILE="\"$SYSROOT/include/mbedtls_user_config.h\""
+  add "$BUILD_DIR/net_bridge.o"
+fi
+if has_cap data/json; then
+  compile_cxx "$ROOT/cpp/json_bridge.cpp" "$BUILD_DIR/json_bridge.o" -Os \
+    -I"$ROOT/cpp" -I"$ROOT/vendor/json"
+  add "$BUILD_DIR/json_bridge.o"
+fi
 
 # Generated jank C++ (clojure.core + app.core).
 while IFS= read -r src; do
@@ -169,8 +214,13 @@ while IFS= read -r src; do
   add "$obj"
 done < <(find "$GEN_DIR" -name '*.cpp' | sort)
 
-cosmoc++ "${objs[@]}" ${KIT_KEEP_SYMBOLS:+-g} $([ -n "$KIT_KEEP_SYMBOLS" ] || echo -s) -Wl,--wrap=fflush -Wl,--wrap=fclose \
+cosmoc++ "${objs[@]}" ${KIT_KEEP_SYMBOLS:+-g} $([ -n "${KIT_KEEP_SYMBOLS:-}" ] || echo -s) "${LINK_EXTRA[@]}" -Wl,--wrap=fflush -Wl,--wrap=fclose \
   -Wl,--whole-archive "$SYSROOT/lib/libjank-static-runtime.a" -Wl,--no-whole-archive \
+  "${NET_LIBS[@]}" \
   "$SYSROOT/lib/libcpptrace.a" "$SYSROOT/lib/libgctba.a" "$SYSROOT/lib/libgc.a" \
   -lpthread -lm -o "$OUT_BIN"
+if has_cap net/http; then
+  [[ -s "$ROOT/vendor/net/cacert.pem" ]] || "$ROOT/scripts/fetch-net.sh"
+  zip -qj "$OUT_BIN" "$ROOT/vendor/net/cacert.pem"
+fi
 echo "Built APE binary: $OUT_BIN ($(du -h "$OUT_BIN" | cut -f1))"

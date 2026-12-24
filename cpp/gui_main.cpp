@@ -24,6 +24,13 @@
 #ifdef KIT_UI_PLOTS
 #include "implot.h"
 #endif
+#ifdef KIT_UI_TEST_DRIVER
+#include "kit_test_driver.hpp"
+#include <cosmo.h>
+#include <vector>
+extern "C" void glReadPixels(int x, int y, int width, int height,
+                             unsigned int format, unsigned int type, void *pixels);
+#endif
 #define SOKOL_IMGUI_IMPL
 #include "util/sokol_imgui.h"
 
@@ -55,55 +62,24 @@ jank_object_ref draw_frame_var = nullptr;
 long frame_count = 0;
 long frame_limit = 0; // 0 = run until window closes
 double elapsed = 0.0;
+bool test_driver_mode = false;
+bool null_backend_mode = false;
+int init_window_w = 1280;
+int init_window_h = 800;
 
-void init_cb()
+void load_kit_fonts(ImGuiIO &io)
 {
-  ui::debug_log("init_cb: sokol/imgui setup");
-  sg_desc desc{};
-  desc.environment = sglue_environment();
-  desc.logger.func = slog_func;
-  sg_setup(&desc);
-
-  simgui_desc_t simgui_desc{};
-  simgui_desc.logger.func = slog_func;
-  simgui_desc.no_default_font = true; // B612 below replaces ProggyClean
-  simgui_setup(&simgui_desc);
-
   // B612 (Airbus/PolarSys cockpit font, OFL-1.1, cpp/fonts/OFL.txt),
   // embedded compressed-base85; first font added is the default.
-  ImGuiIO &io = ImGui::GetIO();
   ImFont *regular = io.Fonts->AddFontFromMemoryCompressedBase85TTF(
       B612_Regular_compressed_data_base85, 15.0f);
   kit_bold_font = io.Fonts->AddFontFromMemoryCompressedBase85TTF(
       B612_Bold_compressed_data_base85, 15.0f);
   if (!regular) io.Fonts->AddFontDefault();
-  simgui_font_tex_desc_t font_desc{};
-  simgui_create_fonts_texture(&font_desc);
-
-  // Bridge contexts after simgui_setup creates the ImGui context.
-  // ImSearch backs ui.combo_search (core capability): always create.
-  ImSearch::CreateContext();
-#ifdef KIT_UI_PLOTS
-  ImPlot::CreateContext();
-#endif
-#ifdef KIT_UI_NODES
-  ImNodes::CreateContext();
-#endif
-
-  pass_action.colors[0].load_action = SG_LOADACTION_CLEAR;
-  pass_action.colors[0].clear_value = { 0.10f, 0.11f, 0.13f, 1.0f };
 }
 
-void frame_cb()
+void call_draw_frame()
 {
-  simgui_frame_desc_t frame{};
-  frame.width = sapp_width();
-  frame.height = sapp_height();
-  frame.delta_time = sapp_frame_duration();
-  frame.dpi_scale = sapp_dpi_scale();
-  simgui_new_frame(&frame);
-
-  elapsed += frame.delta_time;
   ui::set_frame_no(frame_count + 1);
   if (frame_count == 0) ui::debug_log("frame 1: calling draw-frame!");
   try { jank_call0(jank_deref(draw_frame_var)); }
@@ -118,6 +94,146 @@ void frame_cb()
     throw;
   }
   if (frame_count == 0) ui::debug_log("frame 1: draw-frame! returned");
+}
+
+#ifdef KIT_UI_TEST_DRIVER
+std::string capture_gl_screenshot(std::string const &path)
+{
+  if (!(IsLinux() || IsFreebsd() || IsOpenbsd() || IsNetbsd()))
+    return "[:err {:code :unsupported-platform :msg \"OpenGL framebuffer screenshot requires Linux/BSD Xvfb backend\"}]";
+  int w = sapp_width();
+  int h = sapp_height();
+  if (w <= 0 || h <= 0)
+    return "[:err {:code :screenshot-failed :msg \"Framebuffer dimensions are zero\"}]";
+  std::vector<unsigned char> rgba(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+  constexpr unsigned int kGL_RGBA = 0x1908;
+  constexpr unsigned int kGL_UNSIGNED_BYTE = 0x1401;
+  glReadPixels(0, 0, w, h, kGL_RGBA, kGL_UNSIGNED_BYTE, rgba.data());
+  return kit::test_driver::write_rgba_png(path, w, h, rgba.data());
+}
+
+int run_null_backend_loop()
+{
+  ui::debug_log("null-backend: headless ImGui setup (no display/GL)");
+  ImGuiContext *ctx = ImGui::CreateContext();
+  ImGuiIO &io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(static_cast<float>(init_window_w), static_cast<float>(init_window_h));
+  io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.IniFilename = nullptr;
+  io.BackendPlatformName = "kit_null";
+  io.BackendRendererName = "kit_null";
+  load_kit_fonts(io);
+  unsigned char *pixels = nullptr;
+  int tex_w = 0, tex_h = 0;
+  io.Fonts->GetTexDataAsRGBA32(&pixels, &tex_w, &tex_h);
+
+  ImSearch::CreateContext();
+#ifdef KIT_UI_PLOTS
+  ImPlot::CreateContext();
+#endif
+#ifdef KIT_UI_NODES
+  ImNodes::CreateContext();
+#endif
+
+  kit::test_driver::install_hooks(ctx);
+  kit::test_driver::set_screenshot_runner(nullptr); // returns :null-backend error
+  kit::test_driver::set_frame_runner([] {
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(static_cast<float>(init_window_w), static_cast<float>(init_window_h));
+    io.DeltaTime = 1.0f / 60.0f;
+    kit::test_driver::begin_frame(io);
+    ImGui::NewFrame();
+    elapsed += io.DeltaTime;
+    call_draw_frame();
+    if (std::getenv("KIT_SMOKE_COMBO"))
+      ui::smoke_combo_search();
+    ImGui::Render();
+    kit::test_driver::end_frame();
+    ++frame_count;
+  });
+
+  if (test_driver_mode)
+  {
+    kit::test_driver::run_stdio_loop_sync();
+  }
+  else
+  {
+    long n = frame_limit > 0 ? frame_limit : 10;
+    kit::test_driver::step_frames(static_cast<int>(n));
+    std::printf("gui-null: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
+  }
+
+  ImSearch::DestroyContext();
+#ifdef KIT_UI_NODES
+  ImNodes::DestroyContext();
+#endif
+#ifdef KIT_UI_PLOTS
+  ImPlot::DestroyContext();
+#endif
+  ImGui::DestroyContext(ctx);
+  return 0;
+}
+#endif
+
+void init_cb()
+{
+  ui::debug_log("init_cb: sokol/imgui setup");
+  sg_desc desc{};
+  desc.environment = sglue_environment();
+  desc.logger.func = slog_func;
+  sg_setup(&desc);
+
+  simgui_desc_t simgui_desc{};
+  simgui_desc.logger.func = slog_func;
+  simgui_desc.no_default_font = true; // B612 below replaces ProggyClean
+  simgui_setup(&simgui_desc);
+
+  ImGuiIO &io = ImGui::GetIO();
+  load_kit_fonts(io);
+  simgui_font_tex_desc_t font_desc{};
+  simgui_create_fonts_texture(&font_desc);
+
+  // Bridge contexts after simgui_setup creates the ImGui context.
+  // ImSearch backs ui.combo_search (core capability): always create.
+  ImSearch::CreateContext();
+#ifdef KIT_UI_PLOTS
+  ImPlot::CreateContext();
+#endif
+#ifdef KIT_UI_NODES
+  ImNodes::CreateContext();
+#endif
+
+#ifdef KIT_UI_TEST_DRIVER
+  if (test_driver_mode)
+  {
+    io.IniFilename = nullptr;
+    kit::test_driver::install_hooks(ImGui::GetCurrentContext());
+    kit::test_driver::start_stdio_thread();
+  }
+#endif
+
+  pass_action.colors[0].load_action = SG_LOADACTION_CLEAR;
+  pass_action.colors[0].clear_value = { 0.10f, 0.11f, 0.13f, 1.0f };
+}
+
+void frame_cb()
+{
+  bool td_quit = false;
+#ifdef KIT_UI_TEST_DRIVER
+  if (test_driver_mode)
+    kit::test_driver::poll_stdio_frame(ImGui::GetIO(), td_quit);
+#endif
+
+  simgui_frame_desc_t frame{};
+  frame.width = sapp_width();
+  frame.height = sapp_height();
+  frame.delta_time = sapp_frame_duration();
+  frame.dpi_scale = sapp_dpi_scale();
+  simgui_new_frame(&frame);
+
+  elapsed += frame.delta_time;
+  call_draw_frame();
   if (std::getenv("KIT_SMOKE_COMBO"))
     ui::smoke_combo_search();
 
@@ -127,10 +243,14 @@ void frame_cb()
   sg_begin_pass(&pass);
   simgui_render();
   sg_end_pass();
+#ifdef KIT_UI_TEST_DRIVER
+  if (test_driver_mode)
+    kit::test_driver::finish_stdio_frame(capture_gl_screenshot);
+#endif
   sg_commit();
 
   ++frame_count;
-  if (frame_limit > 0 && frame_count >= frame_limit)
+  if (td_quit || (frame_limit > 0 && frame_count >= frame_limit))
   {
     sapp_request_quit();
   }
@@ -143,7 +263,17 @@ void event_cb(sapp_event const *ev)
 
 void cleanup_cb()
 {
-  std::printf("gui: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
+#ifdef KIT_UI_TEST_DRIVER
+  if (test_driver_mode)
+  {
+    kit::test_driver::stop_stdio_thread();
+    std::fprintf(stderr, "gui: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
+  }
+  else
+#endif
+  {
+    std::printf("gui: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
+  }
   ImSearch::DestroyContext();
 #ifdef KIT_UI_NODES
   ImNodes::DestroyContext();
@@ -165,9 +295,18 @@ extern "C" double gui_elapsed_seconds()
 int main(int argc, char const **argv)
 {
   if (char const *env = std::getenv("JANK_GUI_FRAMES"))
-  {
     frame_limit = std::atol(env);
+  if (char const *env = std::getenv("KIT_TEST_DRIVER"))
+    test_driver_mode = (env[0] != '\0' && std::strcmp(env, "0") != 0);
+  if (char const *env = std::getenv("KIT_GUI_NULL"))
+    null_backend_mode = (env[0] != '\0' && std::strcmp(env, "0") != 0);
+  for (int i = 1; i < argc; ++i)
+  {
+    if (std::strcmp(argv[i], "--test-driver") == 0) test_driver_mode = true;
+    else if (std::strcmp(argv[i], "--null-backend") == 0) null_backend_mode = true;
   }
+  if (auto const *w = std::getenv("KIT_WINDOW_W")) init_window_w = std::atoi(w);
+  if (auto const *h = std::getenv("KIT_WINDOW_H")) init_window_h = std::atoi(h);
 
   auto const fn = [](int const, char const **) {
     ui::debug_log("loading clojure.core");
@@ -177,22 +316,33 @@ int main(int argc, char const **argv)
 #undef JANK_MODULE
     ui::debug_log("loading entry module");
     JANK_GUI_ENTRY_LOAD_FN();
-    ui::debug_log("entry loaded; starting sapp_run");
+    ui::debug_log("entry loaded; starting GUI loop");
     draw_frame_var = jank_var_intern_c(JANK_GUI_ENTRY_NS, "draw-frame!");
+
+#ifdef KIT_UI_TEST_DRIVER
+    if (null_backend_mode)
+      return run_null_backend_loop();
+#endif
 
     sapp_desc desc{};
     desc.init_cb = init_cb;
     desc.frame_cb = frame_cb;
     desc.cleanup_cb = cleanup_cb;
     desc.event_cb = event_cb;
-    desc.width = 1280;
-    desc.height = 800;
-    if (auto const *w = std::getenv("KIT_WINDOW_W")) desc.width = std::atoi(w);
-    if (auto const *h = std::getenv("KIT_WINDOW_H")) desc.height = std::atoi(h);
+    desc.width = init_window_w;
+    desc.height = init_window_h;
     desc.window_title = "jank + Dear ImGui + ImPlot (APE)";
     desc.high_dpi = true;
     desc.enable_clipboard = true;
-    desc.logger.func = slog_func;
+    desc.logger.func = [](const char *tag, uint32_t log_level, uint32_t log_item_id,
+                          const char *message_or_null, uint32_t line_nr,
+                          const char *filename_or_null, void *user_data) {
+      if (log_item_id == SAPP_LOGITEM_LINUX_X11_QUERY_SYSTEM_DPI_FAILED &&
+          !ui::debug_enabled())
+        return;
+      slog_func(tag, log_level, log_item_id, message_or_null, line_nr,
+                filename_or_null, user_data);
+    };
     sapp_run(&desc);
     return 0;
   };

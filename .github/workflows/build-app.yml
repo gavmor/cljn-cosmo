@@ -92,23 +92,22 @@ jobs:
           KIT_DIR: ${{ github.workspace }}/kit
         run: ${{ inputs.test-command }}
 
-      # GUI/bridge objects (imgui, sokol shims, plot_bridge) depend only
-      # on kit version + capabilities in app.edn, not app sources.
-      # fresh() in build-gui.sh is mtime-based and checkout mtimes are
-      # newer than restored objects, so touch non-generated objects.
+      # GUI/bridge objects (imgui, sokol shims, plot_bridge) depend on kit C++
+      # sources, build-gui.sh, and capabilities in app.edn — not app sources.
+      # fresh() in build-gui.sh is mtime-based and checkout mtimes are newer
+      # than restored objects, so touch non-generated objects ONLY on exact key match.
       - name: Cache GUI/bridge objects
         uses: actions/cache@v4
         with:
           path: app/target/obj-*
-          key: kit-gui-obj-${{ steps.kit.outputs.ref }}-${{ hashFiles('app/app.edn') }}
-          restore-keys: |
-            kit-gui-obj-${{ steps.kit.outputs.ref }}-
+          key: kit-gui-obj-${{ steps.kit.outputs.ref }}-${{ hashFiles('kit/cpp/**', 'kit/scripts/build-gui.sh', 'app/app.edn') }}
 
       - name: Build app binaries from app.edn
         working-directory: kit
         run: |
           find "$GITHUB_WORKSPACE/app/target" -name '*.o' \
-            ! -name 'gen_*' ! -name 'gui_main_*' -exec touch {} + 2>/dev/null || true
+            ! -name 'gen_*' ! -name 'gui_main_*' ! -name 'plot_bridge_*' ! -name 'kit_test_driver*' \
+            -exec touch {} + 2>/dev/null || true
           mise exec -- ./bin/build-app.sh "$GITHUB_WORKSPACE/app"
 
       - uses: actions/upload-artifact@v4

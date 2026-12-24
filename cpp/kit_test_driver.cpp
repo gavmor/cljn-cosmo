@@ -923,11 +923,19 @@ void ImGuiTestEngineHook_ItemInfo(ImGuiContext *ctx, ImGuiID id,
                                   char const *label,
                                   ImGuiItemStatusFlags flags)
 {
-  if (label && std::strcmp(label, "Debug##Default") == 0) return;
+  if (!label || !label[0] || std::strcmp(label, "Debug##Default") == 0) return;
   auto &r = kit::test_driver::rt();
   std::string vis = kit::test_driver::visible_label_of(label);
   if (!vis.empty())
     r.debug_labels[id] = vis;
+
+  // Skip internal ImGui child/table window entries ("Root/child_HEXID"),
+  // which are container IDs rather than human-visible UI widgets.
+  if (ctx && ctx->CurrentWindow && id == ctx->CurrentWindow->ID &&
+      vis.find('/') != std::string::npos)
+  {
+    return;
+  }
 
   ImRect bb;
   auto pit = r.pending_rects.find(id);

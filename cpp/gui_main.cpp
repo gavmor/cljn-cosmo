@@ -120,6 +120,7 @@ int run_null_backend_loop()
   io.DisplaySize = ImVec2(static_cast<float>(init_window_w), static_cast<float>(init_window_h));
   io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
   io.DeltaTime = 1.0f / 60.0f;
+  io.IniFilename = nullptr;
   io.BackendPlatformName = "kit_null";
   io.BackendRendererName = "kit_null";
   load_kit_fonts(io);
@@ -206,6 +207,7 @@ void init_cb()
 #ifdef KIT_UI_TEST_DRIVER
   if (test_driver_mode)
   {
+    io.IniFilename = nullptr;
     kit::test_driver::install_hooks(ImGui::GetCurrentContext());
     kit::test_driver::start_stdio_thread();
   }

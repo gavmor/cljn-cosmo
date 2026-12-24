@@ -393,9 +393,6 @@ std::string combo_search(std::string const &label, std::string const &current,
     else cur += ch;
   }
   if (!cur.empty()) options.push_back(cur);
-#ifdef KIT_UI_TEST_DRIVER
-  kit::test_driver::set_next_widget_kind_hint("combo");
-#endif
   bool open = ImGui::BeginCombo(label.c_str(), current.c_str());
 #ifdef KIT_UI_TEST_DRIVER
   {

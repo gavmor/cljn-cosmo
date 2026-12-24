@@ -6,10 +6,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 DEST="${JANK_SRC_DIR:-$ROOT/vendor/clojurenative}"
-# Pinned 2026-12-12: "Fix finding libraries in Windows (#1250)".
+# Pinned 2026-12-24 trial: "Avoid using -l with paths (#1279)".
 # The rename to ClojureNative was announced 2026-12-11; code, binary and
 # .jank extension are still "jank" at this commit.
-PIN="${JANK_PIN:-ea349dd1b86673a90b36daf778a60e9319c2aa65}"
+PIN="${JANK_PIN:-1341afcda5fd97815d4f0ee6c17a46f4b10536b5}"
 
 if [[ ! -d "$DEST/.git" ]]; then
   mkdir -p "$(dirname "$DEST")"

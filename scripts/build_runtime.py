@@ -191,7 +191,7 @@ def main() -> int:
     # retry failures once at -O0, sequentially. One fat TU beats no build.
     still = []
     for obj, log in failures:
-        src = next(s for s in srcs if (OBJDIR / (str(s.relative_to(CR)) if str(s).startswith(str(CR)) else str(s.relative_to(ROOT))).replace("/", "__") + ".o") == obj)
+        src = next(s for s in srcs if OBJDIR / ((str(s.relative_to(CR)) if str(s).startswith(str(CR)) else str(s.relative_to(ROOT))).replace("/", "__") + ".o") == obj)
         print(f"retrying {obj.name} at -O0")
         o2, ok, log2 = compile_one(src, opt="-O0")
         if ok:

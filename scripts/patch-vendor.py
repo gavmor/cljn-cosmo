@@ -129,4 +129,19 @@ if p.exists():
         print("patched bdwgc gc_priv.h (SIG_SUSPEND=SIGUSR1)")
     p.write_text(s)
 
+# reparse.hpp (new at 1341afc) uses persistent_array_map_ref /
+# persistent_hash_map_ref without declaring the aliases; upstream PCH
+# masks it, same as delay_ref above.
+p = cr / "include/cpp/jank/read/reparse.hpp"
+if p.exists():
+    s = p.read_text()
+    if "using persistent_hash_map_ref" not in s:
+        s = s.replace(
+            "  using persistent_vector_sequence_ref = oref<struct persistent_vector_sequence>;",
+            "  using persistent_vector_sequence_ref = oref<struct persistent_vector_sequence>;\n"
+            "  using persistent_array_map_ref = oref<struct persistent_array_map>;\n"
+            "  using persistent_hash_map_ref = oref<struct persistent_hash_map>;")
+        p.write_text(s)
+        print("patched jank read/reparse.hpp (map ref aliases)")
+
 sys.exit(0)

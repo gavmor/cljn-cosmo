@@ -1009,19 +1009,6 @@ bool item_deactivated_after_edit()
 {
   return ImGui::IsItemDeactivatedAfterEdit();
 }
-void open_popup(std::string const &id)
-{
-  note_ui_call("open_popup", id);
-  ImGui::OpenPopup(id.c_str());
-}
-bool begin_popup_modal(std::string const &id)
-{
-  note_ui_call("begin_popup_modal", id);
-  return ImGui::BeginPopupModal(id.c_str(), nullptr,
-                                ImGuiWindowFlags_AlwaysAutoResize);
-}
-void end_popup() { ImGui::EndPopup(); }
-void close_current_popup() { ImGui::CloseCurrentPopup(); }
 void channels_split(int count)
 {
   ImGui::GetWindowDrawList()->ChannelsSplit(count);

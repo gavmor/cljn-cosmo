@@ -68,6 +68,7 @@ major bump.
 - Plots (`:ui/plots`): `ui.named_series_clear/push`, `ui.begin_plot_ex(title,w,h,log_x)`, `ui.plot_named_line`, `ui.plot_vline`; Kit 0.4.1 adds `ui.begin_plot_axes(title,w,h,x_label,y_label,time_x,log_x)` (`ImPlotScale_Time` in UTC Unix seconds), `ui.plot_named_bars(name,label,bar_width,r,g,b,a)`, `ui.plot_named_scatter(name,label,marker_size,r,g,b,a)`, `ui.ohlc_clear/push` + `ui.plot_ohlc_candles` (custom drawlist candles with `ImPlot::FitPoint` Y-axis auto-fit), and synchronized `ImPlot`/`ImNodes` styles in `ui.set_palette`.
 - Modals (Kit 0.4.1): `ui.open_popup(id)`, `ui.begin_popup_modal(title)`/`ui.end_popup()` (centered, constrained 480–820px; call `end_popup` ONLY when `begin_popup_modal` returns true), `ui.close_current_popup()`.
 - Nodes: `ui.node_selected/select/clear_selection`, `ui.node_title_color/pop` for cross-highlighting and semantic accents.
+- Headless & Xvfb GUI Test Driver (`:ui/test-driver`, opt-in on `:gui`; zero bytes when omitted): enables `IMGUI_ENABLE_TEST_ENGINE` item-info hooks + deterministic `ImGuiIO` frame stepping + line-delimited EDN `--test-driver` stdio server over both a renderless null backend (`--null-backend` / `KIT_GUI_NULL=1`, zero display/GPU) and full OpenGL/Xvfb (`glReadPixels` → PNG via runtime `miniz`). Exposed to jank via `kit.test-driver` (`step!`, `click!`, `type!`, `visible-widgets`, `screenshot!`, returning `[:ok ...]` or `[:err {:code ... :visible [...]}]`).
 - `KIT_WINDOW_W`/`KIT_WINDOW_H` env override initial GUI window size.
 
 ## Scenario catalogs (`kit.scenarios`, kit 0.3.18)

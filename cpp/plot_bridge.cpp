@@ -11,6 +11,9 @@
 #include "implot.h"
 #include "implot_internal.h"
 #endif
+#ifdef KIT_UI_TEST_DRIVER
+#include "kit_test_driver.hpp"
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -63,6 +66,9 @@ struct FontScale
 // present on one button and absent on its neighbour.
 bool shaded_button(std::string const &label, ImVec2 size)
 {
+#ifdef KIT_UI_TEST_DRIVER
+  kit::test_driver::set_next_widget_kind_hint("button");
+#endif
   bool clicked = ImGui::Button(label.c_str(), size);
   ImVec2 mn = ImGui::GetItemRectMin();
   ImVec2 mx = ImGui::GetItemRectMax();
@@ -292,6 +298,11 @@ void text(std::string const &s)
 {
   note_ui_call("text", s);
   ImGui::TextUnformatted(s.c_str());
+#ifdef KIT_UI_TEST_DRIVER
+  ImVec2 mn = ImGui::GetItemRectMin();
+  ImVec2 mx = ImGui::GetItemRectMax();
+  kit::test_driver::record_text_widget(s, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
+#endif
 }
 
 double slider_double(std::string const &label, double value, double lo, double hi)
@@ -314,6 +325,9 @@ std::string input_text(std::string const &label, std::string const &initial)
   auto &buf = buffers[label];
   if (buf[0] == '\0' && !initial.empty())
     std::strncpy(buf.data(), initial.c_str(), buf.size() - 1);
+#ifdef KIT_UI_TEST_DRIVER
+  kit::test_driver::set_next_widget_kind_hint("input");
+#endif
   ImGui::InputText(label.c_str(), buf.data(), buf.size());
   return std::string(buf.data());
 }
@@ -379,7 +393,21 @@ std::string combo_search(std::string const &label, std::string const &current,
     else cur += ch;
   }
   if (!cur.empty()) options.push_back(cur);
-  if (ImGui::BeginCombo(label.c_str(), current.c_str()))
+#ifdef KIT_UI_TEST_DRIVER
+  kit::test_driver::set_next_widget_kind_hint("combo");
+#endif
+  bool open = ImGui::BeginCombo(label.c_str(), current.c_str());
+#ifdef KIT_UI_TEST_DRIVER
+  {
+    char const *end = ImGui::FindRenderedTextEnd(label.c_str());
+    std::string vis(label.c_str(), static_cast<size_t>(end - label.c_str()));
+    ImVec2 mn = ImGui::GetItemRectMin();
+    ImVec2 mx = ImGui::GetItemRectMax();
+    if (!vis.empty() && mx.x > mn.x && mx.y > mn.y)
+      kit::test_driver::record_text_widget(vis, "combo", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
+  }
+#endif
+  if (open)
   {
     ImGui::PushID(label.c_str());
     if (ImSearch::BeginSearch())
@@ -456,6 +484,9 @@ bool checkbox(std::string const &label, bool value)
 {
   note_ui_call("checkbox", label);
   auto v = value;
+#ifdef KIT_UI_TEST_DRIVER
+  kit::test_driver::set_next_widget_kind_hint("checkbox");
+#endif
   ImGui::Checkbox(label.c_str(), &v);
   return v;
 }
@@ -553,6 +584,11 @@ void text_colored(double r, double g, double b, std::string const &s)
 {
   note_ui_call("text_colored", s);
   ImGui::TextColored(ImVec4((float)r, (float)g, (float)b, 1.0f), "%s", s.c_str());
+#ifdef KIT_UI_TEST_DRIVER
+  ImVec2 mn = ImGui::GetItemRectMin();
+  ImVec2 mx = ImGui::GetItemRectMax();
+  kit::test_driver::record_text_widget(s, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
+#endif
 }
 
 void text_wrapped(double r, double g, double b, std::string const &s)
@@ -560,6 +596,11 @@ void text_wrapped(double r, double g, double b, std::string const &s)
   note_ui_call("text_wrapped", s);
   ImGui::PushTextWrapPos(0.0f);
   ImGui::TextColored(ImVec4((float)r, (float)g, (float)b, 1.0f), "%s", s.c_str());
+#ifdef KIT_UI_TEST_DRIVER
+  ImVec2 mn = ImGui::GetItemRectMin();
+  ImVec2 mx = ImGui::GetItemRectMax();
+  kit::test_driver::record_text_widget(s, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
+#endif
   ImGui::PopTextWrapPos();
 }
 
@@ -640,6 +681,9 @@ bool begin_tab_item(std::string const &label, bool active)
       prev = label;
     }
   }
+#ifdef KIT_UI_TEST_DRIVER
+  kit::test_driver::set_next_widget_kind_hint("tab");
+#endif
   return ImGui::BeginTabItem(label.c_str(), nullptr, flags);
 }
 void end_tab_item() { ImGui::EndTabItem(); }
@@ -769,6 +813,10 @@ void badge(double r, double g, double b, std::string const &s)
                          : IM_COL32(247, 242, 230, 255);
   dl->AddText(ImVec2(pos.x + pad.x, pos.y + pad.y), ink, s.c_str());
   ImGui::Dummy(ImVec2(size.x + pad.x * 2, size.y + pad.y * 2));
+#ifdef KIT_UI_TEST_DRIVER
+  kit::test_driver::record_text_widget(s, "text", pos.x, pos.y,
+                                       size.x + pad.x * 2, size.y + pad.y * 2);
+#endif
 }
 
 void push_text_color(double r, double g, double b)
@@ -827,6 +875,11 @@ bool begin_child_plain(std::string const &id, double width,
 void separator_text(std::string const &label)
 {
   ImGui::SeparatorText(label.c_str());
+#ifdef KIT_UI_TEST_DRIVER
+  ImVec2 mn = ImGui::GetItemRectMin();
+  ImVec2 mx = ImGui::GetItemRectMax();
+  kit::test_driver::record_text_widget(label, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
+#endif
 }
 bool begin_table_plain(std::string const &id, int columns)
 {

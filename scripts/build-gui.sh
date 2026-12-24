@@ -37,6 +37,13 @@ CAP_DEFS=()
 has_cap() { [[ ",$KIT_CAPABILITIES," == *",$1,"* || ",$KIT_CAPABILITIES," == *",${1#*/},"* ]]; }
 has_cap ui/plots && CAP_DEFS+=(-DKIT_UI_PLOTS)
 has_cap ui/nodes && CAP_DEFS+=(-DKIT_UI_NODES)
+IMGUI_TEST_DEFS=()
+TD_SUFFIX=""
+if has_cap ui/test-driver; then
+  CAP_DEFS+=(-DKIT_UI_TEST_DRIVER -DIMGUI_ENABLE_TEST_ENGINE)
+  IMGUI_TEST_DEFS+=(-DIMGUI_ENABLE_TEST_ENGINE)
+  TD_SUFFIX="_td"
+fi
 NET_LIBS=()
 LINK_EXTRA=()
 if has_cap net/http; then
@@ -158,8 +165,8 @@ GUI_SRCS=("$GUI/imgui/imgui.cpp" "$GUI/imgui/imgui_draw.cpp"
 has_cap ui/plots && GUI_SRCS+=("$GUI/implot/implot.cpp" "$GUI/implot/implot_items.cpp")
 has_cap ui/nodes && GUI_SRCS+=("$GUI/imnodes/imnodes.cpp")
 for src in "${GUI_SRCS[@]}"; do
-  obj="$BUILD_DIR/$(basename "${src%.cpp}").o"
-  compile_cxx "$src" "$obj" "${GUI_INCLUDES[@]}"
+  obj="$BUILD_DIR/$(basename "${src%.cpp}")${TD_SUFFIX}.o"
+  compile_cxx "$src" "$obj" "${GUI_INCLUDES[@]}" "${IMGUI_TEST_DEFS[@]}"
   add "$obj"
 done
 
@@ -169,12 +176,17 @@ GUI_ENTRY_LOAD_FN="${GUI_ENTRY_LOAD_FN:-jank_load_app_core}"
 CAP_SLUG="$(echo "$KIT_CAPABILITIES" | tr ',/' '__')"
 compile_cxx "$ROOT/cpp/plot_bridge.cpp" "$BUILD_DIR/plot_bridge_${CAP_SLUG}.o" "${GUI_INCLUDES[@]}" "${CAP_DEFS[@]}"
 add "$BUILD_DIR/plot_bridge_${CAP_SLUG}.o"
-compile_cxx "$ROOT/cpp/gui_main.cpp" "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}.o" \
+if has_cap ui/test-driver; then
+  compile_cxx "$ROOT/cpp/kit_test_driver.cpp" "$BUILD_DIR/kit_test_driver.o" \
+    "${GUI_INCLUDES[@]}" "${CAP_DEFS[@]}" -I"$CR/third-party/zip/src"
+  add "$BUILD_DIR/kit_test_driver.o"
+fi
+compile_cxx "$ROOT/cpp/gui_main.cpp" "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}${TD_SUFFIX}.o" \
   "${GUI_INCLUDES[@]}" "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" "${CAP_DEFS[@]}" \
   -DJANK_GUI_ENTRY_NS="\"$GUI_ENTRY_NS\"" \
   -DJANK_GUI_ENTRY_LOAD_FN="$GUI_ENTRY_LOAD_FN" \
   -include "$ROOT/cpp/cosmo_shim.hpp"
-add "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}.o"
+add "$BUILD_DIR/gui_main_${GUI_ENTRY_LOAD_FN}${TD_SUFFIX}.o"
 compile_cxx "$ROOT/cpp/open_memstream.cpp" "$BUILD_DIR/open_memstream.o" \
   "${JANK_INCLUDES[@]}" "${JANK_DEFS[@]}" -include "$ROOT/cpp/cosmo_shim.hpp"
 add "$BUILD_DIR/open_memstream.o"

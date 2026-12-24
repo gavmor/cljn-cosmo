@@ -29,11 +29,11 @@
                 (-> good manifest/normalize :binaries second :capabilities))
          (check "gui default caps" #{:ui/core}
                 (-> good manifest/normalize :binaries (nth 2) :capabilities))
-         (check "plan defines" ["KIT_UI_PLOTS" "KIT_UI_NODES" "KIT_NET_HTTP"]
+         (check "plan defines" ["KIT_UI_PLOTS" "KIT_UI_NODES" "KIT_UI_TEST_DRIVER" "KIT_NET_HTTP"]
                 (-> {:app/name "x" :kit/version manifest/kit-version
                      :source-paths ["src"]
                      :binaries [{:name "g" :kind :gui :entry 'g.core
-                                 :capabilities #{:ui/core :ui/plots :ui/nodes :net/http}}]}
+                                 :capabilities #{:ui/core :ui/plots :ui/nodes :ui/test-driver :net/http}}]}
                     manifest/normalize manifest/plan-builds first :defines))
          (check "plan capability flags" ["net/http" "ui/core" "ui/plots"]
                 (-> {:app/name "x" :kit/version manifest/kit-version

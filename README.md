@@ -16,7 +16,7 @@ Write `app.edn` in your app repo:
 
 ```edn
 {:app/name "my-app"
- :kit/version "0.3.21"            ; the only version you state
+ :kit/version "0.3.22"            ; the only version you state
  :binaries
  [{:name "my-app" :kind :console :entry cli.core}
   {:name "my-studio" :kind :gui :entry studio.core
@@ -76,7 +76,7 @@ caller. No build machinery.
 
 ## Status
 
-Kit **v0.3.21** (ClojureNative pin bumped to `1341afc`; `KIT_DEBUG` diagnostics: bridge guard, last-ui-call breadcrumb, `kit.diag` state watch with per-app `<APP>_DEBUG` alias; generic scenario-catalog runner `kit.scenarios`; ImGui tab bar + uniform button bevel; B612 cockpit font embedded, OFL-1.1; border-discipline primitives before it:
+Kit **v0.3.22** (`kit.ui-facade` typed ImGui facade + kit-owned gate script, extracted from depthcrawl-manager; bridge AlwaysClamp/NoPushId/disabled/popup primitives; ClojureNative pin `1341afc`; `KIT_DEBUG` diagnostics: bridge guard, last-ui-call breadcrumb, `kit.diag` state watch with per-app `<APP>_DEBUG` alias; generic scenario-catalog runner `kit.scenarios`; ImGui tab bar + uniform button bevel; B612 cockpit font embedded, OFL-1.1; border-discipline primitives before it:
 SeparatorText, indent; ADR-011 bridge before it — see KIT.md). CI-verified on Linux/macOS/Windows for rules-as-data,
 bom-propagator, and depthcrawl-manager; sparcero-workbench
 currently pins a kit version ahead of this release, so it is

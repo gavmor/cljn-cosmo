@@ -1,0 +1,411 @@
+(ns kit.ui-facade
+  "Typed ImGui facade (kit 0.3.22; extracted from depthcrawl-manager design-language/RFC):
+   descriptors are plain data; one data-directed control-specs
+   table declares every kind's contract; check-descriptor /
+   check-surface return nil or structured errors -- nothing
+   throws in constructors or renderers, so a bad descriptor
+   degrades to a warning badge instead of crashing the frame.
+   Pure data + pure confirm state machine; rendering lives in
+   the app rendering layer, confirm state in the app shell.
+   defrecord/defprotocol do not resolve in pinned jank
+   (CI-verified 2026-12-21), so descriptors are tagged maps
+   built only by these smart constructors; checking happens
+   only at the external boundary (renderers, observation
+   laws), never inside constructors or per frame internally.")
+
+(def closed-consequences #{:benign :state-changing :destructive})
+(def closed-prominences #{:primary :standard :quiet})
+(def closed-confirm-modes #{:arm-relabel :modal})
+
+;; ---------- data-directed control specs ----------
+;; Adding a kind = adding one entry. :required/:optional/
+;; :forbidden are key sets; :invariants are [error pred] pairs.
+;; Orthogonality: prominence is a field on :action, not a kind;
+;; text entry splits from bounded numeric; disclosure carries
+;; an explicit :ui-key so panes need no ad-hoc atoms.
+
+(def control-specs
+  {:mode
+   {:required #{:kind :id :label :active?}
+    :optional #{}
+    :forbidden #{:cmd :consequence :price :disabled-reason
+                 :prominence :confirm}
+    :invariants [[{:code :ui/bad-active-flag
+                   :msg ":active? must be boolean"}
+                  (fn [d] (boolean? (:active? d)))]]}
+   :action
+   {:required #{:kind :id :label :consequence :cmd}
+    :optional #{:prominence :price :disabled-reason
+                :teach-key :confirm :micro-label}
+    :forbidden #{:active? :on? :selected :open? :ui-key}
+    :invariants
+    [[{:code :ui/unknown-consequence
+       :msg "Unknown :consequence class"}
+      (fn [d] (contains? closed-consequences
+                         (:consequence d)))]
+     [{:code :ui/unknown-prominence
+       :msg "Unknown :prominence"}
+      (fn [d] (contains? closed-prominences
+                         (:prominence d :standard)))]
+     [{:code :ui/destructive-primary
+       :msg "Destructive actions cannot be :primary"}
+      (fn [d] (not (and (= :destructive (:consequence d))
+                        (= :primary (:prominence d)))))]
+     [{:code :ui/bad-confirm-mode
+       :msg "Only :destructive actions take :confirm, :arm-relabel or :modal"}
+      (fn [d] (or (nil? (:confirm d))
+                  (and (= :destructive (:consequence d))
+                       (contains? closed-confirm-modes
+                                  (:confirm d)))))]]}
+   :toggle
+   {:required #{:kind :id :label :on? :cmd}
+    :optional #{:teach-key}
+    :forbidden #{:price :consequence :active? :selected
+                 :prominence :confirm}
+    :invariants [[{:code :ui/bad-on-flag
+                   :msg ":on? must be boolean"}
+                  (fn [d] (boolean? (:on? d)))]]}
+   :selection
+   {:required #{:kind :id :label :options :selected :cmd}
+    :optional #{:teach-key}
+    :forbidden #{:price :consequence :active? :on?
+                 :prominence :confirm}
+    :invariants
+    [[{:code :ui/invalid-selection
+       :msg ":selected must be in :options"}
+      (fn [d] (contains? (set (:options d))
+                         (:selected d)))]]}
+   :text-input
+   {:required #{:kind :id :label :value :cmd}
+    :optional #{:locked? :locked-reason :teach-key}
+    :forbidden #{:price :consequence :min :max :prominence}
+    :invariants
+    [[{:code :ui/silent-lock
+       :msg ":locked? requires :locked-reason"}
+      (fn [d] (or (not (:locked? d))
+                  (string? (:locked-reason d))))]]}
+   :bounded-numeric
+   {:required #{:kind :id :label :value :min :max :cmd}
+    :optional #{:step :continuous? :locked? :locked-reason
+                :teach-key}
+    :forbidden #{:price :consequence :prominence}
+    :invariants
+    [[{:code :ui/invalid-bounds
+       :msg ":value must satisfy min <= value <= max"}
+      (fn [d] (and (number? (:value d))
+                   (<= (:min d) (:value d) (:max d))))]
+     [{:code :ui/invalid-range
+       :msg ":min must be < :max; :step must be positive"}
+      (fn [d] (and (< (:min d) (:max d))
+                   (or (nil? (:step d))
+                       (pos? (:step d)))))]
+     [{:code :ui/silent-lock
+       :msg ":locked? requires :locked-reason"}
+      (fn [d] (or (not (:locked? d))
+                  (string? (:locked-reason d))))]]}
+   :disclosure
+   {:required #{:kind :id :label :open? :ui-key}
+    :optional #{:teach-key}
+    :forbidden #{:cmd :consequence :price :prominence}
+    :invariants [[{:code :ui/bad-open-flag
+                   :msg ":open? must be boolean"}
+                  (fn [d] (boolean? (:open? d)))]]}
+   :display
+   {:required #{:kind :label}
+    :optional #{:id :tone}
+    :forbidden #{:cmd :consequence :price :prominence}
+    :invariants []}})
+
+(defn check-descriptor
+  "nil when desc satisfies control-specs, else a structured
+   error map. Never throws: observation-law tests fail hard
+   on non-nil; renderers degrade to a warning badge."
+  [desc]
+  (if-not (map? desc)
+    {:code :ui/not-a-map :descriptor desc}
+    (let [kind (:kind desc)
+          spec (get control-specs kind)]
+      (if-not spec
+        {:code :ui/unknown-kind :kind kind :descriptor desc}
+        (let [allowed (into (:required spec) (:optional spec))
+              missing (vec (remove (fn [k] (contains? desc k))
+                                   (:required spec)))
+              forbidden (vec (filter (fn [k] (contains? desc k))
+                                     (:forbidden spec)))
+              unknown (vec (remove (fn [k]
+                                     (contains? allowed k))
+                                   (keys desc)))
+              inv-errs (vec (keep (fn [[err pred]]
+                                    (when-not (pred desc) err))
+                                  (:invariants spec)))
+              errors (cond-> []
+                       (seq missing)
+                       (conj {:code :ui/missing-keys
+                              :keys missing})
+                       (seq forbidden)
+                       (conj {:code :ui/forbidden-keys
+                              :keys forbidden})
+                       (seq unknown)
+                       (conj {:code :ui/unknown-keys
+                              :keys unknown})
+                       (seq inv-errs) (into inv-errs))]
+          (when (seq errors)
+            {:code :ui/invalid-descriptor :kind kind
+             :errors errors :descriptor desc}))))))
+
+(defn surface
+  "Structural primary slot: a surface has exactly one
+   :primary slot (nil or one action) plus :controls, so
+   two primaries are unrepresentable by construction --
+   Law 6 is shape, not a count check. Fixed arity."
+  [primary controls]
+  {:primary primary :controls (vec controls)})
+
+(defn check-surface
+  "Boundary check only: renderers and observation laws call
+   this; constructors never do. Accepts a surface map
+   (structural primary slot) or a bare descriptor vector
+   (legacy surfaces, counted). Empty vector = valid."
+  [surface-or-descs]
+  (if (map? surface-or-descs)
+    (let [primary (:primary surface-or-descs)
+          controls (:controls surface-or-descs [])
+          errs (vec (keep check-descriptor
+                          (cond-> controls
+                            primary (conj primary))))]
+      (cond-> errs
+        (and primary
+             (not (and (= :action (:kind primary))
+                       (= :primary
+                          (:prominence primary)))))
+        (conj {:code :ui/primary-slot-not-primary
+               :descriptor primary})
+        (some (fn [d] (and (= :action (:kind d))
+                           (not (contains?
+                                 #{:standard :quiet}
+                                 (:prominence d :standard)))))
+              controls)
+        (conj {:code :ui/primary-in-controls})
+        (not= (count (keep :id (cond-> controls
+                                 primary (conj primary))))
+              (count (distinct
+                      (keep :id (cond-> controls
+                                  primary (conj primary))))))
+        (conj {:code :ui/duplicate-control-id})))
+    (let [descs surface-or-descs
+          item-errs (vec (keep check-descriptor descs))
+          primaries (count
+                     (filter (fn [d]
+                               (and (= :action (:kind d))
+                                    (= :primary
+                                       (:prominence d))))
+                             descs))]
+      (cond-> item-errs
+        (> primaries 1)
+        (conj {:code :ui/multiple-primaries
+               :count primaries})
+        (not= (count (keep :id descs))
+              (count (distinct (keep :id descs))))
+        (conj {:code :ui/duplicate-control-id})))))
+
+(defn valid-descriptors
+  "The subset renderers may draw; invalid ones become a
+   warning badge (see components/invalid-badge!), never a
+   thrown frame and never a puzzling live control."
+  [descs]
+  (vec (filter (fn [d] (nil? (check-descriptor d))) descs)))
+
+;; ---------- constructors (never throw) ----------
+;; Constructors admit only their kind's fields; a wrong
+;; consequence/prominence/confirm is data check-descriptor
+;; reports, not an exception. Raw {:kind ...} literals
+;; outside this namespace are grep-banned.
+
+(defn nav-tab
+  "Navigation descriptor: a mode, never an action. There is
+   no cmd parameter to pass."
+  [id label active?]
+  {:kind :mode :id id :label label
+   :active? (boolean active?)})
+
+(defn- action*
+  ([id label consequence cmd]
+   (action* id label consequence cmd {}))
+  ([id label consequence cmd opts]
+   (merge {:kind :action :id id :label label
+           :consequence consequence :cmd cmd}
+          (select-keys opts [:prominence :price
+                             :disabled-reason :teach-key
+                             :confirm :micro-label]))))
+
+(defn action [id label consequence cmd]
+  (action* id label consequence cmd))
+(defn benign [id label cmd] (action* id label :benign cmd))
+(defn state-changing [id label cmd]
+  (action* id label :state-changing cmd))
+(defn state-changing-micro [id label cmd micro-label]
+  (action* id label :state-changing cmd
+           {:micro-label micro-label}))
+(defn destructive
+  "Confirm-gated, arm-and-relabel gravity. Fixed arity;
+   campaign-wiping gravity is destructive-modal."
+  [id label cmd]
+  (action* id label :destructive cmd
+           {:confirm :arm-relabel}))
+(defn destructive-modal [id label cmd]
+  (action* id label :destructive cmd {:confirm :modal}))
+(defn destructive-modal-micro [id label cmd micro-label]
+  (action* id label :destructive cmd
+           {:confirm :modal :micro-label micro-label}))
+(defn disabled-action
+  [id label consequence cmd disabled-reason]
+  (action* id label consequence cmd
+           {:disabled-reason disabled-reason}))
+
+(defn primary
+  "The one loud next action: an :action with
+   :prominence :primary, not a separate kind."
+  [id label consequence cmd]
+  (action* id label consequence cmd {:prominence :primary}))
+
+(defn toggle [id label on? cmd]
+  {:kind :toggle :id id :label label
+   :on? (boolean on?) :cmd cmd})
+
+(defn selection [id label options selected cmd]
+  {:kind :selection :id id :label label
+   :options (vec options) :selected selected :cmd cmd})
+
+(defn text-input
+  ([id label value cmd]
+   {:kind :text-input :id id :label label
+    :value value :cmd cmd})
+  ([id label value cmd locked-reason]
+   (merge (text-input id label value cmd)
+          {:locked? true :locked-reason locked-reason})))
+
+(defn bounded-numeric
+  ([id label value min-v max-v cmd]
+   {:kind :bounded-numeric :id id :label label
+    :value value :min min-v :max max-v :cmd cmd})
+  ([id label value min-v max-v cmd step]
+   (merge (bounded-numeric id label value min-v max-v cmd)
+          {:step step})))
+
+(defn disclosure
+  "Show/hide detail; :ui-key names the shell state slot, so
+   panes hold no ad-hoc atoms. No domain cmd exists."
+  [id label open? ui-key]
+  {:kind :disclosure :id id :label label
+   :open? (boolean open?) :ui-key ui-key})
+
+(defn display
+  ([label] {:kind :display :label label})
+  ([id label tone]
+   {:kind :display :id id :label label :tone tone}))
+
+;; ---------- simulation (observation laws 6-7) ----------
+;; Pure: what selecting this control would emit. Destructive
+;; actions NEVER simulate to a bare cmd -- one unconfirmed
+;; click yields a confirmation intent, mirroring danger-btn!.
+
+(defn clamp-bounded [desc next-val]
+  (max (:min desc) (min (:max desc) next-val)))
+
+(defn simulate-select
+  "cmd that selecting desc with next-val would emit, nil for
+   no-op-on-current / disabled / display / disclosure, or
+   {:confirm-required mode :cmd cmd} for destructive."
+  [desc next-val]
+  (case (:kind desc)
+    :action (cond (:disabled-reason desc) nil
+                  (= :destructive (:consequence desc))
+                  {:confirm-required
+                   (or (:confirm desc) :arm-relabel)
+                   :cmd (:cmd desc)}
+                  :else (:cmd desc))
+    :toggle (when (not= (boolean next-val) (:on? desc))
+              (:cmd desc))
+    :selection (when (and (contains? (set (:options desc))
+                                     next-val)
+                          (not= next-val (:selected desc)))
+                 (:cmd desc))
+    :bounded-numeric (let [v (clamp-bounded desc next-val)]
+                       (when (not= v (:value desc))
+                         {:cmd (:cmd desc) :value v}))
+    :text-input (when (and (not (:locked? desc))
+                           (not= next-val (:value desc)))
+                  {:cmd (:cmd desc) :value next-val})
+    nil))
+
+;; ---------- destructive confirm state machine ----------
+;; Pure: armed is nil or {:id k :expires-at-ms ms} (shell
+;; app-state owns it; components only render). now-ms is
+;; passed explicitly -- no wall clock in the facade.
+
+(def confirm-window-ms 5000)
+
+(defn confirm-click
+  "Returns [armed' outcome], outcome :armed or :confirmed.
+   Only :confirmed may emit the command. Arming a different
+   id replaces; expiry re-arms."
+  [armed id now-ms]
+  (if (and armed (= id (:id armed))
+           (<= now-ms (:expires-at-ms armed)))
+    [nil :confirmed]
+    [{:id id :expires-at-ms (+ now-ms confirm-window-ms)}
+     :armed]))
+
+(defn confirm-armed? [armed id now-ms]
+  (boolean (and armed (= id (:id armed))
+                (<= now-ms (:expires-at-ms armed)))))
+
+
+;; ---------- Dear ImGui boundary helpers ----------
+;; Corrections folded in at extraction: renderers bind :id
+;; into the label (label##id) so repeated visible labels do
+;; not collide in ImGui's ID stack and test-driver hooks can
+;; recover the visible label by stripping the suffix. Tabs
+;; carry no domain cmd: the renderer returns/emits the
+;; clicked tab :id as a UI-only mode switch, maps :active?
+;; to SetSelected only on transition, and pairs EndTabBar/
+;; EndTabItem ONLY when Begin returned true (conditional
+;; bracket; Begin/BeginChild are the unconditional pair).
+;; Modal confirm state lives in app-state and the shell root
+;; overlay opens/renders the popup at one ID-stack level --
+;; never OpenPopup inside a button PushID scope.
+
+(defn imgui-label
+  "label##id for ImGui: visible label + stable ID seed."
+  [desc]
+  (if (:id desc)
+    (str (:label desc) "##" (name (:id desc)))
+    (:label desc)))
+
+(defn confirm-key
+  "Armed-confirm identity scoped by surface, so arming on
+   one pane cannot confirm a same-id action on another.
+   Shells also clear :confirm-armed on navigation."
+  [surface-id action-id]
+  [surface-id action-id])
+
+(defn text-draft-value
+  "Ephemeral draft wins while editing; domain value seeds
+   only when no draft exists. Drafts live in shell UI state
+   ([:ui :drafts id]), never in domain state per keystroke."
+  [desc drafts]
+  (let [d (get drafts (:id desc))]
+    (if (some? d) d (:value desc))))
+
+(defn text-commit
+  "Pure commit decision for :text-input: emit cmd+value only
+   on deactivated-after-edit (Enter or blur) with a changed,
+   unlocked draft; Escape drops the draft (nil, no cmd)."
+  [desc draft deactivated-after-edit? escaped?]
+  (cond escaped? nil
+        (and deactivated-after-edit?
+             (not (:locked? desc))
+             (some? draft)
+             (not= draft (:value desc)))
+        {:cmd (:cmd desc) :value draft}
+        :else nil))

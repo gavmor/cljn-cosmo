@@ -1,0 +1,60 @@
+(ns kit.ui-facade-test
+  (:require [kit.ui-facade :as facade]))
+
+(defn check [label expected actual]
+  (println (if (= expected actual) "ok  " "FAIL") label
+           (when (not= expected actual)
+             (str "expected " (pr-str expected)
+                  " got " (pr-str actual))))
+  (= expected actual))
+
+(defn -main [& args]
+  (let [tab (facade/nav-tab :delve "Delve" true)
+        checks
+        [(check "tab valid, no cmd slot" nil
+                (facade/check-descriptor tab))
+         (check "tab with forged cmd rejected" :ui/forbidden-keys
+                (get-in (facade/check-descriptor
+                         (assoc tab :cmd {:x 1}))
+                        [:errors 0 :code]))
+         (check "imgui-label binds id" "Remove##remove-2"
+                (facade/imgui-label
+                 (facade/destructive :remove-2 "Remove" {})))
+         (check "destructive simulates confirm, never bare cmd"
+                {:confirm-required :arm-relabel :cmd {:x 1}}
+                (facade/simulate-select
+                 (facade/destructive :rm "Remove" {:x 1}) nil))
+         (check "primary in controls rejected" [:ui/primary-in-controls]
+                (mapv :code
+                      (facade/check-surface
+                       (facade/surface nil
+                        [(facade/primary :a "A" :benign {})]))))
+         (check "structural surface valid" []
+                (facade/check-surface
+                 (facade/surface
+                  (facade/primary :go "Go" :state-changing {})
+                  [(facade/benign :save "Save" {})])))
+         (check "bounded clamps ctrl-click escape" {:cmd {} :value 8}
+                (facade/simulate-select
+                 (facade/bounded-numeric :s "S" 6 4 8 {}) 99))
+         (check "text commit only deactivated-after-edit" nil
+                (facade/text-commit
+                 (facade/text-input :n "Name" "a" {}) "b" false false))
+         (check "text commit on blur" {:cmd {} :value "b"}
+                (facade/text-commit
+                 (facade/text-input :n "Name" "a" {}) "b" true false))
+         (check "text escape drops draft" nil
+                (facade/text-commit
+                 (facade/text-input :n "Name" "a" {}) "b" true true))
+         (check "draft wins over domain value" "draft"
+                (facade/text-draft-value
+                 (facade/text-input :n "Name" "a" {}) {:n "draft"}))
+         (check "confirm scoped by surface" [:header :rm]
+                (facade/confirm-key :header :rm))
+         (let [[armed o1] (facade/confirm-click nil [:h :rm] 0)
+               [_ o2] (facade/confirm-click armed [:h :rm] 1000)
+               [_ o3] (facade/confirm-click armed [:other :rm] 1000)]
+           (check "confirm arm/confirm/scope" [:armed :confirmed :armed]
+                  [o1 o2 o3]))]]
+    (when-not (every? true? checks) (cpp/std.exit 1))
+    (println "all ui-facade tests passed")))

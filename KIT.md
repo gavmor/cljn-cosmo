@@ -9,7 +9,7 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.3.21"            ; the only version the app states
+ :kit/version "0.3.22"            ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
   {:name "rules-studio" :kind :gui :entry studio.core
@@ -115,3 +115,8 @@ down from ~52/57 MB at `-O0`. App/GUI TUs stay `-O0`+sections
 `KIT_DEBUG=1 ./app.com` prints startup milestones (clojure.core, entry module, init, frame 1), deduped nil-label warnings, and projection notices to stderr; `KIT_DEBUG=2` adds per-frame/per-ui-call echo. Level is max(`KIT_DEBUG`, the app alias registered with `(diag/ensure-init! "MYAPP_DEBUG" state summary-fn)` on the first frame); the alias is forwarded to the C++ bridge so milestones and the breadcrumb agree. Milestones before the first frame (clojure.core, entry load, init) honour `KIT_DEBUG` only — registration is deferred to `draw-frame!` because AOT compile-module executes top-level forms in the host JIT, where bridge symbols may not resolve. On an exception in `draw-frame!` (C++ `what()` or jank/unknown) it dumps frame number + last bridge ui call + label (`<nil>` distinct from `""`), kept in fixed 64-char buffers with no allocation on the ui path. Release APEs are linked `-s` (stripped for size), which is why runtime stack traces show empty frames; the last-ui-call breadcrumb replaces symbols for field reports. For a symbol-bearing build, set `KIT_KEEP_SYMBOLS=1` when building (omits `-s`, adds `-g`).
 
 `kit.diag` (lib, 0.3.19; alias registration 0.3.20): `(diag/ensure-init! "MYAPP_DEBUG" state summary-fn)`, `(diag/level)`, `(diag/milestone! …)`, `(diag/echo! …)`, `(diag/watch-state! atom summary-fn)` — add-watch with `not=` guard on the summary, so apps wire diagnostics in 2–3 lines.
+
+
+## Typed ImGui facade (`kit.ui-facade`, kit 0.3.22)
+
+Controls are descriptors built only by smart constructors (`nav-tab`, `benign`/`state-changing`/`destructive`/`destructive-modal`, `primary`, `toggle`, `selection`, `text-input`, `bounded-numeric`, `disclosure`, `display`): tabs carry no command, destructive actions are confirm-gated, prominence is a field with a structural one-primary surface slot. `check-descriptor`/`check-surface` return nil or structured errors (never throw) for renderers and observation laws; `simulate-select` never emits a bare destructive command. Renderers bind `:id` via `imgui-label` (`label##id`), pair conditional `End*` (tab bar/item, combo, popup) only when `Begin*` returned true, open/render modal popups at one ID-stack level from the shell root, keep text drafts in shell UI state committing on `item_deactivated_after_edit`, and render disabled reasons inline (hover via `item_hovered_allow_disabled`). The reusable workflow runs `scripts/check-ui-facade.sh` in every app: `TabItemButton` banned everywhere, raw tab widgets only in paths listed in the app's `.ui-facade-allow`, raw descriptor literals banned, pane files in `.ui-facade-panes` free of raw widgets. Allowlists shrink monotonically.

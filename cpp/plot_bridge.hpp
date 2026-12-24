@@ -95,8 +95,11 @@ bool button_colored(std::string const &label, double width,
                     double r, double g, double b);
 // Real ImGui tab bar (kit 0.3.11+): begin_tab_bar/end_tab_bar
 // bracket begin_tab_item(label, active)/end_tab_item pairs
-// (End ONLY when begin returned true) and trailing
-// tab_item_button(label) utilities. Emit a mode switch only
+// (End ONLY when begin returned true; NoPushId so tab body
+// IDs are not silently re-seeded -- pane renders decoupled
+// below the bar). tab_item_button is DEPRECATED: tabs
+// navigate, actions act (kit.ui-facade gate bans it in apps).
+// Emit a mode switch only
 // on transition (selected && !active); active passes
 // SetSelected so external mode changes resync. TabSelected /
 // TabDimmed palette slots come from set_palette.
@@ -186,6 +189,22 @@ bool invisible_button(std::string const &id, double width,
                       double height);
 bool item_hovered();
 bool item_active();
+// Facade boundary primitives (kit 0.3.22): disabled scope
+// (pair unconditionally, try/finally), hover that sees
+// disabled items (disabled-reason tooltips), text commit
+// signal (Enter/blur via IsItemDeactivatedAfterEdit), and
+// modal popup at one ID-stack level: open_popup and
+// begin_popup_modal MUST be called at the same ID level
+// (shell root overlay), EndPopup ONLY when begin returned
+// true (conditional bracket, like BeginTabItem/BeginCombo).
+void begin_disabled(bool disabled);
+void end_disabled();
+bool item_hovered_allow_disabled();
+bool item_deactivated_after_edit();
+void open_popup(std::string const &id);
+bool begin_popup_modal(std::string const &id);
+void end_popup();
+void close_current_popup();
 // ImDrawListSplitter channels on the window draw list; caller
 // balances split/merge (try/finally macro on the jank side).
 void channels_split(int count);

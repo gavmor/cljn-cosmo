@@ -267,7 +267,10 @@ void text(std::string const &s)
 double slider_double(std::string const &label, double value, double lo, double hi)
 {
   auto v = static_cast<float>(value);
-  ImGui::SliderFloat(label.c_str(), &v, static_cast<float>(lo), static_cast<float>(hi), "%.3f");
+  // AlwaysClamp: Ctrl+Click typed values must not escape
+  // [lo,hi] (facade bounded-numeric bounds guarantee).
+  ImGui::SliderFloat(label.c_str(), &v, static_cast<float>(lo), static_cast<float>(hi), "%.3f",
+                     ImGuiSliderFlags_AlwaysClamp);
   return v;
 }
 
@@ -569,9 +572,9 @@ void end_tab_bar() { ImGui::EndTabBar(); }
 bool begin_tab_item(std::string const &label, bool active)
 {
   note_ui_call("begin_tab_item", label);
-  ImGuiTabItemFlags flags =
-      active ? ImGuiTabItemFlags_SetSelected
-             : ImGuiTabItemFlags_None;
+  ImGuiTabItemFlags flags = ImGuiTabItemFlags_NoPushId |
+      (active ? ImGuiTabItemFlags_SetSelected
+              : ImGuiTabItemFlags_None);
   return ImGui::BeginTabItem(label.c_str(), nullptr, flags);
 }
 void end_tab_item() { ImGui::EndTabItem(); }
@@ -874,6 +877,29 @@ bool invisible_button(std::string const &id, double width,
 }
 bool item_hovered() { return ImGui::IsItemHovered(); }
 bool item_active() { return ImGui::IsItemActive(); }
+void begin_disabled(bool disabled) { ImGui::BeginDisabled(disabled); }
+void end_disabled() { ImGui::EndDisabled(); }
+bool item_hovered_allow_disabled()
+{
+  return ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+}
+bool item_deactivated_after_edit()
+{
+  return ImGui::IsItemDeactivatedAfterEdit();
+}
+void open_popup(std::string const &id)
+{
+  note_ui_call("open_popup", id);
+  ImGui::OpenPopup(id.c_str());
+}
+bool begin_popup_modal(std::string const &id)
+{
+  note_ui_call("begin_popup_modal", id);
+  return ImGui::BeginPopupModal(id.c_str(), nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize);
+}
+void end_popup() { ImGui::EndPopup(); }
+void close_current_popup() { ImGui::CloseCurrentPopup(); }
 void channels_split(int count)
 {
   ImGui::GetWindowDrawList()->ChannelsSplit(count);

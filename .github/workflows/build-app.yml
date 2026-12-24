@@ -49,6 +49,10 @@ jobs:
           ref: ${{ steps.kit.outputs.ref }}
           path: kit
 
+      - name: UI facade gate (kit-owned)
+        working-directory: app
+        run: ../kit/scripts/check-ui-facade.sh src
+
       - name: Install host deps
         run: |
           sudo apt-get update -qq

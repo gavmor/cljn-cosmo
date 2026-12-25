@@ -1,0 +1,50 @@
+(ns kit.time-test
+  (:require [kit.time :as t]))
+
+(defn- check [label expected actual]
+  (if (= expected actual)
+    (do (println "ok  " label) true)
+    (do (println "FAIL" label "expected" (pr-str expected) "got" (pr-str actual)) false)))
+
+(defn- approx= [a b]
+  (let [d (- (double a) (double b))]
+    (< (if (neg? d) (- d) d) 1e-6)))
+
+(defn -main [& _]
+  (let [results
+        [(check "finite-num? accepts finite ints & doubles"
+                [true true false]
+                [(t/finite-num? 42) (t/finite-num? -3.5) (t/finite-num? "42")])
+         (check "parse-double-str handles decimal, signed, scientific, trimmed"
+                true
+                (and (approx= 123.45 (t/parse-double-str " 123.45 "))
+                     (approx= -0.005 (t/parse-double-str "-5e-3"))
+                     (approx= 1000.0 (t/parse-double-str "+1E3"))
+                     (nil? (t/parse-double-str "12.3.4"))
+                     (nil? (t/parse-double-str "abc"))
+                     (nil? (t/parse-double-str ""))))
+         (check "epoch-sec->iso-date unix epoch" "1970-01-01" (t/epoch-sec->iso-date 0.0))
+         (check "epoch-sec->iso-date 2026-12-22" "2026-12-22" (t/epoch-sec->iso-date 1797960000.0))
+         (check "epoch-sec->iso-date leap day 2024-02-29" "2024-02-29" (t/epoch-sec->iso-date 1709164800.0))
+         (check "epoch-sec->iso-utc exact formatting"
+                "2026-12-22T17:20:00Z" (t/epoch-sec->iso-utc 1797960000.0))
+         (check "epoch-sec->iso-utc-us preserves 6-digit microseconds"
+                "2026-12-22T17:20:00.123456Z" (t/epoch-sec->iso-utc-us 1797960000.123456))
+         (check "epoch-sec->hms-us compact HH:MM:SS.uuuuuu"
+                "17:20:00.123456" (t/epoch-sec->hms-us 1797960000.123456))
+         (check "iso->epoch-sec round-trips date & timestamp"
+                true
+                (and (approx= 1709164800.0 (t/iso->epoch-sec "2024-02-29"))
+                     (approx= 1797960000.0 (t/iso->epoch-sec "2026-12-22T17:20:00Z"))
+                     (nil? (t/iso->epoch-sec "2026/12/22"))))
+         (check "iso-date? accepts leap day and rejects impossible calendar dates"
+                [true true false false false]
+                [(t/iso-date? "2024-02-29")
+                 (t/iso-date? "2026-12-25")
+                 (t/iso-date? "2026-02-29")
+                 (t/iso-date? "2026-13-01")
+                 (t/iso-date? "2026-12-25T00:00:00Z")])]]
+    (if (every? true? results)
+      (println "all time tests passed")
+      (do (println "time tests FAILED")
+          (cpp/std.exit 1)))))

@@ -1,0 +1,41 @@
+(ns kit.net-test
+  (:require [clojure.string :as str]
+            [kit.net :as net]
+            [kit.result :as r]))
+
+(defn- check [label expected actual]
+  (if (= expected actual)
+    (do (println "ok  " label) true)
+    (do (println "FAIL" label "expected" (pr-str expected) "got" (pr-str actual)) false)))
+
+(defn -main [& _]
+  (let [mock-rewriter (fn [u] (str/replace u "https://api.example.test" "http://127.0.0.1:9999"))
+        req           {:url "https://api.example.test/v1/items"
+                       :query {"b" "hello world" "a" "1:2,3"}}
+        hdrs          (net/parse-headers "Content-Type: application/json\r\nETag: W/\"abc\"\r\nX-Empty:\r\n")
+        results
+        [(check "decode-poll-code maps C++ ints to keywords"
+                [:pending :complete :error :canceled :invalid]
+                (mapv net/decode-poll-code [0 1 -1 -2 99]))
+         (check "encode-url sorts query params and encodes spaces"
+                "https://api.example.test/v1/items?a=1:2,3&b=hello%20world"
+                (net/encode-url req))
+         (check "encode-url applies injected :rewrite-url HOF cleanly"
+                "http://127.0.0.1:9999/v1/items?a=1:2,3&b=hello%20world"
+                (net/encode-url mock-rewriter req))
+         (check "parse-headers lowercases keys & preserves values"
+                {"content-type" "application/json" "etag" "W/\"abc\"" "x-empty" ""}
+                hdrs)
+         (check "encode-headers formats header lines"
+                true
+                (let [s (net/encode-headers {"Accept" "application/json" "X-A" "1"})]
+                  (and (str/includes? s "Accept: application/json")
+                       (str/includes? s "X-A: 1"))))
+         (check "default-deps are pure, app-agnostic defaults"
+                [identity [:ok "raw"]]
+                [(:rewrite-url net/default-deps)
+                 ((:decode-body net/default-deps) "raw" {})])]]
+    (if (every? true? results)
+      (println "all net tests passed")
+      (do (println "net tests FAILED")
+          (cpp/std.exit 1)))))

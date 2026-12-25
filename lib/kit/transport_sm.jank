@@ -1,0 +1,309 @@
+(ns kit.transport-sm
+  "Pure effect-returning HTTP slot state machine + generic UI status projections.
+   Zero atoms, zero sockets, zero disk I/O — 100% deterministically unit-testable.
+   Handles slot supersede/cancel, ETag If-None-Match / 304 Not Modified cache reuse,
+   :optional-404? non-error absence, offline sample fallback, and secret-scrubbed
+   error diagnostics."
+  (:require [clojure.string :as str]
+            [kit.result :as r]))
+
+(defn initial-state []
+  {:in-flight {}    ;; slot -> {:handle h :req ... :decoder-fn ... :cached ...}
+   :pending   {}    ;; slot -> {:req ... :decoder-fn ... :cached ... :started-at ...}
+   :slots     {}    ;; slot -> {:status :ready|:not-found :data ... :mode ... :error ...}
+   :telemetry {:mode :sample :hits-304 0 :bytes-rx 0}})
+
+(def ^:private secret-query-keys
+  #{"api_key" "apikey" "token" "access_token" "key" "secret"})
+
+(defn sanitize-req
+  "Strips secret query parameters and auth headers before storing request
+   metadata for tooltips, modals, or KIT_DEBUG logs."
+  [req]
+  (when (map? req)
+    {:service (:service req)
+     :url     (:url req)
+     :query   (into {}
+                    (remove (fn [[k _]]
+                              (contains? secret-query-keys (str/lower-case (name k)))))
+                    (or (:query req) {}))}))
+
+(defn default-error-hint [status code]
+  (cond
+    (or (= status 401) (= status 403))
+    "Authentication failed. Verify your API token or credentials."
+
+    (= status 429)
+    "API rate limit exceeded (HTTP 429). Wait for Retry-After before retrying."
+
+    (or (= status 400) (= status 404))
+    "Endpoint rejected parameters or requested resource was not found."
+
+    (and (number? status) (>= status 500))
+    "Upstream service error. Try refreshing in a moment."
+
+    (= code :invalid-payload)
+    "Response payload did not match expected schema for this slot."
+
+    :else
+    "Check network connectivity or TLS CA bundle. Run with KIT_DEBUG=1 for logs."))
+
+(defn default-decode-status
+  "Default HTTP status handler before running slot :decoder-fn."
+  [{:keys [status headers]} parsed-body now-sec decoder-fn]
+  (cond
+    (= status 304)
+    (r/ok {:status :not-modified :etag (get headers "etag")})
+
+    (and (number? status) (<= 200 status 299))
+    (let [prov {:source :live :as-of (double (or now-sec 0.0)) :etag (get headers "etag")}]
+      (if decoder-fn
+        (decoder-fn parsed-body prov)
+        (r/ok parsed-body)))
+
+    (= status 429)
+    (r/err :rate-limited :http "API rate limit exceeded (429)")
+
+    :else
+    (r/err :http-error :http (str "HTTP " status))))
+
+(defn- make-error-detail [slot entry {:keys [message code status headers now-sec]}]
+  (let [safe    (sanitize-req (:req entry))
+        hint-fn (or (:error-hint-fn entry) default-error-hint)]
+    {:slot        slot
+     :message     (or message "Unknown network error")
+     :code        (or code :net-error)
+     :status      status
+     :service     (:service safe)
+     :url         (:url safe)
+     :query       (:query safe)
+     :retry-after (get headers "retry-after")
+     :at          now-sec
+     :hint        (hint-fn status code)}))
+
+(defn- cancel-slot-effects [state slot]
+  (if-let [{:keys [handle]} (get-in state [:in-flight slot])]
+    [[[:net/cancel-and-release handle]]
+     (update state :in-flight dissoc slot)]
+    [[] state]))
+
+(defn step-transport
+  "Pure transition function: [state [event-type payload]] -> [state' effects-vec].
+   Events: :dispatch, :started, :poll-result, :clear-errors, :shutdown."
+  [state [event-type payload]]
+  (case event-type
+    :dispatch
+    (let [{:keys [slot req decoder-fn status-decoder-fn error-hint-fn sample-fn
+                  cached token offline? now-sec timeout-ms optional-404? meta]
+           :or   {timeout-ms 15000}} payload
+          [cancel-fx s1] (cancel-slot-effects state slot)
+          use-offline?   (or (boolean offline?)
+                             (and (contains? payload :token)
+                                  (or (nil? token) (str/blank? (str token)))))]
+      (if use-offline?
+        [(-> s1
+             (update :pending dissoc slot)
+             (assoc-in [:slots slot] {:status :ready
+                                      :data   (when sample-fn (sample-fn))
+                                      :mode   :sample})
+             (assoc-in [:telemetry :mode] :sample))
+         cancel-fx]
+        (let [req' (cond-> req
+                     (:etag cached) (assoc-in [:headers "If-None-Match"] (:etag cached)))]
+          [(-> s1
+               (assoc-in [:pending slot] {:req               req'
+                                          :decoder-fn        decoder-fn
+                                          :status-decoder-fn status-decoder-fn
+                                          :error-hint-fn     error-hint-fn
+                                          :optional-404?     (boolean optional-404?)
+                                          :cached            cached
+                                          :meta              meta
+                                          :started-at        now-sec})
+               (assoc-in [:telemetry :mode] :live))
+           (conj cancel-fx
+                 [:net/start {:slot slot :req req' :timeout-ms timeout-ms}])])))
+
+    :started
+    (let [{:keys [slot handle req]} payload
+          entry (get-in state [:pending slot])]
+      (if (and entry (= req (:req entry)))
+        [(-> state
+             (update :pending dissoc slot)
+             (assoc-in [:in-flight slot] (assoc entry :handle handle)))
+         []]
+        ;; Superseded before :started arrived -> release immediately
+        [state [[:net/cancel-and-release handle]]]))
+
+    :poll-result
+    (let [{:keys [slot handle outcome status headers parsed-body byte-count error now-sec]} payload
+          entry (get-in state [:in-flight slot])]
+      (if (not= handle (:handle entry))
+        ;; Stale handle -> no-op
+        [state []]
+        (let [s1 (update state :in-flight dissoc slot)]
+          (case outcome
+            :complete
+            (cond
+              (= status 304)
+              [(-> s1
+                   (update-in [:telemetry :hits-304] (fnil inc 0))
+                   (assoc-in [:slots slot] {:status :ready
+                                            :data   (get-in entry [:cached :data])
+                                            :mode   :cached}))
+               []]
+
+              (and (= status 404) (:optional-404? entry))
+              [(-> s1
+                   (assoc-in [:slots slot] {:status :not-found
+                                            :data   nil
+                                            :mode   :live}))
+               []]
+
+              :else
+              (let [st-dec (or (:status-decoder-fn entry) default-decode-status)
+                    res    (st-dec {:status status :headers headers}
+                                   parsed-body
+                                   now-sec
+                                   (:decoder-fn entry))]
+                (if (r/ok? res)
+                  (let [data (second res)
+                        etag (get headers "etag")]
+                    [(-> s1
+                         (update-in [:telemetry :bytes-rx] (fnil + 0) (or byte-count 0))
+                         (assoc-in [:slots slot] {:status :ready :data data :mode :live}))
+                     (if etag
+                       [[:cache/put {:slot slot :req (:req entry) :etag etag :data data}]]
+                       [])])
+                  (let [err-map (second res)
+                        msg     (or (when (map? err-map) (:msg err-map))
+                                    (str "HTTP " status))
+                        detail  (make-error-detail slot entry
+                                                   {:message msg
+                                                    :code    (when (map? err-map) (:code err-map))
+                                                    :status  status
+                                                    :headers headers
+                                                    :now-sec now-sec})]
+                    [(-> s1
+                         (assoc-in [:slots slot :error] msg)
+                         (assoc-in [:slots slot :error-detail] detail))
+                     []]))))
+
+            :error
+            (let [msg    (or error "Network request failed")
+                  detail (make-error-detail slot entry
+                                            {:message msg
+                                             :code    :net-error
+                                             :status  nil
+                                             :headers {}
+                                             :now-sec now-sec})]
+              [(-> s1
+                   (assoc-in [:slots slot :error] msg)
+                   (assoc-in [:slots slot :error-detail] detail))
+               []])
+
+            :canceled
+            [s1 []]
+
+            :invalid
+            (let [msg    "Invalid HTTP handle"
+                  detail (make-error-detail slot entry
+                                            {:message msg
+                                             :code    :invalid-handle
+                                             :status  nil
+                                             :headers {}
+                                             :now-sec now-sec})]
+              [(-> s1
+                   (assoc-in [:slots slot :error] msg)
+                   (assoc-in [:slots slot :error-detail] detail))
+               []])))))
+
+    :clear-errors
+    [(update state :slots
+             (fn [slots]
+               (into {}
+                     (map (fn [[k v]] [k (dissoc v :error :error-detail)]))
+                     slots)))
+     []]
+
+    :shutdown
+    (let [handles (map :handle (vals (:in-flight state)))]
+      [(-> state
+           (assoc :in-flight {})
+           (assoc :pending {}))
+       (mapv (fn [h] [:net/cancel-and-release h]) handles)])
+
+    [state []]))
+
+;; ---------- Generic Pure Projections ----------
+
+(defn project-error-entries
+  "Returns a deterministic sorted vector of structured error diagnostics for
+   every slot currently carrying an error. Never includes secrets."
+  [tx-state]
+  (->> (:slots tx-state)
+       (keep (fn [[slot info]]
+               (when-let [msg (:error info)]
+                 (or (:error-detail info)
+                     {:slot        slot
+                      :message     msg
+                      :code        :net-error
+                      :status      nil
+                      :service     nil
+                      :url         nil
+                      :query       {}
+                      :retry-after nil
+                      :at          nil
+                      :hint        (default-error-hint nil :net-error)}))))
+       (sort-by (comp str :slot))
+       vec))
+
+(defn project-error-tooltip
+  "Concise multi-line hover tooltip summarizing active slot network errors."
+  [tx-state]
+  (let [errs (project-error-entries tx-state)
+        n    (count errs)]
+    (when (pos? n)
+      (let [header (str "Network error on " n (if (= n 1) " slot" " slots")
+                        " (click for full details):")
+            lines  (map (fn [{:keys [slot status message]}]
+                          (str "- " (name slot)
+                               (when status (str " [HTTP " status "]"))
+                               ": " message))
+                        (take 5 errs))
+            more   (when (> n 5) [(str "  ... and " (- n 5) " more")])]
+        (str/join "\n" (concat [header] lines more))))))
+
+(defn project-connection-badge
+  "Projects a top-bar connection badge from token + transport state.
+   Invariant: when token is absent/blank, NEVER projects :live.
+   Optional `labels` map overrides display strings (:fetching :offline :live :cached :ready)."
+  ([token tx-state] (project-connection-badge token tx-state {}))
+  ([token tx-state labels]
+   (let [has-token? (and (string? token) (not (str/blank? token)))
+         fetching?  (boolean (or (seq (:in-flight tx-state)) (seq (:pending tx-state))))
+         err-count  (count (project-error-entries tx-state))
+         has-err?   (pos? err-count)
+         modes      (set (keep :mode (vals (:slots tx-state))))]
+     (cond
+       fetching?
+       {:kind :fetching :label (or (:fetching labels) "FETCHING...") :urgent? true :error-count err-count}
+
+       has-err?
+       {:kind        :error
+        :label       (if (> err-count 1)
+                       (str "NET ERROR (" err-count ")")
+                       "NET ERROR")
+        :urgent?     true
+        :error-count err-count}
+
+       (not has-token?)
+       {:kind :sample :label (or (:offline labels) "OFFLINE SAMPLE") :urgent? false :error-count 0}
+
+       (contains? modes :live)
+       {:kind :live :label (or (:live labels) "LIVE") :urgent? false :error-count 0}
+
+       (contains? modes :cached)
+       {:kind :cached :label (or (:cached labels) "CACHED") :urgent? false :error-count 0}
+
+       :else
+       {:kind :ready :label (or (:ready labels) "LIVE READY") :urgent? false :error-count 0}))))

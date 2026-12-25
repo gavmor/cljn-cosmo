@@ -1,0 +1,141 @@
+(ns kit.result
+  "Two-track Result combinators with cleanly separated algebraic effects:
+   1. Core two-track values: [:ok val] | [:err err-map]
+   2. Monadic (fail-fast) sequencing: rmap, rmap-err, rbind, rmap2, or-else, reither
+   3. Applicative error accumulation (Validated, intentionally no rbind):
+      combine-valid, validate-all, decode-batch (plus partition-batch for partial recovery)
+   4. Writer-style non-fatal warnings ({:value v :warnings [...]} vector monoid):
+      with-warnings, warn-entry, warn, merge-warnings, wbind.
+   100% pure jank — zero C++ FFI, zero JVM interop.")
+
+;; ---------- 1. Core Two-Track Values & Predicates ----------
+
+(defn ok [v] [:ok v])
+
+(defn err
+  "Constructs [:err payload]. Accepts either a pre-built error map/value (1-arity)
+   or structured fields (code, field, msg, optional extra map)."
+  ([payload]
+   [:err payload])
+  ([code field msg]
+   [:err {:code code :field field :msg msg}])
+  ([code field msg extra]
+   [:err (merge {:code code :field field :msg msg} extra)]))
+
+(defn ok? [res]
+  (and (vector? res) (= :ok (first res))))
+
+(defn err? [res]
+  (and (vector? res) (= :err (first res))))
+
+;; ---------- 2. Monadic (Fail-Fast) Combinators ----------
+
+(defn rmap
+  "Transforms the :ok value with f, leaving :err untouched."
+  [res f]
+  (if (ok? res)
+    [:ok (f (second res))]
+    res))
+
+(defn rmap-err
+  "Transforms the :err payload with f into a shared error shape."
+  [res f]
+  (if (err? res)
+    [:err (f (second res))]
+    res))
+
+(defn rbind
+  "Monadic bind: applies f (x -> Result) to :ok, or short-circuits on :err."
+  [res f]
+  (if (ok? res)
+    (f (second res))
+    res))
+
+(defn rmap2
+  "Combines two Results using f; short-circuits on the first :err."
+  [ra rb f]
+  (rbind ra (fn [a] (rmap rb (fn [b] (f a b))))))
+
+(defn or-else
+  "Recovers from :err by invoking fallback-fn (fn [] -> Result)."
+  [res fallback-fn]
+  (if (ok? res) res (fallback-fn)))
+
+(defn reither
+  "Eliminator: applies on-err to :err payload or on-ok to :ok value."
+  [res on-err on-ok]
+  (if (ok? res)
+    (on-ok (second res))
+    (on-err (second res))))
+
+;; ---------- 3. Applicative Error Accumulation (Validated) ----------
+
+(defn- as-err-vec [e]
+  (if (vector? e) e [e]))
+
+(defn combine-valid
+  "Applicative map2 that evaluates both Results and accumulates :err payloads
+   into a vector rather than short-circuiting."
+  [ra rb f]
+  (cond
+    (and (ok? ra) (ok? rb))   [:ok (f (second ra) (second rb))]
+    (and (err? ra) (err? rb)) [:err (into (as-err-vec (second ra))
+                                          (as-err-vec (second rb)))]
+    (err? ra)                 [:err (as-err-vec (second ra))]
+    :else                     [:err (as-err-vec (second rb))]))
+
+(defn validate-all
+  "Applies f (x -> Result) to every item in coll, accumulating ALL :err payloads
+   into [:err [...]] or returning [:ok [...]] when zero errors occurred."
+  [f coll]
+  (reduce (fn [acc x]
+            (combine-valid acc (f x) conj))
+          [:ok []]
+          coll))
+
+(defn decode-batch
+  "TraverseA alias for validating/decoding a homogeneous collection of raw records."
+  [decode-one raw-coll]
+  (validate-all decode-one raw-coll))
+
+(defn partition-batch
+  "Applies decode-one to every item, partitioning into {:valid [...] :errors [...]}
+   for partial-recovery boundaries (e.g. live API feeds)."
+  [decode-one raw-coll]
+  (reduce (fn [acc raw]
+            (reither (decode-one raw)
+                     #(update acc :errors conj %)
+                     #(update acc :valid conj %)))
+          {:valid [] :errors []}
+          raw-coll))
+
+;; ---------- 4. Writer-Style Non-Fatal Warnings ({:value v :warnings [...]}) ----------
+
+(defn warn-entry
+  "Constructs a canonical structured diagnostic map for :warnings vectors."
+  ([code msg] (warn-entry code msg {}))
+  ([code msg meta-map]
+   {:code code :msg msg :meta (or meta-map {})}))
+
+(defn with-warnings
+  "Wraps a pure value in a Writer-style {:value v :warnings [...]} pair."
+  ([v]          {:value v :warnings []})
+  ([v warnings] {:value v :warnings (vec (or warnings []))}))
+
+(defn warn
+  "Appends a single warning map to a Writer-style {:value :warnings} pair."
+  [w-val warning]
+  (update w-val :warnings (fn [ws] (conj (vec (or ws [])) warning))))
+
+(defn merge-warnings
+  "Composes two {:value :warnings} pairs with f, concatenating warning logs."
+  [wa wb f]
+  {:value    (f (:value wa) (:value wb))
+   :warnings (into (vec (or (:warnings wa) []))
+                   (or (:warnings wb) []))})
+
+(defn wbind
+  "Monadic bind for {:value :warnings}: threads :value into f and concatenates warnings."
+  [{:keys [value warnings]} f]
+  (let [res (f value)]
+    (update res :warnings #(into (vec (or warnings [])) (or % [])))))

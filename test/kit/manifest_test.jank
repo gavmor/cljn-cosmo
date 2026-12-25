@@ -20,7 +20,8 @@
                         {:name "a" :kind :gui :entry "nope"
                          :capabilities #{:ui/bogus}}]}
         results
-        [(check "good valid" true (:valid? (manifest/validate good)))
+        [(check "kit-version 0.4.3" "0.4.3" manifest/kit-version)
+         (check "good valid" true (:valid? (manifest/validate good)))
          (check "errors accumulate" true
                 (>= (count (:errors (manifest/validate bad))) 7))
          (check "console default caps" #{}

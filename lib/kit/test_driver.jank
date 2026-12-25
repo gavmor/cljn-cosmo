@@ -73,7 +73,7 @@
     (parse-edn-reply (proc-rpc hid (pr-str cmd-vec)))
     [:err {:code :not-connected :msg "No active test-driver session; call connect-process! first"}]))
 
-;; ---------- Public Minimal Interface (5 primitives for ApplicationForAT) ----------
+;; ---------- Public Minimal Interface (6 primitives for ApplicationForAT) ----------
 
 (defn step!
   "Advances the GUI frame loop by `n` frames."
@@ -89,6 +89,13 @@
   "Focuses the widget matching `label`, replaces its contents with `text`, and presses Enter."
   [label text]
   (send-cmd! [:type (str label) (str text)]))
+
+(defn wheel!
+  "Scrolls the mouse wheel vertically by `delta-y` over the visible widget matching
+   `label` (or viewport center when `label` is empty or nil). Negative `delta-y`
+   scrolls down; positive scrolls up."
+  [label delta-y]
+  (send-cmd! [:wheel (if (nil? label) "" (str label)) (double delta-y)]))
 
 (defn visible-widgets
   "Returns [:ok [{:label ... :kind ... :x ... :y ... :w ... :h ...} ...]] for the current frame."

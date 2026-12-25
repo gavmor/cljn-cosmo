@@ -18,6 +18,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <fstream>
@@ -96,6 +97,7 @@ struct FrameAction
     MouseMove,
     MouseDown,
     MouseUp,
+    MouseWheel,
     SelectAllDown,
     SelectAllUp,
     BackspaceDown,
@@ -108,6 +110,7 @@ struct FrameAction
   float x = 0.0f;
   float y = 0.0f;
   std::string payload;
+  float wheel_y = 0.0f;
 };
 
 struct ActiveStdioCmd
@@ -235,6 +238,10 @@ void apply_action(ImGuiIO &io, FrameAction const &act)
       io.AddMousePosEvent(act.x, act.y);
       io.AddMouseButtonEvent(0, false);
       break;
+    case FrameAction::Type::MouseWheel:
+      io.AddMousePosEvent(act.x, act.y);
+      io.AddMouseWheelEvent(0.0f, act.wheel_y);
+      break;
     case FrameAction::Type::SelectAllDown:
       io.AddKeyEvent(ImGuiMod_Ctrl, true);
       io.AddKeyEvent(ImGuiKey_A, true);
@@ -282,11 +289,21 @@ void enqueue_type_actions(DriverRuntime &r, float cx, float cy, std::string cons
   r.actions.push_back({FrameAction::Type::Noop, 0.0f, 0.0f, {}});
 }
 
+void enqueue_wheel_actions(DriverRuntime &r, float cx, float cy, float delta_y)
+{
+  r.actions.push_back({FrameAction::Type::MouseMove, cx, cy, {}, 0.0f});
+  r.actions.push_back({FrameAction::Type::MouseWheel, cx, cy, {}, delta_y});
+  // Two settle frames so scroll clamping and ImGuiListClipper ranges stabilize.
+  r.actions.push_back({FrameAction::Type::Noop, 0.0f, 0.0f, {}, 0.0f});
+  r.actions.push_back({FrameAction::Type::Noop, 0.0f, 0.0f, {}, 0.0f});
+}
+
 // ---------- Tiny EDN Command Line Parser (for --test-driver stdio) ----------
 // Accepts single-line EDN vectors:
 //   [:step 3]
 //   [:click "Charts"]
 //   [:type "Label" "text"]
+//   [:wheel "Label" -5.0]
 //   [:visible-widgets]
 //   [:screenshot "/tmp/out.png"]
 //   [:quit]
@@ -297,6 +314,8 @@ struct ParsedCmd
   std::string op;
   std::vector<std::string> str_args;
   int int_arg = 0;
+  double num_arg = 0.0;
+  bool has_num_arg = false;
   std::string err;
 };
 
@@ -350,7 +369,7 @@ ParsedCmd parse_cmd_line(std::string const &line)
   skip_ws(line, i);
   if (i >= line.size() || line[i] != ':')
   {
-    cmd.err = "Expected keyword command op (e.g. :step, :click, :type, :visible-widgets, :screenshot, :quit)";
+    cmd.err = "Expected keyword command op (e.g. :step, :click, :type, :wheel, :visible-widgets, :screenshot, :quit)";
     return cmd;
   }
   ++i;
@@ -382,12 +401,21 @@ ParsedCmd parse_cmd_line(std::string const &line)
       }
       cmd.str_args.push_back(std::move(arg));
     }
-    else if ((line[i] >= '0' && line[i] <= '9') || line[i] == '-')
+    else if ((line[i] >= '0' && line[i] <= '9') || line[i] == '-' || line[i] == '+')
     {
       size_t num_start = i;
-      if (line[i] == '-') ++i;
-      while (i < line.size() && line[i] >= '0' && line[i] <= '9') ++i;
-      cmd.int_arg = std::atoi(line.substr(num_start, i - num_start).c_str());
+      char const *begin = line.c_str() + num_start;
+      char *end = nullptr;
+      double val = std::strtod(begin, &end);
+      if (end == begin)
+      {
+        cmd.err = std::string("Invalid numeric argument at offset ") + std::to_string(num_start);
+        return cmd;
+      }
+      i = static_cast<size_t>(end - line.c_str());
+      cmd.num_arg = val;
+      cmd.int_arg = static_cast<int>(val);
+      cmd.has_num_arg = true;
     }
     else
     {
@@ -533,6 +561,43 @@ std::string type_text(std::string const &label, std::string const &text)
   return out;
 }
 
+std::string scroll_wheel(std::string const &label, double delta_y)
+{
+  auto &r = rt();
+  if (!r.frame_runner) return edn_err("no-frame-runner", "Host frame runner is not configured");
+  if (!std::isfinite(delta_y)) return edn_err("invalid-arg", "scroll_wheel requires finite delta_y");
+  float cx = 0.0f;
+  float cy = 0.0f;
+  if (label.empty())
+  {
+    if (ImGui::GetCurrentContext())
+    {
+      ImGuiIO const &io = ImGui::GetIO();
+      cx = io.DisplaySize.x * 0.5f;
+      cy = io.DisplaySize.y * 0.5f;
+    }
+  }
+  else
+  {
+    WidgetInfo const *w = find_widget_by_label(r.widgets, label);
+    if (!w) return edn_widget_not_found(label, r.widgets);
+    cx = w->x + w->w * 0.5f;
+    cy = w->y + w->h * 0.5f;
+  }
+  enqueue_wheel_actions(r, cx, cy, static_cast<float>(delta_y));
+  while (!r.actions.empty()) r.frame_runner();
+  std::string out = "[:ok {:wheeled ";
+  emit_escaped_str(out, label);
+  out += " :delta-y ";
+  emit_num(out, delta_y);
+  out += " :x ";
+  emit_num(out, cx);
+  out += " :y ";
+  emit_num(out, cy);
+  out += "}]";
+  return out;
+}
+
 std::string visible_widgets()
 {
   auto const &ws = rt().widgets;
@@ -656,6 +721,12 @@ void run_stdio_loop_sync()
       reply = cmd.str_args.size() == 2
                   ? type_text(cmd.str_args[0], cmd.str_args[1])
                   : edn_err("invalid-command", "[:type \"label\" \"text\"] requires 2 string arguments");
+    }
+    else if (cmd.op == "wheel")
+    {
+      reply = (cmd.str_args.size() == 1 && cmd.has_num_arg)
+                  ? scroll_wheel(cmd.str_args[0], cmd.num_arg)
+                  : edn_err("invalid-command", "[:wheel \"label\" delta-y] requires 1 string and 1 numeric argument");
     }
     else if (cmd.op == "visible-widgets")
     {
@@ -838,6 +909,52 @@ bool poll_stdio_frame(ImGuiIO &io, bool &quit_requested)
       emit_escaped_str(out, cmd.str_args[1]);
       out += " :label ";
       emit_escaped_str(out, cmd.str_args[0]);
+      out += "}]";
+      r.stdio_cmd.pending_ok_reply = std::move(out);
+      begin_frame(io);
+      return true;
+    }
+    if (cmd.op == "wheel")
+    {
+      if (cmd.str_args.size() != 1 || !cmd.has_num_arg)
+      {
+        send_stdio_reply(r, edn_err("invalid-command", "[:wheel \"label\" delta-y] requires 1 string and 1 numeric argument"));
+        continue;
+      }
+      if (!std::isfinite(cmd.num_arg))
+      {
+        send_stdio_reply(r, edn_err("invalid-arg", "scroll_wheel requires finite delta_y"));
+        continue;
+      }
+      float cx = 0.0f;
+      float cy = 0.0f;
+      if (cmd.str_args[0].empty())
+      {
+        cx = io.DisplaySize.x * 0.5f;
+        cy = io.DisplaySize.y * 0.5f;
+      }
+      else
+      {
+        WidgetInfo const *w = find_widget_by_label(r.widgets, cmd.str_args[0]);
+        if (!w)
+        {
+          send_stdio_reply(r, edn_widget_not_found(cmd.str_args[0], r.widgets));
+          continue;
+        }
+        cx = w->x + w->w * 0.5f;
+        cy = w->y + w->h * 0.5f;
+      }
+      enqueue_wheel_actions(r, cx, cy, static_cast<float>(cmd.num_arg));
+      r.stdio_cmd.active = true;
+      r.stdio_cmd.wants_screenshot = false;
+      std::string out = "[:ok {:wheeled ";
+      emit_escaped_str(out, cmd.str_args[0]);
+      out += " :delta-y ";
+      emit_num(out, cmd.num_arg);
+      out += " :x ";
+      emit_num(out, cx);
+      out += " :y ";
+      emit_num(out, cy);
       out += "}]";
       r.stdio_cmd.pending_ok_reply = std::move(out);
       begin_frame(io);

@@ -25,9 +25,10 @@ struct WidgetInfo
 // Pure data commands enqueued by jank and interpreted per frame.
 struct StepCmd
 {
-  enum class Kind { ClickLabel, TypeText, Screenshot } kind;
+  enum class Kind { ClickLabel, TypeText, ScrollWheel, Screenshot } kind;
   std::string label;
   std::string payload; // text to type, or output PNG path
+  double delta_y = 0.0;
 };
 
 // Hooked into ImGui's test-engine item callback & frame loop:
@@ -47,6 +48,7 @@ void record_text_widget(std::string const &label, char const *kind,
 std::string step_frames(int n);
 std::string click_label(std::string const &label);
 std::string type_text(std::string const &label, std::string const &text);
+std::string scroll_wheel(std::string const &label, double delta_y);
 std::string visible_widgets();
 std::string capture_screenshot(std::string const &path);
 

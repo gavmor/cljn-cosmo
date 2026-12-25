@@ -24,6 +24,20 @@
                           ui.text_scaled_wrapped text-scaled
                           ui.push_text_color push-text-color
                           ui.pop_style_color pop-style-color
+                          ui.begin_table_ex begin-table-ex
+                          ui.table_setup_scroll_freeze table-setup-scroll-freeze
+                          ui.table_setup_column table-setup-column
+                          ui.table_headers_row table-headers-row
+                          ui.table_next_row table-next-row
+                          ui.table_next_column table-next-column
+                          ui.end_table end-table
+                          ui.begin_clipper begin-clipper
+                          ui.clipper_include_item clipper-include-item
+                          ui.clipper_step clipper-step
+                          ui.clipper_display_start clipper-display-start
+                          ui.clipper_display_end clipper-display-end
+                          ui.end_clipper end-clipper
+                          ui.text_line_height_with_spacing text-line-height-with-spacing
                           gui_elapsed_seconds elapsed-seconds}))
 
 ;; State lives in Clojure; the bridge only draws. draw-frame! is called
@@ -46,7 +60,8 @@
         {:keys [amplitude frequency frames]} @state]
     (when (begin-window "jank + ImGui + ImPlot")
       (text (str "frame " frames "  t=" (int t) "s"
-                 "  ui-t=" (int (ui-elapsed))))
+                 "  ui-t=" (int (ui-elapsed))
+                 "  lh=" (int (text-line-height-with-spacing))))
       (diamond-rule 0.72 0.45 0.10)
       (button-colored "colored button" 180.0 0.72 0.45 0.10)
       (text-strikethrough 0.55 0.10 0.12 "crossed-out drive")
@@ -67,7 +82,36 @@
         (series-push! x y))
       (when (begin-plot "sin")
         (plot-line "amplitude*sin(frequency*x + t)")
-        (end-plot)))
+        (end-plot))
+      ;; Kit 0.4.3 smoke: 0-item clipper + 50k-row virtualized ScrollY table
+      (try
+        (begin-clipper 0 -1.0)
+        (clipper-include-item 0)
+        (loop [] (when (clipper-step) (recur)))
+        (finally (end-clipper)))
+      (when (begin-table-ex "clipper-smoke" 2 110.0)
+        (table-setup-scroll-freeze 0 1)
+        (table-setup-column "Row" 120.0)
+        (table-setup-column "Value" 0.0)
+        (table-headers-row)
+        (try
+          (begin-clipper 50000 -1.0)
+          (loop []
+            (when (clipper-step)
+              (let [s (clipper-display-start)
+                    e (clipper-display-end)]
+                (loop [i s]
+                  (when (< i e)
+                    (table-next-row)
+                    (table-next-column)
+                    (text (str "row " i))
+                    (table-next-column)
+                    (text (str "val " (* i 10)))
+                    (recur (inc i)))))
+              (recur)))
+          (finally
+            (end-clipper)))
+        (end-table)))
     (end-window)))
 
 (defn -main [& args]

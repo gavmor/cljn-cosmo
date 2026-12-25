@@ -220,6 +220,28 @@ void text_scaled_wrapped(double r, double g, double b,
 bool begin_table_ex(std::string const &id, int columns, double height);
 void table_setup_column(std::string const &label, double width);
 void table_headers_row();
+// Kit 0.4.3: ImGuiListClipper LIFO stack surface (caller balances
+// begin_clipper/end_clipper unconditionally via try/finally).
+// items_count is clamped to finite [0, INT_MAX - 1]; item_height <= 0.0
+// passes -1.0f for Dear ImGui's Step-0 auto-measure probe (or pass
+// text_line_height_with_spacing() for explicit fixed row height).
+// TableHeadersRow MUST be called BEFORE begin_clipper.
+void begin_clipper(int items_count, double item_height);
+void clipper_include_item(int item_index);
+void clipper_include_range(int item_begin, int item_end);
+bool clipper_step();
+int clipper_display_start();
+int clipper_display_end();
+double clipper_items_height();
+void end_clipper();
+double text_line_height_with_spacing();
+// Sticky table headers/columns (ImGui::TableSetupScrollFreeze) and
+// table/window vertical scroll helpers.
+void table_setup_scroll_freeze(int cols, int rows);
+double get_scroll_y();
+double get_scroll_max_y();
+void set_scroll_y(double y);
+void set_scroll_here_y(double center_y_ratio);
 bool node_selected(int id);
 void node_select(int id);
 void node_clear_selection();

@@ -65,15 +65,27 @@ if has_cap data/json; then
 fi
 echo "capabilities: $KIT_CAPABILITIES"
 
-# Incremental: skip when object pair is newer than source. Header changes
-# are not tracked; rm -rf "$BUILD_DIR" to force. gui_main.cpp includes
-# $GEN_DIR/modules.inc, so its object also depends on that file: adding a
-# namespace must not serve a gui_main.o with stale module registration.
+# Incremental: skip when object pair is newer than source. Bridge/driver
+# headers (plot_bridge.hpp, kit_test_driver.hpp) and gui_main's generated
+# modules.inc are tracked explicitly; for other headers, rm -rf "$BUILD_DIR".
 fresh() {
   [[ -f "$2" && -f "$BUILD_DIR/.aarch64/$(basename "$2")" && "$2" -nt "$1" ]] || return 1
-  if [[ "$1" == "$ROOT/cpp/gui_main.cpp" && -f "$GEN_DIR/modules.inc" ]]; then
-    [[ "$2" -nt "$GEN_DIR/modules.inc" ]] || return 1
-  fi
+  case "$1" in
+    "$ROOT/cpp/plot_bridge.cpp")
+      [[ "$2" -nt "$ROOT/cpp/plot_bridge.hpp" ]] || return 1
+      [[ ! -f "$ROOT/cpp/kit_test_driver.hpp" || "$2" -nt "$ROOT/cpp/kit_test_driver.hpp" ]] || return 1
+      ;;
+    "$ROOT/cpp/kit_test_driver.cpp")
+      [[ "$2" -nt "$ROOT/cpp/kit_test_driver.hpp" ]] || return 1
+      ;;
+    "$ROOT/cpp/gui_main.cpp")
+      [[ "$2" -nt "$ROOT/cpp/plot_bridge.hpp" ]] || return 1
+      [[ ! -f "$ROOT/cpp/kit_test_driver.hpp" || "$2" -nt "$ROOT/cpp/kit_test_driver.hpp" ]] || return 1
+      if [[ -f "$GEN_DIR/modules.inc" ]]; then
+        [[ "$2" -nt "$GEN_DIR/modules.inc" ]] || return 1
+      fi
+      ;;
+  esac
 }
 
 compile_c() { # src obj extra-flags...

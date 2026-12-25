@@ -15,9 +15,11 @@
 #include "kit_test_driver.hpp"
 #endif
 
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <vector>
 
@@ -33,6 +35,18 @@ std::map<std::string, std::vector<double>> named_x;
 std::map<std::string, std::vector<double>> named_y;
 std::map<std::string, OhlcSeries> named_ohlc;
 int pane_color_depth = 0;
+
+#ifdef KIT_UI_TEST_DRIVER
+// Gate text/combo/badge/separator widget recording globally on
+// ImGui::IsItemVisible() so clipped off-screen rows and ImGuiListClipper
+// Step-0 (-1.0f) probe rows never leak into kit::test_driver/visible_widgets().
+void record_text_widget(std::string const &label, char const *kind,
+                        float x, float y, float w, float h)
+{
+  if (!ImGui::IsItemVisible()) return;
+  kit::test_driver::record_text_widget(label, kind, x, y, w, h);
+}
+#endif
 
 ImU32 col32(double r, double g, double b, int a = 255)
 {
@@ -127,7 +141,24 @@ bool debug_enabled() { return debug_level() >= 1; }
 void debug_log(char const *msg) {
   if (debug_enabled()) { std::fprintf(stderr, "[kit-debug] %s\n", msg); std::fflush(stderr); }
 }
-void set_frame_no(long n) { frame_no = n; }
+namespace {
+// Pointer-stable LIFO stack: ImGuiContext::ClipperTempData stores a raw
+// `this` pointer (`data->ListClipper = this`) and asserts equality in End().
+// std::deque guarantees pointer/reference stability on emplace_back/pop_back
+// (NEVER std::vector).
+std::deque<ImGuiListClipper> clipper_stack;
+void reset_orphan_clippers()
+{
+  if (clipper_stack.empty()) return;
+  debug_log("warning: draining unbalanced clipper stack at frame boundary");
+  while (!clipper_stack.empty())
+  {
+    clipper_stack.back().End();
+    clipper_stack.pop_back();
+  }
+}
+} // namespace
+void set_frame_no(long n) { reset_orphan_clippers(); frame_no = n; }
 char const *last_ui_call() {
   std::snprintf(last_call_buf, sizeof last_call_buf,
                 "frame %ld %s label=\"%s\"", frame_no, last_fn, last_label);
@@ -306,7 +337,7 @@ void text(std::string const &s)
 #ifdef KIT_UI_TEST_DRIVER
   ImVec2 mn = ImGui::GetItemRectMin();
   ImVec2 mx = ImGui::GetItemRectMax();
-  kit::test_driver::record_text_widget(s, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
+  record_text_widget(s, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
 #endif
 }
 
@@ -409,7 +440,7 @@ std::string combo_search(std::string const &label, std::string const &current,
     ImVec2 mn = ImGui::GetItemRectMin();
     ImVec2 mx = ImGui::GetItemRectMax();
     if (!vis.empty() && mx.x > mn.x && mx.y > mn.y)
-      kit::test_driver::record_text_widget(vis, "combo", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
+      record_text_widget(vis, "combo", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
   }
 #endif
   if (open)
@@ -592,7 +623,7 @@ void text_colored(double r, double g, double b, std::string const &s)
 #ifdef KIT_UI_TEST_DRIVER
   ImVec2 mn = ImGui::GetItemRectMin();
   ImVec2 mx = ImGui::GetItemRectMax();
-  kit::test_driver::record_text_widget(s, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
+  record_text_widget(s, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
 #endif
 }
 
@@ -604,7 +635,7 @@ void text_wrapped(double r, double g, double b, std::string const &s)
 #ifdef KIT_UI_TEST_DRIVER
   ImVec2 mn = ImGui::GetItemRectMin();
   ImVec2 mx = ImGui::GetItemRectMax();
-  kit::test_driver::record_text_widget(s, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
+  record_text_widget(s, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
 #endif
   ImGui::PopTextWrapPos();
 }
@@ -819,7 +850,7 @@ void badge(double r, double g, double b, std::string const &s)
   dl->AddText(ImVec2(pos.x + pad.x, pos.y + pad.y), ink, s.c_str());
   ImGui::Dummy(ImVec2(size.x + pad.x * 2, size.y + pad.y * 2));
 #ifdef KIT_UI_TEST_DRIVER
-  kit::test_driver::record_text_widget(s, "text", pos.x, pos.y,
+  record_text_widget(s, "text", pos.x, pos.y,
                                        size.x + pad.x * 2, size.y + pad.y * 2);
 #endif
 }
@@ -883,7 +914,7 @@ void separator_text(std::string const &label)
 #ifdef KIT_UI_TEST_DRIVER
   ImVec2 mn = ImGui::GetItemRectMin();
   ImVec2 mx = ImGui::GetItemRectMax();
-  kit::test_driver::record_text_widget(label, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
+  record_text_widget(label, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
 #endif
 }
 bool begin_table_plain(std::string const &id, int columns)
@@ -1046,6 +1077,80 @@ void table_setup_column(std::string const &label, double width)
 }
 
 void table_headers_row() { ImGui::TableHeadersRow(); }
+
+void begin_clipper(int items_count, double item_height)
+{
+  note_ui_call("begin_clipper", "");
+  int clamped = items_count < 0 ? 0 : items_count;
+  if (clamped >= INT_MAX) clamped = INT_MAX - 1;
+  float const h = item_height > 0.0 ? static_cast<float>(item_height) : -1.0f;
+  clipper_stack.emplace_back();
+  clipper_stack.back().Begin(clamped, h);
+}
+
+void clipper_include_item(int item_index)
+{
+  if (clipper_stack.empty() || item_index < 0) return;
+  auto &c = clipper_stack.back();
+  if (c.TempData != nullptr && c.DisplayStart < 0 && item_index < c.ItemsCount)
+    c.IncludeItemByIndex(item_index);
+}
+
+void clipper_include_range(int item_begin, int item_end)
+{
+  if (clipper_stack.empty()) return;
+  auto &c = clipper_stack.back();
+  if (c.TempData == nullptr || c.DisplayStart >= 0) return;
+  int lo = item_begin < 0 ? 0 : item_begin;
+  int hi = item_end > c.ItemsCount ? c.ItemsCount : item_end;
+  if (lo < hi) c.IncludeItemsByIndex(lo, hi);
+}
+
+bool clipper_step()
+{
+  if (clipper_stack.empty()) return false;
+  return clipper_stack.back().Step();
+}
+
+int clipper_display_start()
+{
+  return clipper_stack.empty() ? 0 : clipper_stack.back().DisplayStart;
+}
+
+int clipper_display_end()
+{
+  return clipper_stack.empty() ? 0 : clipper_stack.back().DisplayEnd;
+}
+
+double clipper_items_height()
+{
+  return clipper_stack.empty() ? 0.0 : static_cast<double>(clipper_stack.back().ItemsHeight);
+}
+
+void end_clipper()
+{
+  if (clipper_stack.empty()) return;
+  clipper_stack.back().End();
+  clipper_stack.pop_back();
+}
+
+double text_line_height_with_spacing()
+{
+  return static_cast<double>(ImGui::GetTextLineHeightWithSpacing());
+}
+
+void table_setup_scroll_freeze(int cols, int rows)
+{
+  ImGui::TableSetupScrollFreeze(cols, rows);
+}
+
+double get_scroll_y() { return ImGui::GetScrollY(); }
+double get_scroll_max_y() { return ImGui::GetScrollMaxY(); }
+void set_scroll_y(double y) { ImGui::SetScrollY(static_cast<float>(y)); }
+void set_scroll_here_y(double center_y_ratio)
+{
+  ImGui::SetScrollHereY(static_cast<float>(center_y_ratio));
+}
 
 #ifdef KIT_UI_NODES
 bool node_selected(int id) { return ImNodes::IsNodeSelected(id); }

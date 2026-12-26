@@ -5,6 +5,7 @@
 // operation returns a single-line EDN Result string ("[:ok ...]" / "[:err ...]").
 #include "kit_test_driver.hpp"
 #include "plot_bridge.hpp"
+#include "window_activity.hpp"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -106,6 +107,8 @@ struct FrameAction
     TypeUtf8,
     EnterDown,
     EnterUp,
+    KeyChordDown,
+    KeyChordUp,
     Screenshot
   } type = Type::Noop;
   float x = 0.0f;
@@ -237,6 +240,7 @@ void apply_action(DriverRuntime &r, ImGuiIO &io, FrameAction const &act)
     case FrameAction::Type::SelectAllDown:
     case FrameAction::Type::BackspaceDown:
     case FrameAction::Type::EnterDown:
+    case FrameAction::Type::KeyChordDown:
       ui::note_input_activity();
       break;
     case FrameAction::Type::TypeUtf8:
@@ -303,6 +307,62 @@ void apply_action(DriverRuntime &r, ImGuiIO &io, FrameAction const &act)
     case FrameAction::Type::EnterUp:
       io.AddKeyEvent(ImGuiKey_Enter, false);
       break;
+    case FrameAction::Type::KeyChordDown:
+    case FrameAction::Type::KeyChordUp:
+    {
+      bool const down = (act.type == FrameAction::Type::KeyChordDown);
+      auto const spec = ui::detail::parse_key_chord(act.payload);
+      if (!spec.valid) break;
+      auto to_key = [](ui::detail::KeyCode key) -> ImGuiKey {
+        using K = ui::detail::KeyCode;
+        switch (key)
+        {
+          case K::Tab: return ImGuiKey_Tab;
+          case K::Left: return ImGuiKey_LeftArrow;
+          case K::Right: return ImGuiKey_RightArrow;
+          case K::Up: return ImGuiKey_UpArrow;
+          case K::Down: return ImGuiKey_DownArrow;
+          case K::PageUp: return ImGuiKey_PageUp;
+          case K::PageDown: return ImGuiKey_PageDown;
+          case K::Home: return ImGuiKey_Home;
+          case K::End: return ImGuiKey_End;
+          case K::Insert: return ImGuiKey_Insert;
+          case K::Delete: return ImGuiKey_Delete;
+          case K::Backspace: return ImGuiKey_Backspace;
+          case K::Space: return ImGuiKey_Space;
+          case K::Enter: return ImGuiKey_Enter;
+          case K::Escape: return ImGuiKey_Escape;
+          default: break;
+        }
+        int v = static_cast<int>(key);
+        if (v >= static_cast<int>(K::Digit0) && v <= static_cast<int>(K::Digit9))
+          return static_cast<ImGuiKey>(ImGuiKey_0 + (v - static_cast<int>(K::Digit0)));
+        if (v >= static_cast<int>(K::A) && v <= static_cast<int>(K::Z))
+          return static_cast<ImGuiKey>(ImGuiKey_A + (v - static_cast<int>(K::A)));
+        if (v >= static_cast<int>(K::F1) && v <= static_cast<int>(K::F12))
+          return static_cast<ImGuiKey>(ImGuiKey_F1 + (v - static_cast<int>(K::F1)));
+        return ImGuiKey_None;
+      };
+      ImGuiKey const key = to_key(spec.key);
+      if (key == ImGuiKey_None) break;
+      if (down)
+      {
+        if (spec.ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        if (spec.shift) io.AddKeyEvent(ImGuiMod_Shift, true);
+        if (spec.alt) io.AddKeyEvent(ImGuiMod_Alt, true);
+        if (spec.super) io.AddKeyEvent(ImGuiMod_Super, true);
+        io.AddKeyEvent(key, true);
+      }
+      else
+      {
+        io.AddKeyEvent(key, false);
+        if (spec.super) io.AddKeyEvent(ImGuiMod_Super, false);
+        if (spec.alt) io.AddKeyEvent(ImGuiMod_Alt, false);
+        if (spec.shift) io.AddKeyEvent(ImGuiMod_Shift, false);
+        if (spec.ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, false);
+      }
+      break;
+    }
   }
 }
 
@@ -635,6 +695,26 @@ std::string scroll_wheel(std::string const &label, double delta_y)
   return out;
 }
 
+std::string press_key(std::string const &chord)
+{
+  auto &r = rt();
+  if (!r.frame_runner)
+    return edn_err("no-frame-runner", "Test driver frame runner not installed");
+  auto const spec = ui::detail::parse_key_chord(chord);
+  if (!spec.valid)
+    return edn_err("invalid-key", std::string("Invalid key chord: ") + chord);
+
+  r.actions.push_back({FrameAction::Type::KeyChordDown, 0.0f, 0.0f, chord});
+  r.actions.push_back({FrameAction::Type::KeyChordUp, 0.0f, 0.0f, chord});
+  r.actions.push_back({FrameAction::Type::Noop, 0.0f, 0.0f, {}});
+  while (!r.actions.empty()) r.frame_runner();
+
+  std::string out = "[:ok {:key ";
+  emit_escaped_str(out, chord);
+  out += "}]";
+  return out;
+}
+
 std::string visible_widgets()
 {
   auto const &ws = rt().widgets;
@@ -764,6 +844,12 @@ void run_stdio_loop_sync()
       reply = (cmd.str_args.size() == 1 && cmd.has_num_arg)
                   ? scroll_wheel(cmd.str_args[0], cmd.num_arg)
                   : edn_err("invalid-command", "[:wheel \"label\" delta-y] requires 1 string and 1 numeric argument");
+    }
+    else if (cmd.op == "key")
+    {
+      reply = cmd.str_args.size() == 1
+                  ? press_key(cmd.str_args[0])
+                  : edn_err("invalid-command", "[:key \"chord\"] requires 1 string argument");
     }
     else if (cmd.op == "visible-widgets")
     {
@@ -992,6 +1078,31 @@ bool poll_stdio_frame(ImGuiIO &io, bool &quit_requested)
       emit_num(out, cx);
       out += " :y ";
       emit_num(out, cy);
+      out += "}]";
+      r.stdio_cmd.pending_ok_reply = std::move(out);
+      begin_frame(io);
+      return true;
+    }
+    if (cmd.op == "key")
+    {
+      if (cmd.str_args.size() != 1)
+      {
+        send_stdio_reply(r, edn_err("invalid-command", "[:key \"chord\"] requires 1 string argument"));
+        continue;
+      }
+      auto const spec = ui::detail::parse_key_chord(cmd.str_args[0]);
+      if (!spec.valid)
+      {
+        send_stdio_reply(r, edn_err("invalid-key", std::string("Invalid key chord: ") + cmd.str_args[0]));
+        continue;
+      }
+      r.actions.push_back({FrameAction::Type::KeyChordDown, 0.0f, 0.0f, cmd.str_args[0]});
+      r.actions.push_back({FrameAction::Type::KeyChordUp, 0.0f, 0.0f, cmd.str_args[0]});
+      r.actions.push_back({FrameAction::Type::Noop, 0.0f, 0.0f, {}});
+      r.stdio_cmd.active = true;
+      r.stdio_cmd.wants_screenshot = false;
+      std::string out = "[:ok {:key ";
+      emit_escaped_str(out, cmd.str_args[0]);
       out += "}]";
       r.stdio_cmd.pending_ok_reply = std::move(out);
       begin_frame(io);

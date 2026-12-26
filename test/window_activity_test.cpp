@@ -108,4 +108,44 @@ int main()
   async_win.set_focused(true);
   assert(async_win.note_event(ui::detail::InputEventKind::MouseMove, false, /*nonzero=*/true, /*valid=*/true));
   assert(async_win.input_activity_sequence() == s0 + 3);
+
+  // Quit request latch (null backend & native orderly shutdown).
+  {
+    ui::detail::WindowActivity state;
+    assert(!state.quit_requested());
+    state.request_quit();
+    assert(state.quit_requested());
+    state.request_quit();
+    assert(state.quit_requested());
+  }
+
+  // Key chord parser: valid chords, case-insensitivity, whitespace, aliases.
+  {
+    auto q = ui::detail::parse_key_chord("Ctrl+Q");
+    assert(q.valid && q.ctrl && !q.shift && !q.alt && !q.super);
+    assert(q.key == ui::detail::KeyCode::Q);
+
+    auto q_lower = ui::detail::parse_key_chord("  control + q ");
+    assert(q_lower.valid && q_lower.ctrl && q_lower.key == ui::detail::KeyCode::Q);
+
+    auto multi = ui::detail::parse_key_chord("Shift+Alt+Cmd+F12");
+    assert(multi.valid && !multi.ctrl && multi.shift && multi.alt && multi.super);
+    assert(multi.key == ui::detail::KeyCode::F12);
+
+    auto esc = ui::detail::parse_key_chord("Esc");
+    assert(esc.valid && !esc.ctrl && esc.key == ui::detail::KeyCode::Escape);
+
+    auto digit = ui::detail::parse_key_chord("Ctrl+0");
+    assert(digit.valid && digit.ctrl && digit.key == ui::detail::KeyCode::Digit0);
+
+    // Invalid chords must be rejected cleanly.
+    assert(!ui::detail::parse_key_chord("").valid);
+    assert(!ui::detail::parse_key_chord("Ctrl").valid);
+    assert(!ui::detail::parse_key_chord("Ctrl+").valid);
+    assert(!ui::detail::parse_key_chord("+Q").valid);
+    assert(!ui::detail::parse_key_chord("Ctrl+A+B").valid);
+    assert(!ui::detail::parse_key_chord("Ctrl+F13").valid);
+    assert(!ui::detail::parse_key_chord("Ctrl+F0").valid);
+    assert(!ui::detail::parse_key_chord("Ctrl+Bogus").valid);
+  }
 }

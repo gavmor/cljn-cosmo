@@ -73,11 +73,13 @@ fresh() {
   case "$1" in
     "$ROOT/cpp/plot_bridge.cpp")
       [[ "$2" -nt "$ROOT/cpp/plot_bridge.hpp" ]] || return 1
+      [[ "$2" -nt "$ROOT/cpp/window_activity.hpp" ]] || return 1
       [[ ! -f "$ROOT/cpp/kit_test_driver.hpp" || "$2" -nt "$ROOT/cpp/kit_test_driver.hpp" ]] || return 1
       ;;
     "$ROOT/cpp/kit_test_driver.cpp")
       [[ "$2" -nt "$ROOT/cpp/kit_test_driver.hpp" ]] || return 1
       [[ "$2" -nt "$ROOT/cpp/plot_bridge.hpp" ]] || return 1
+      [[ "$2" -nt "$ROOT/cpp/window_activity.hpp" ]] || return 1
       ;;
     "$ROOT/cpp/gui_main.cpp")
       [[ "$2" -nt "$ROOT/cpp/plot_bridge.hpp" ]] || return 1

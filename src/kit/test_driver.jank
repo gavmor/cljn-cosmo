@@ -97,6 +97,11 @@
   [label delta-y]
   (send-cmd! [:wheel (if (nil? label) "" (str label)) (double delta-y)]))
 
+(defn key!
+  "Presses and releases a keyboard chord such as \"Ctrl+Q\" or \"Escape\"."
+  [chord]
+  (send-cmd! [:key (str chord)]))
+
 (defn visible-widgets
   "Returns [:ok [{:label ... :kind ... :x ... :y ... :w ... :h ...} ...]] for the current frame."
   []

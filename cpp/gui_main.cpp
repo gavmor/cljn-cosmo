@@ -180,7 +180,8 @@ int run_null_backend_loop()
   else
   {
     long n = frame_limit > 0 ? frame_limit : 10;
-    kit::test_driver::step_frames(static_cast<int>(n));
+    for (long i = 0; i < n && !window_activity.quit_requested(); ++i)
+      kit::test_driver::step_frames(1);
     std::printf("gui-null: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
   }
 
@@ -289,7 +290,8 @@ void frame_cb()
   sg_commit();
 
   ++frame_count;
-  if (td_quit || (frame_limit > 0 && frame_count >= frame_limit))
+  if (td_quit || window_activity.quit_requested() ||
+      (frame_limit > 0 && frame_count >= frame_limit))
   {
     sapp_request_quit();
   }
@@ -449,6 +451,16 @@ void clear_pending_input()
     io.ClearInputKeys();
     io.ClearInputMouse();
   }
+}
+
+void request_quit()
+{
+  window_activity.request_quit();
+}
+
+bool quit_requested()
+{
+  return window_activity.quit_requested();
 }
 } // namespace ui
 

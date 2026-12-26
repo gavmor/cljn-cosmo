@@ -49,6 +49,7 @@ std::string step_frames(int n);
 std::string click_label(std::string const &label);
 std::string type_text(std::string const &label, std::string const &text);
 std::string scroll_wheel(std::string const &label, double delta_y);
+std::string press_key(std::string const &chord);
 std::string visible_widgets();
 std::string capture_screenshot(std::string const &path);
 

@@ -1,5 +1,5 @@
 #include "plot_bridge.hpp"
-
+#include "window_activity.hpp"
 #include "imgui.h"
 #ifdef KIT_UI_NODES
 #include "imnodes.h"
@@ -1340,6 +1340,56 @@ void plot_vline(double x, std::string const &label,
 }
 #endif
 
+
+namespace
+{
+ImGuiKey to_imgui_key(ui::detail::KeyCode key)
+{
+  using K = ui::detail::KeyCode;
+  switch (key)
+  {
+    case K::Tab: return ImGuiKey_Tab;
+    case K::Left: return ImGuiKey_LeftArrow;
+    case K::Right: return ImGuiKey_RightArrow;
+    case K::Up: return ImGuiKey_UpArrow;
+    case K::Down: return ImGuiKey_DownArrow;
+    case K::PageUp: return ImGuiKey_PageUp;
+    case K::PageDown: return ImGuiKey_PageDown;
+    case K::Home: return ImGuiKey_Home;
+    case K::End: return ImGuiKey_End;
+    case K::Insert: return ImGuiKey_Insert;
+    case K::Delete: return ImGuiKey_Delete;
+    case K::Backspace: return ImGuiKey_Backspace;
+    case K::Space: return ImGuiKey_Space;
+    case K::Enter: return ImGuiKey_Enter;
+    case K::Escape: return ImGuiKey_Escape;
+    default: break;
+  }
+  int v = static_cast<int>(key);
+  if (v >= static_cast<int>(K::Digit0) && v <= static_cast<int>(K::Digit9))
+    return static_cast<ImGuiKey>(ImGuiKey_0 + (v - static_cast<int>(K::Digit0)));
+  if (v >= static_cast<int>(K::A) && v <= static_cast<int>(K::Z))
+    return static_cast<ImGuiKey>(ImGuiKey_A + (v - static_cast<int>(K::A)));
+  if (v >= static_cast<int>(K::F1) && v <= static_cast<int>(K::F12))
+    return static_cast<ImGuiKey>(ImGuiKey_F1 + (v - static_cast<int>(K::F1)));
+  return ImGuiKey_None;
+}
+} // namespace
+
+bool shortcut_pressed(std::string const &chord)
+{
+  if (!ImGui::GetCurrentContext()) return false;
+  auto const spec = ui::detail::parse_key_chord(chord);
+  if (!spec.valid) return false;
+  ImGuiKey const key = to_imgui_key(spec.key);
+  if (key == ImGuiKey_None) return false;
+  ImGuiKeyChord im_chord = static_cast<ImGuiKeyChord>(key);
+  if (spec.ctrl) im_chord |= ImGuiMod_Ctrl;
+  if (spec.shift) im_chord |= ImGuiMod_Shift;
+  if (spec.alt) im_chord |= ImGuiMod_Alt;
+  if (spec.super) im_chord |= ImGuiMod_Super;
+  return ImGui::Shortcut(im_chord, ImGuiInputFlags_RouteGlobal);
+}
 
 void series_clear()
 {

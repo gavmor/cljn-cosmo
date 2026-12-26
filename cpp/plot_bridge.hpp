@@ -52,6 +52,16 @@ void note_input_activity();
 // screensaver dismissal so the dismissing click/key does not activate
 // underlying widgets on the same or trickled next frame).
 void clear_pending_input();
+// Requests an orderly GUI shutdown at the end of the current frame (calls
+// sapp_request_quit() on native backends; stops the finite null-backend loop
+// and latches quit_requested() for test inspection).
+void request_quit();
+bool quit_requested();
+// Global keyboard shortcut check via ImGui::Shortcut(RouteGlobal).
+// chord is '+'-joined modifiers + key, e.g. "Ctrl+Q", "Ctrl+Shift+S",
+// "Alt+F4", "Escape" (case-insensitive). Returns false if chord is invalid
+// or no ImGui context is active.
+bool shortcut_pressed(std::string const &chord);
 bool begin_window(std::string const &title);
 void end_window();
 void text(std::string const &s);

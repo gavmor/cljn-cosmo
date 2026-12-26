@@ -1,0 +1,8 @@
+{:paths ["src"]
+ :aliases
+ {:test {:extra-paths ["test"]}
+  :examples {:extra-paths ["examples"]}
+  :dev {:extra-paths ["test" "examples"]}
+  ;; Upstream ClojureNative convention for dropping org.clojure/clojure
+  ;; when invoking `jank --module-path $(clojure -A:delete-clojure:test -Spath)`.
+  :delete-clojure {:extra-deps {org.clojure/clojure {:local/root "deps/empty"}}}}}

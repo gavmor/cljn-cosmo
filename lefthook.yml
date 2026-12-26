@@ -2,8 +2,14 @@ pre-commit:
   parallel: true
   commands:
     shellcheck:
-      glob: "scripts/*.sh"
+      glob: "{scripts/*.sh,bin/*.sh,bin/cljn-cosmo}"
       run: shellcheck {staged_files}
     cpp-format:
-      glob: "cpp/*.cpp"
+      glob: "cpp/*.{cpp,hpp}"
       run: clang-format --dry-run --Werror {staged_files}
+    clj-kondo:
+      glob: "*.jank"
+      run: clj-kondo --lint {staged_files}
+    standard-clj:
+      glob: "*.jank"
+      run: standard-clj check {staged_files}

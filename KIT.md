@@ -123,9 +123,10 @@ stops the fold and `:expect` receives the result.
 
 Single-source the catalog in the app and invoke `run-all` from
 both the test suite and the CLI checks so they cannot drift.
-`lib/` is on the module path for every app build (unrequired kit
+`src/` is on the module path for every app build (unrequired kit
 namespaces are not compiled in); in CI test-commands add
-`$KIT_DIR/lib` to `--module-path`.
+`$KIT_DIR/src` to `--module-path` (`$KIT_DIR/lib` is retained as a
+backwards-compatible symlink to `src`).
 
 ## Binary size
 
@@ -139,7 +140,7 @@ down from ~52/57 MB at `-O0`. App/GUI TUs stay `-O0`+sections
 
 `KIT_DEBUG=1 ./app.com` prints startup milestones (clojure.core, entry module, init, frame 1), deduped nil-label warnings, and projection notices to stderr; `KIT_DEBUG=2` adds per-frame/per-ui-call echo. Level is max(`KIT_DEBUG`, the app alias registered with `(diag/ensure-init! "MYAPP_DEBUG" state summary-fn)` on the first frame); the alias is forwarded to the C++ bridge so milestones and the breadcrumb agree. Milestones before the first frame (clojure.core, entry load, init) honour `KIT_DEBUG` only — registration is deferred to `draw-frame!` because AOT compile-module executes top-level forms in the host JIT, where bridge symbols may not resolve. On an exception in `draw-frame!` (C++ `what()` or jank/unknown) it dumps frame number + last bridge ui call + label (`<nil>` distinct from `""`), kept in fixed 64-char buffers with no allocation on the ui path. Release APEs are linked `-s` (stripped for size), which is why runtime stack traces show empty frames; the last-ui-call breadcrumb replaces symbols for field reports. For a symbol-bearing build, set `KIT_KEEP_SYMBOLS=1` when building (omits `-s`, adds `-g`).
 
-`kit.diag` (lib, 0.3.19; alias registration 0.3.20): `(diag/ensure-init! "MYAPP_DEBUG" state summary-fn)`, `(diag/level)`, `(diag/milestone! …)`, `(diag/echo! …)`, `(diag/watch-state! atom summary-fn)` — add-watch with `not=` guard on the summary, so apps wire diagnostics in 2–3 lines.
+`kit.diag` (src, 0.3.19; alias registration 0.3.20): `(diag/ensure-init! "MYAPP_DEBUG" state summary-fn)`, `(diag/level)`, `(diag/milestone! …)`, `(diag/echo! …)`, `(diag/watch-state! atom summary-fn)` — add-watch with `not=` guard on the summary, so apps wire diagnostics in 2–3 lines.
 
 
 ## Typed ImGui facade (`kit.ui-facade`, kit 0.3.22) & renderer (`kit.ui-components`, kit 0.4.4)
@@ -150,7 +151,7 @@ Controls are descriptors built only by smart constructors (`nav-tab`, `benign`/`
 
 ## Pure-jank shared libraries (kit 0.4.4)
 
-All `lib/kit/*` namespaces sit on `--module-path` automatically and are compiled into an app only when required:
+All `src/kit/*` namespaces (`lib -> src` compat symlink) sit on `--module-path` automatically and are compiled into an app only when required:
 
 - **`kit.result`:** Two-track `[:ok val] | [:err payload]` with cleanly separated algebraic effects:
   - Monadic fail-fast sequencing: `rmap`, `rmap-err`, `rbind`, `rmap2`, `or-else`, `reither`.
@@ -160,3 +161,10 @@ All `lib/kit/*` namespaces sit on `--module-path` automatically and are compiled
 - **`kit.transport-sm`:** Pure effect-returning HTTP slot state machine (`initial-state`, `step-transport` for `:dispatch` / `:started` / `:poll-result` / `:clear-errors` / `:shutdown`) handling slot supersede/cancel, ETag `If-None-Match` / `304 Not Modified`, `:optional-404?`, offline `:sample-fn` fallback, secret-scrubbed error diagnostics (`sanitize-req`, `project-error-entries`, `project-error-tooltip`), and `project-connection-badge`.
 - **`kit.net`:** Imperative `:net/http` shell over `net_bridge.hpp` and `kit.transport-sm` using Functional Dependency Injection via a single leading `deps` map (`{:rewrite-url identity :decode-body ... :cache-get ... :cache-put! ... :now-sec ...}`, bound once via `client` or `partial` at the app composition root) and an atomic 1-resource `with-net-release` bracket (`client`, `start-request`, `poll-request`, `fetch-sync`, `dispatch!`, `tick!`, `await-all!`, `clear-errors!`, `shutdown!`, plus pure `decode-poll-code`, `encode-url`, `encode-headers`, `parse-headers`). Zero hardcoded env vars, JSON/EDN parser coupling, or filesystem policy.
 - **`kit.gui-events`:** Pure GUI event routing and fullscreen reconciliation state machine (`initial-state`, `global-user-activity?`, `app-should-handle?`, `sync-observed-fullscreen`, `enter-fullscreen-override`, `dismiss-screensaver`, `step`) returning `[next-state effects]` with flat tagged effect vectors (`[:window/request-fullscreen {:target bool}]`), clearing app-tracked held keys on focus loss or queue overflow.
+
+## ClojureNative project layout & tooling
+
+- **Directory layout:** Distributable kit namespaces live under `src/kit/` (with `lib -> src` kept as a compatibility symlink for existing CI `test-command` callers), unit tests under `test/`, and sample/probe binaries under `examples/`.
+- **`deps.edn`, `.clj-kondo/config.edn`, `.standard-clj.edn`:** Standard Clojure/ClojureNative project metadata so editors (`clojure-lsp`, CIDER, Calva, Conjure), `clojure -A:delete-clojure:test -Spath`, `clj-kondo`, and `standard-clj` work out of the box (and are wired into `lefthook.yml`).
+- **REPL / nREPL:** Run `mise run repl` or `./scripts/repl.sh` (or `./scripts/repl.sh --app <app-dir> --port 7888`) to start a host `jank` terminal + nREPL session with `CPLUS_INCLUDE_PATH=$KIT/cpp` and all `kit.*` namespaces on `--module-path`.
+- **Unified test runner:** Run `mise run test` or `./scripts/test.sh` (or `./scripts/test.sh kit.time-test`) to auto-discover and run all `*_test.jank` `clojure.test` suites under `test/` via `kit.test-runner`, plus the Python launcher and C++ GUI bridge unit tests.

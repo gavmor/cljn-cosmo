@@ -41,7 +41,10 @@ jobs:
 
 It reads `:kit/version`, checks out that kit tag, builds, and
 uploads `target/*.com`. Your smoke tests and releases stay in your
-repo. Locally: `kit/bin/build-app.sh <app-dir> --fetch --sysroot`.
+repo. Locally: `kit/bin/cljn-cosmo build <app-dir>` (prebuilt kit) or
+`kit/bin/build-app.sh <app-dir> --fetch --sysroot` (source build).
+For REPL/nREPL and host tests: `kit/scripts/repl.sh --app <app-dir>`
+and `./scripts/test.sh` (or `mise run repl` / `mise run test`).
 
 Full contract: [KIT.md](KIT.md).
 

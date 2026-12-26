@@ -43,3 +43,24 @@ void release(int64_t handle);
 void sleep_ms(int ms);
 
 } // namespace net
+
+// Real forwarding namespace so AOT-compiled `kit.net` (`namespace kit::net`)
+// emits `net_bridge::*` instead of canonical `net::*`, which C++ would resolve
+// to `kit::net::*`.
+namespace net_bridge {
+inline int64_t start(std::string const &method,
+                     std::string const &url,
+                     std::string const &headers_raw,
+                     std::string const &body,
+                     int timeout_ms) {
+  return ::net::start(method, url, headers_raw, body, timeout_ms);
+}
+inline int poll(int64_t handle) { return ::net::poll(handle); }
+inline int http_status(int64_t handle) { return ::net::http_status(handle); }
+inline std::string response_headers(int64_t handle) { return ::net::response_headers(handle); }
+inline std::string response_body(int64_t handle) { return ::net::response_body(handle); }
+inline std::string error_message(int64_t handle) { return ::net::error_message(handle); }
+inline void cancel(int64_t handle) { ::net::cancel(handle); }
+inline void release(int64_t handle) { ::net::release(handle); }
+inline void sleep_ms(int ms) { ::net::sleep_ms(ms); }
+} // namespace net_bridge

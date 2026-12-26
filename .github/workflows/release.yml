@@ -67,6 +67,7 @@ jobs:
           ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.scenarios-test
           ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.ui-facade-test
           CPLUS_INCLUDE_PATH=$PWD/cpp ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.diag-test
+          CPLUS_INCLUDE_PATH=$PWD/cpp ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.libs-test-runner
 
       - name: Build sysroot
         run: |

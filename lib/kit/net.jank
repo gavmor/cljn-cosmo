@@ -1,0 +1,299 @@
+(ns kit.net
+  "Imperative HTTP shell over :net/http (net_bridge.hpp) and kit.transport-sm.
+   Uses Functional Dependency Injection via a single `deps` map (bound once via
+   `client` or `partial` at the app composition root) and an atomic 1-resource
+   `with-net-release` Bracket for handle lifecycle safety.
+   Zero hardcoded env vars, zero JSON/EDN parser coupling, zero filesystem policy."
+  (:include "net_bridge.hpp")
+  (:include "ctime")
+  (:require [clojure.string :as str]
+            [kit.result :as r]
+            [kit.transport-sm :as sm])
+  (:refer-global :rename {net.start            net-start
+                          net.poll             net-poll
+                          net.http_status      net-http-status
+                          net.response_headers net-response-headers
+                          net.response_body    net-response-body
+                          net.error_message    net-error-message
+                          net.cancel           net-cancel
+                          net.release          net-release
+                          net.sleep_ms         net-sleep-ms}))
+
+;; ---------- Pure Wire Helpers ----------
+
+(defn now-epoch-sec []
+  (double (cpp/std.time cpp/nullptr)))
+
+(def ^:private poll-code->kw
+  {0  :pending
+   1  :complete
+   -1 :error
+   -2 :canceled})
+
+(defn decode-poll-code
+  "Translates net_bridge integer poll codes into keywords immediately at the edge."
+  [code]
+  (get poll-code->kw (int code) :invalid))
+
+(def ^:private url-safe-punct #{\- \_ \. \~ \, \:})
+
+(defn- url-encode-char [ch]
+  (let [c (int ch)]
+    (if (or (<= 48 c 57) (<= 65 c 90) (<= 97 c 122)
+            (contains? url-safe-punct ch))
+      (str ch)
+      (format "%{:02X}" c))))
+
+(defn url-encode [s]
+  (apply str (map url-encode-char (str s))))
+
+(defn encode-url
+  "Serializes {:url :query} into a full URL string, then applies optional
+   injected `rewrite-url` HOF (fn [url-str] -> url-str, default `identity`)."
+  ([req] (encode-url identity req))
+  ([rewrite-url {:keys [url query]}]
+   (let [q-str    (when (seq query)
+                    (str/join "&" (map (fn [[k v]]
+                                         (str (url-encode k) "=" (url-encode v)))
+                                       (sort-by first query))))
+         full-url (if (seq q-str) (str url "?" q-str) (str url))]
+     (if (fn? rewrite-url) (rewrite-url full-url) full-url))))
+
+(defn encode-headers [headers-map]
+  (str/join "\n" (map (fn [[k v]] (str k ": " v)) (or headers-map {}))))
+
+(defn parse-headers
+  "Parses raw HTTP header lines into a map with lowercased keys and verbatim values."
+  [raw]
+  (if (str/blank? raw)
+    {}
+    (reduce (fn [acc line]
+              (if-let [idx (str/index-of line ":")]
+                (let [k (str/lower-case (str/trim (subs line 0 idx)))
+                      v (str/trim (subs line (inc idx)))]
+                  (if (seq k) (assoc acc k v) acc))
+                acc))
+            {}
+            (str/split-lines raw))))
+
+;; ---------- Atomic 1-Resource Bracket ----------
+
+(defn with-net-release
+  "Atomic 1-resource Bracket for a single net_bridge handle:
+   Accepts either a handle value or a zero-arg acquire thunk as first argument,
+   invokes (use-fn handle), and guarantees (net-release handle) in finally."
+  [handle-or-acquire use-fn]
+  (let [handle (if (fn? handle-or-acquire) (handle-or-acquire) handle-or-acquire)]
+    (try
+      (use-fn handle)
+      (finally
+        (when (some? handle)
+          (net-release handle))))))
+
+(defn cancel-and-release! [handle]
+  (with-net-release handle #(net-cancel %)))
+
+;; ---------- Functional Dependency Injection Defaults ----------
+
+(def default-deps
+  "Safe, app-agnostic defaults; callers override at the app composition root via `client` or `partial`."
+  {:rewrite-url identity
+   :decode-body (fn [raw-body _entry] (r/ok raw-body))
+   :cache-get   (fn [_slot _req] nil)
+   :cache-put!  (fn [_slot _req _etag _data _now-sec] nil)
+   :now-sec     now-epoch-sec})
+
+(defn resolve-deps
+  "Merges user-supplied `deps` with `default-deps` once (idempotent if already resolved)."
+  [deps]
+  (if (::resolved? deps)
+    deps
+    (assoc (merge default-deps (or deps {})) ::resolved? true)))
+
+;; ---------- Shared Edge Response Reader & Low-Level Primitives ----------
+
+(def ^:private empty-body-statuses #{204 304})
+
+(defn- read-http-response
+  "Reads status, headers, and optionally decodes body for a completed handle."
+  [decode-body handle entry]
+  (let [status  (net-http-status handle)
+        headers (parse-headers (net-response-headers handle))
+        skip?   (contains? empty-body-statuses status)
+        body    (if skip? "" (net-response-body handle))
+        dec-res (if skip? (r/ok nil) (decode-body body entry))]
+    {:status     status
+     :headers    headers
+     :skip?      skip?
+     :byte-count (count body)
+     :dec-res    dec-res}))
+
+(defn start-request
+  "Starts an async HTTP request using injected :rewrite-url; returns handle."
+  [deps {:keys [method headers body timeout-ms] :as req}]
+  (let [{:keys [rewrite-url]} (resolve-deps deps)
+        m-str (str/upper-case (name (or method :get)))]
+    (net-start m-str
+               (encode-url rewrite-url req)
+               (encode-headers headers)
+               (or body "")
+               (int (or timeout-ms 15000)))))
+
+(defn poll-request
+  "Non-blocking poll of a single handle. Does NOT release the handle while :pending."
+  [deps handle entry]
+  (let [{:keys [decode-body]} (resolve-deps deps)]
+    (case (decode-poll-code (net-poll handle))
+      :pending  (r/ok {:status :pending})
+      :canceled (r/ok {:status :canceled})
+      :error    (r/err :net-transport-error :http (net-error-message handle))
+      :complete (let [{:keys [status headers skip? byte-count dec-res]}
+                      (read-http-response decode-body handle entry)]
+                  (if skip?
+                    (r/ok {:status :complete :http-status status :headers headers
+                           :body nil :byte-count 0})
+                    (r/rmap dec-res
+                            (fn [decoded]
+                              {:status      :complete
+                               :http-status status
+                               :headers     headers
+                               :body        decoded
+                               :byte-count  byte-count}))))
+      (r/err :invalid-handle :http "Invalid HTTP handle"))))
+
+(defn fetch-sync
+  "Blocking convenience wrapper for :console binaries (NEVER call inside GUI draw-frame!).
+   Acquires and releases handle strictly via `with-net-release`."
+  [deps req]
+  (let [d (resolve-deps deps)]
+    (with-net-release
+      #(start-request d req)
+      (fn [handle]
+        (loop []
+          (let [res (poll-request d handle {:req req})]
+            (if (and (r/ok? res) (= :pending (:status (second res))))
+              (do (net-sleep-ms 15) (recur))
+              res)))))))
+
+;; ---------- Unified State-Machine Effect Interpreter ----------
+
+(defn- apply-event! [state-atom event]
+  (let [fx-atom (atom [])]
+    (swap! state-atom
+           (fn [s]
+             (let [[s' fx] (sm/step-transport s event)]
+               (reset! fx-atom fx)
+               s')))
+    @fx-atom))
+
+(declare step-and-run!)
+
+(defn- run-effect! [d state-atom [fx-type payload]]
+  (case fx-type
+    :net/cancel-and-release
+    (cancel-and-release! payload)
+
+    :cache/put
+    (let [{:keys [slot req etag data]} payload]
+      ((:cache-put! d) slot req etag data ((:now-sec d))))
+
+    :net/start
+    (let [{:keys [slot req timeout-ms]} payload
+          handle (start-request d (assoc req :timeout-ms timeout-ms))]
+      (step-and-run! d state-atom
+                     [:started {:slot slot :handle handle :req req}]))))
+
+(defn- step-and-run!
+  "Applies `event` to `state-atom` via `sm/step-transport` and executes resulting effects."
+  [deps state-atom event]
+  (let [d (resolve-deps deps)]
+    (doseq [fx (apply-event! state-atom event)]
+      (run-effect! d state-atom fx))))
+
+(defn dispatch!
+  "Dispatches a request for `:slot` through `kit.transport-sm` using injected `deps`."
+  [deps state-atom {:keys [slot req token offline?] :as opts}]
+  (let [d      (resolve-deps deps)
+        live?  (and (not offline?)
+                    (or (not (contains? opts :token))
+                        (sm/valid-token? token)))
+        cached (when live? ((:cache-get d) slot req))]
+    (step-and-run! d state-atom
+                   [:dispatch (assoc opts
+                                     :cached  cached
+                                     :now-sec ((:now-sec d)))])))
+
+(defn tick!
+  "Non-blocking per-frame poll of all in-flight slots. Safe for 60Hz GUI draw loops."
+  [deps state-atom]
+  (let [d   (resolve-deps deps)
+        now ((:now-sec d))
+        dec (:decode-body d)]
+    (doseq [[slot {:keys [handle] :as entry}] (:in-flight @state-atom)]
+      (let [outcome (decode-poll-code (net-poll handle))]
+        (when (not= outcome :pending)
+          (let [event
+                (with-net-release handle
+                  (fn [h]
+                    (case outcome
+                      :complete
+                      (let [{:keys [status headers byte-count dec-res]}
+                            (read-http-response dec h entry)]
+                        (if (and (<= 200 status 299) (r/err? dec-res))
+                          [:poll-result
+                           {:slot    slot
+                            :handle  h
+                            :outcome :error
+                            :error   (let [em (second dec-res)]
+                                       (if (map? em) (or (:msg em) (pr-str em)) (str em)))
+                            :now-sec now}]
+                          [:poll-result
+                           {:slot        slot
+                            :handle      h
+                            :outcome     :complete
+                            :status      status
+                            :headers     headers
+                            :parsed-body (when (r/ok? dec-res) (second dec-res))
+                            :byte-count  byte-count
+                            :now-sec     now}]))
+
+                      :error
+                      [:poll-result {:slot slot :handle h :outcome :error
+                                     :error (net-error-message h) :now-sec now}]
+
+                      [:poll-result {:slot slot :handle h :outcome outcome :now-sec now}])))]
+            (step-and-run! d state-atom event)))))))
+
+(defn await-all!
+  "Blocking helper strictly for :console binaries (NEVER call inside GUI draw-frame!)."
+  [deps state-atom]
+  (let [d (resolve-deps deps)]
+    (loop []
+      (when (seq (:in-flight @state-atom))
+        (tick! d state-atom)
+        (when (seq (:in-flight @state-atom))
+          (net-sleep-ms 15)
+          (recur))))))
+
+(defn clear-errors! [deps state-atom]
+  (step-and-run! (resolve-deps deps) state-atom [:clear-errors {}]))
+
+(defn shutdown! [deps state-atom]
+  (step-and-run! (resolve-deps deps) state-atom [:shutdown {}]))
+
+;; ---------- Pre-Resolved Client Factory ----------
+
+(defn client
+  "Resolves `deps` once at the app composition root and returns a map of
+   partially-applied HTTP/transport operations (zero per-frame deps merging)."
+  [deps]
+  (let [d (resolve-deps deps)]
+    {:deps          d
+     :start-request (partial start-request d)
+     :poll-request  (partial poll-request d)
+     :fetch-sync    (partial fetch-sync d)
+     :dispatch!     (partial dispatch! d)
+     :tick!         (partial tick! d)
+     :await-all!    (partial await-all! d)
+     :clear-errors! (partial clear-errors! d)
+     :shutdown!     (partial shutdown! d)}))

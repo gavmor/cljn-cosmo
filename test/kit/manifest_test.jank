@@ -20,7 +20,7 @@
                         {:name "a" :kind :gui :entry "nope"
                          :capabilities #{:ui/bogus}}]}
         results
-        [(check "kit-version 0.4.3" "0.4.3" manifest/kit-version)
+        [(check "kit-version 0.4.4" "0.4.4" manifest/kit-version)
          (check "good valid" true (:valid? (manifest/validate good)))
          (check "errors accumulate" true
                 (>= (count (:errors (manifest/validate bad))) 7))

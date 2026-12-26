@@ -1,0 +1,168 @@
+(ns kit.time
+  "Pure ClojureNative UTC calendar math (Howard Hinnant civil-from-days /
+   days-from-civil) and finite decimal/scientific string parsing via <cstdlib>/<cmath>.
+   Zero JVM interop; compiles identically on host jank and Cosmopolitan APE."
+  (:include "cmath")
+  (:include "cstdlib")
+  (:require [clojure.string :as str]))
+
+;; ---------- Finite Number Parsing (via <cstdlib> std::strtod & <cmath> std::isfinite) ----------
+
+(cpp/raw "
+static inline bool kit_is_finite_double(double d) {
+  return std::isfinite(d);
+}
+static inline bool kit_parse_finite_double(const char* s, double* out) {
+  if (!s || !*s) return false;
+  char* end = nullptr;
+  double d = std::strtod(s, &end);
+  if (end == s || *end != '\\0' || !std::isfinite(d)) return false;
+  *out = d;
+  return true;
+}
+")
+
+(defn finite-num?
+  "True when x is a number and neither NaN nor +/-Inf."
+  [x]
+  (and (number? x)
+       (boolean (cpp/kit_is_finite_double (double x)))))
+
+(defn- hex-float-prefix? [s]
+  (let [u (str/lower-case s)]
+    (or (str/starts-with? u "0x")
+        (str/starts-with? u "+0x")
+        (str/starts-with? u "-0x"))))
+
+(defn parse-double-str
+  "Pure ClojureNative finite number parser (zero JVM Double/parseDouble).
+   Accepts numbers or trimmed decimal/scientific strings; returns double or nil.
+   Rejects trailing garbage, NaN, Inf, overflow, and C99 hex floats."
+  [v]
+  (cond
+    (number? v)
+    (when (finite-num? v) (double v))
+
+    (string? v)
+    (let [s (str/trim v)]
+      (when (and (pos? (count s)) (not (hex-float-prefix? s)))
+        (let [out (cpp/double. 0.0)]
+          (when (cpp/kit_parse_finite_double s (cpp/& out))
+            out))))
+
+    :else nil))
+
+;; ---------- Howard Hinnant UTC Calendar Math ----------
+
+(defn- digit-char? [ch]
+  (let [c (int ch)]
+    (<= 48 c 57)))
+
+(defn- parse-int-slice [s start len]
+  (when (<= (+ start len) (count s))
+    (loop [i 0, acc 0]
+      (if (= i len)
+        acc
+        (let [ch (nth s (+ start i))]
+          (when (digit-char? ch)
+            (recur (inc i) (+ (* acc 10) (- (int ch) 48)))))))))
+
+(defn- civil-from-days [z-in]
+  (let [z   (+ (long z-in) 719468)
+        era (quot (if (>= z 0) z (- z 146096)) 146097)
+        doe (- z (* era 146097))
+        yoe (quot (- (+ doe (- (quot doe 1460)) (quot doe 36524)) (quot doe 146096)) 365)
+        y0  (+ yoe (* era 400))
+        doy (- doe (+ (* 365 yoe) (quot yoe 4) (- (quot yoe 100))))
+        mp  (quot (+ (* 5 doy) 2) 153)
+        d   (+ (- doy (quot (+ (* 153 mp) 2) 5)) 1)
+        m   (+ mp (if (< mp 10) 3 -9))
+        y   (+ y0 (if (<= m 2) 1 0))]
+    [y m d]))
+
+(defn- days-from-civil
+  "Howard Hinnant days-from-civil: UTC [y m d] -> days since 1970-01-01."
+  [y-in m-in d-in]
+  (let [y   (if (<= m-in 2) (dec y-in) y-in)
+        era (quot (if (>= y 0) y (- y 399)) 400)
+        yoe (- y (* era 400))
+        doy (+ (quot (+ (* 153 (+ m-in (if (> m-in 2) -3 9))) 2) 5) d-in -1)
+        doe (+ (* yoe 365) (quot yoe 4) (- (quot yoe 100)) doy)]
+    (+ (* era 146097) doe -719468)))
+
+(defn- epoch-sec->utc-parts [sec-floor]
+  (let [s       (long sec-floor)
+        days    (long (cpp/floor (/ (double s) 86400.0)))
+        rem-sec (- s (* days 86400))
+        hh      (quot rem-sec 3600)
+        mm      (quot (rem rem-sec 3600) 60)
+        ss      (rem rem-sec 60)
+        [y m d] (civil-from-days days)]
+    [y m d hh mm ss]))
+
+(defn epoch-sec->iso-date
+  "Pure UTC Unix-seconds -> \"YYYY-MM-DD\"."
+  [t-sec]
+  (let [[y m d] (epoch-sec->utc-parts (cpp/floor (double t-sec)))]
+    (format "{:04d}-{:02d}-{:02d}" y m d)))
+
+(defn epoch-sec->iso-utc
+  "Pure UTC Unix-seconds -> \"YYYY-MM-DDTHH:MM:SSZ\"."
+  [t-sec]
+  (let [[y m d hh mm ss] (epoch-sec->utc-parts (cpp/floor (double t-sec)))]
+    (format "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}Z" y m d hh mm ss)))
+
+(defn epoch-sec->iso-utc-us
+  "Pure UTC Unix-seconds -> \"YYYY-MM-DDTHH:MM:SS.uuuuuuZ\" preserving microsecond precision."
+  [t-sec]
+  (let [t         (double t-sec)
+        sec-floor (long (cpp/floor t))
+        frac-us   (long (cpp/llround (* (- t (double sec-floor)) 1000000.0)))
+        [s us]    (if (>= frac-us 1000000)
+                    [(inc sec-floor) (- frac-us 1000000)]
+                    [sec-floor (max 0 frac-us)])
+        [y m d hh mm ss] (epoch-sec->utc-parts s)]
+    (format "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}.{:06d}Z" y m d hh mm ss us)))
+
+(defn epoch-sec->hms-us
+  "Compact UTC \"HH:MM:SS.uuuuuu\" for high-density tables."
+  [t-sec]
+  (let [iso (epoch-sec->iso-utc-us t-sec)]
+    (subs iso 11 26)))
+
+(defn iso->epoch-sec
+  "Pure UTC ISO-8601 date/timestamp parser (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS[Z]).
+   Returns finite Unix seconds double or nil."
+  [raw]
+  (when (string? raw)
+    (let [s (str/trim raw)
+          n (count s)]
+      (when (and (>= n 10) (= (nth s 4) \-) (= (nth s 7) \-))
+        (let [y (parse-int-slice s 0 4)
+              m (parse-int-slice s 5 2)
+              d (parse-int-slice s 8 2)]
+          (when (and y m d (<= 1 m 12) (<= 1 d 31))
+            (let [base-days (days-from-civil y m d)]
+              (if (= n 10)
+                (double (* base-days 86400))
+                (when (and (>= n 19)
+                           (or (= (nth s 10) \T) (= (nth s 10) \space))
+                           (= (nth s 13) \:)
+                           (= (nth s 16) \:))
+                  (let [hh (parse-int-slice s 11 2)
+                        mm (parse-int-slice s 14 2)
+                        ss (parse-int-slice s 17 2)]
+                    (when (and hh mm ss (<= 0 hh 23) (<= 0 mm 59) (<= 0 ss 59))
+                      (double (+ (* base-days 86400)
+                                 (* hh 3600)
+                                 (* mm 60)
+                                 ss)))))))))))))
+
+(defn iso-date?
+  "True when `s` is a strict valid calendar \"YYYY-MM-DD\" string (rejects e.g. 2026-02-29)."
+  [s]
+  (boolean
+   (and (string? s)
+        (= 10 (count s))
+        (when-let [t (iso->epoch-sec s)]
+          (= s (epoch-sec->iso-date t))))))

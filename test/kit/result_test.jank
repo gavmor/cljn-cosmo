@@ -1,0 +1,62 @@
+(ns kit.result-test
+  (:require [clojure.test :refer [deftest is testing run-tests]]
+            [kit.result :as r]))
+
+(defn- parse-pos [x]
+  (if (and (number? x) (pos? x))
+    (r/ok (* 2 x))
+    (r/err :not-positive :x (str "Expected positive number, got " x))))
+
+(deftest core-constructors-and-predicates-test
+  (testing "ok/err constructors and predicates"
+    (is (r/ok? (r/ok 42)))
+    (is (not (r/err? (r/ok 42))))
+    (is (r/err? (r/err {:code :boom})))
+    (is (= [:err {:code :bad :field :f :msg "m"}] (r/err :bad :f "m")))
+    (is (= [:err {:code :bad :field :f :msg "m" :line 3}]
+           (r/err :bad :f "m" {:line 3})))))
+
+(deftest monadic-combinators-test
+  (testing "rmap, rmap-err, rbind, rmap2, or-else, and reither"
+    (is (= [:ok 11] (r/rmap (r/ok 10) inc)))
+    (is (= [:err :e] (r/rmap (r/err :e) inc)))
+    (is (= [:ok 10] (r/rmap-err (r/ok 10) (fn [e] {:wrapped e}))))
+    (is (= [:err {:wrapped :e}] (r/rmap-err (r/err :e) (fn [e] {:wrapped e}))))
+    (is (= [:err :stop] (r/rbind (r/err :stop) (fn [_] (r/ok 999)))))
+    (is (= [:ok 30] (r/rmap2 (r/ok 10) (r/ok 20) +)))
+    (is (= [:ok :fallback] (r/or-else (r/err :miss) #(r/ok :fallback))))
+    (is (= "err:boom" (r/reither (r/err :boom) #(str "err:" (name %)) #(str "ok:" %))))
+    (is (= "ok:7" (r/reither (r/ok 7) #(str "err:" (name %)) #(str "ok:" %))))))
+
+(deftest applicative-validated-test
+  (testing "combine-valid, validate-all, decode-batch, and partition-batch"
+    (is (= [:err [:e1 :e2]] (r/combine-valid (r/err :e1) (r/err :e2) vector)))
+    (is (= [:ok [2 4 6]] (r/validate-all parse-pos [1 2 3])))
+    (let [res (r/validate-all parse-pos [1 -2 3 0 -5])]
+      (is (r/err? res))
+      (is (= 3 (count (second res))))
+      (is (every? #(= :not-positive (:code %)) (second res))))
+    (is (= [:ok [10 20]] (r/decode-batch parse-pos [5 10])))
+    (let [b (r/partition-batch parse-pos [1 -1 3 0])]
+      (is (= [2 6] (:valid b)))
+      (is (= 2 (count (:errors b)))))))
+
+(deftest writer-warnings-test
+  (testing "with-warnings, warn, merge-warnings, and wbind"
+    (let [w-step (fn [v]
+                   (-> (r/with-warnings (+ v 10))
+                       (r/warn (r/warn-entry :step-note "added 10"))))]
+      (is (= {:value :data :warnings [{:code :w1 :msg "first" :meta {}}]}
+             (-> (r/with-warnings :data)
+                 (r/warn (r/warn-entry :w1 "first")))))
+      (is (= {:value 30 :warnings [:a :b]}
+             (r/merge-warnings (r/with-warnings 10 [:a])
+                               (r/with-warnings 20 [:b])
+                               +)))
+      (is (= {:value 15 :warnings [:init {:code :step-note :msg "added 10" :meta {}}]}
+             (r/wbind (r/with-warnings 5 [:init]) w-step))))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.result-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

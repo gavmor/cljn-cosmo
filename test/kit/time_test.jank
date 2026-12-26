@@ -1,0 +1,48 @@
+(ns kit.time-test
+  (:require [clojure.test :refer [deftest is testing run-tests]]
+            [kit.time :as t]))
+
+(defn- approx= [a b]
+  (let [d (- (double a) (double b))]
+    (< (if (neg? d) (- d) d) 1e-6)))
+
+(deftest finite-num-and-strtod-parsing-test
+  (testing "finite-num? via std::isfinite"
+    (is (true? (t/finite-num? 42)))
+    (is (true? (t/finite-num? -3.5)))
+    (is (false? (t/finite-num? "42"))))
+
+  (testing "parse-double-str accepts valid numbers and trimmed decimal/scientific strings"
+    (is (approx= 123.45 (t/parse-double-str " 123.45 ")))
+    (is (approx= -0.005 (t/parse-double-str "-5e-3")))
+    (is (approx= 1000.0 (t/parse-double-str "+1E3")))
+    (is (approx= 42.0 (t/parse-double-str 42))))
+
+  (testing "parse-double-str rejects garbage, NaN, Inf, overflow, and C99 hex floats"
+    (doseq [bad ["" "   " "abc" "12.3.4" "123abc" "inf" "-Infinity" "NaN"
+                 "1e500" "-1e500" "0x1p2" "-0X1.fp3" "+0x10"]]
+      (is (nil? (t/parse-double-str bad)) (str "Expected nil for " (pr-str bad))))))
+
+(deftest utc-calendar-math-test
+  (testing "epoch-sec -> ISO-8601 date, UTC timestamp, and microsecond formats"
+    (is (= "1970-01-01" (t/epoch-sec->iso-date 0.0)))
+    (is (= "2026-12-22" (t/epoch-sec->iso-date 1797960000.0)))
+    (is (= "2024-02-29" (t/epoch-sec->iso-date 1709164800.0)))
+    (is (= "2026-12-22T17:20:00Z" (t/epoch-sec->iso-utc 1797960000.0)))
+    (is (= "2026-12-22T17:20:00.123456Z" (t/epoch-sec->iso-utc-us 1797960000.123456)))
+    (is (= "17:20:00.123456" (t/epoch-sec->hms-us 1797960000.123456))))
+
+  (testing "iso->epoch-sec round-trip and strict iso-date? calendar validation"
+    (is (approx= 1709164800.0 (t/iso->epoch-sec "2024-02-29")))
+    (is (approx= 1797960000.0 (t/iso->epoch-sec "2026-12-22T17:20:00Z")))
+    (is (nil? (t/iso->epoch-sec "2026/12/22")))
+    (is (true? (t/iso-date? "2024-02-29")))
+    (is (true? (t/iso-date? "2026-12-25")))
+    (is (false? (t/iso-date? "2026-02-29")))
+    (is (false? (t/iso-date? "2026-13-01")))
+    (is (false? (t/iso-date? "2026-12-25T00:00:00Z")))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.time-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

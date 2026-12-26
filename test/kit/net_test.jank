@@ -1,0 +1,45 @@
+(ns kit.net-test
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing run-tests]]
+            [kit.net :as net]
+            [kit.transport-sm :as sm]))
+
+(deftest wire-helpers-and-di-client-test
+  (let [mock-rewriter (fn [u] (str/replace u "https://api.example.test" "http://127.0.0.1:9999"))
+        req           {:url "https://api.example.test/v1/items"
+                       :query {"b" "hello world" "a" "1:2,3"}}]
+    (testing "decode-poll-code maps C++ ints to keywords"
+      (is (= [:pending :complete :error :canceled :invalid]
+             (mapv net/decode-poll-code [0 1 -1 -2 99]))))
+
+    (testing "encode-url sorts query params, encodes spaces, and applies :rewrite-url HOF"
+      (is (= "https://api.example.test/v1/items?a=1:2,3&b=hello%20world"
+             (net/encode-url req)))
+      (is (= "http://127.0.0.1:9999/v1/items?a=1:2,3&b=hello%20world"
+             (net/encode-url mock-rewriter req))))
+
+    (testing "parse-headers and encode-headers"
+      (is (= {} (net/parse-headers nil)))
+      (is (= {} (net/parse-headers "   ")))
+      (is (= {"content-type" "application/json" "etag" "W/\"abc\"" "x-empty" ""}
+             (net/parse-headers "Content-Type: application/json\r\nETag: W/\"abc\"\r\nX-Empty:\r\n")))
+      (let [s (net/encode-headers {"Accept" "application/json" "X-A" "1"})]
+        (is (str/includes? s "Accept: application/json"))
+        (is (str/includes? s "X-A: 1"))))
+
+    (testing "default-deps and pre-resolved client factory"
+      (is (= identity (:rewrite-url net/default-deps)))
+      (is (= [:ok "raw"] ((:decode-body net/default-deps) "raw" {})))
+      (let [cli     (net/client {:rewrite-url mock-rewriter})
+            st-atom (atom (sm/initial-state))]
+        (is (fn? (:dispatch! cli)))
+        (is (fn? (:tick! cli)))
+        (is (fn? (:shutdown! cli)))
+        ;; Offline dispatch via pre-resolved client runs cleanly with zero sockets
+        ((:dispatch! cli) st-atom {:slot :demo :req req :token "" :sample-fn (constantly :ok-sample)})
+        (is (= :ok-sample (get-in @st-atom [:slots :demo :data])))))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.net-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

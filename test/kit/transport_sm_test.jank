@@ -1,0 +1,81 @@
+(ns kit.transport-sm-test
+  (:require [clojure.test :refer [deftest is testing run-tests]]
+            [kit.transport-sm :as sm]))
+
+(def ^:private req1
+  {:service :api :method :get :url "https://example.test/v1/items"
+   :query {"id" "1" "api_key" "secret-xyz"}})
+
+(def ^:private req2
+  {:service :api :method :get :url "https://example.test/v1/items"
+   :query {"id" "2"}})
+
+(deftest token-and-offline-fallback-test
+  (testing "valid-token? predicate and offline sample fallback"
+    (is (true? (sm/valid-token? "tok")))
+    (is (false? (sm/valid-token? "")))
+    (is (false? (sm/valid-token? "   ")))
+    (is (false? (sm/valid-token? nil)))
+    (let [[s-off fx-off] (sm/step-transport (sm/initial-state)
+                                            [:dispatch {:slot :items :req req1 :token ""
+                                                        :sample-fn (constantly [:sample])}])]
+      (is (= [:sample] (get-in s-off [:slots :items :data])))
+      (is (= :sample (get-in s-off [:slots :items :mode])))
+      (is (= [] fx-off)))))
+
+(deftest supersede-etag-304-and-optional-404-test
+  (let [[s1 fx1] (sm/step-transport (sm/initial-state)
+                                    [:dispatch {:slot :items :req req1 :token "tok"
+                                                :cached {:etag "W/\"v1\"" :data [:old]} :now-sec 100.0}])
+        [s2 _]   (sm/step-transport s1 [:started {:slot :items :handle 1 :req (:req (get-in s1 [:pending :items]))}])
+        [s3 fx3] (sm/step-transport s2 [:dispatch {:slot :items :req req2 :token "tok" :now-sec 101.0}])
+        [s4 _]   (sm/step-transport s3 [:started {:slot :items :handle 2 :req req2}])
+        [s5 fx5] (sm/step-transport s4 [:poll-result {:slot :items :handle 1 :outcome :complete
+                                                      :status 200 :headers {} :parsed-body [:stale] :now-sec 102.0}])
+        [s-304 _] (sm/step-transport s2 [:poll-result {:slot :items :handle 1 :outcome :complete
+                                                       :status 304 :headers {"etag" "W/\"v1\""} :now-sec 103.0}])
+        [s-200 fx-200] (sm/step-transport s4 [:poll-result {:slot :items :handle 2 :outcome :complete
+                                                            :status 200 :headers {"etag" "W/\"v2\""}
+                                                            :parsed-body [:fresh] :byte-count 42 :now-sec 104.0}])
+        [so1 _] (sm/step-transport (sm/initial-state)
+                                   [:dispatch {:slot :opt :req req2 :token "tok" :optional-404? true :now-sec 105.0}])
+        [so2 _] (sm/step-transport so1 [:started {:slot :opt :handle 7 :req req2}])
+        [so3 _] (sm/step-transport so2 [:poll-result {:slot :opt :handle 7 :outcome :complete
+                                                      :status 404 :headers {} :parsed-body nil :now-sec 106.0}])]
+    (testing "ETag attachment and supersede cancel"
+      (is (= "W/\"v1\"" (get-in fx1 [0 1 :req :headers "If-None-Match"])))
+      (is (= [:net/cancel-and-release :net/start] (mapv first fx3)))
+      (is (= 2 (get-in s5 [:in-flight :items :handle])))
+      (is (= [] fx5)))
+
+    (testing "304 Not Modified reuse and 200 OK cache put"
+      (is (= 1 (get-in s-304 [:telemetry :hits-304])))
+      (is (= :cached (get-in s-304 [:slots :items :mode])))
+      (is (= [:old] (get-in s-304 [:slots :items :data])))
+      (is (= :live (get-in s-200 [:slots :items :mode])))
+      (is (= [:fresh] (get-in s-200 [:slots :items :data])))
+      (is (= 42 (get-in s-200 [:telemetry :bytes-rx])))
+      (is (= :cache/put (ffirst fx-200)))
+      (is (= :sample (:kind (sm/project-connection-badge "" s-200)))))
+
+    (testing ":optional-404? records :not-found with zero :error"
+      (is (= :not-found (get-in so3 [:slots :opt :status])))
+      (is (nil? (get-in so3 [:slots :opt :error])))
+      (is (= :live (:kind (sm/project-connection-badge "tok" so3)))))
+
+    (testing "error scrubbing, clear-errors, and shutdown"
+      (let [[se1 _]   (sm/step-transport s2 [:poll-result {:slot :items :handle 1 :outcome :complete
+                                                           :status 401 :headers {} :parsed-body nil :now-sec 107.0}])
+            [se2 _]   (sm/step-transport se1 [:clear-errors {}])
+            [sd fx-sd] (sm/step-transport s4 [:shutdown {}])]
+        (is (nil? (get-in se1 [:slots :items :error-detail :query "api_key"])))
+        (is (= :error (:kind (sm/project-connection-badge "tok" se1))))
+        (is (some? (sm/project-error-tooltip se1)))
+        (is (= [] (sm/project-error-entries se2)))
+        (is (= {} (:in-flight sd)))
+        (is (= [[:net/cancel-and-release 2]] fx-sd))))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.transport-sm-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

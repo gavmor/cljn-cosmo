@@ -1,0 +1,452 @@
+(ns leiningen.cosmo.build
+  "Emit C++ via host jank and compile/link console or GUI Cosmopolitan APE binaries
+  (replaces bin/build-app.sh, scripts/emit-cpp.sh, scripts/build-app.sh, scripts/build-gui.sh)."
+  (:refer-clojure :exclude [run!])
+  (:require [clojure.java.io :as io]
+            [clojure.java.shell :as sh]
+            [clojure.string :as str]
+            [leiningen.cosmo.cache :as cache]
+            [leiningen.cosmo.fetch :as fetch]
+            [leiningen.cosmo.sysroot :as sysroot])
+  (:import [java.io File]
+           [java.util Arrays]))
+
+(defn- resolve-tool [^File kit-root env-key default-name]
+  (or (System/getenv env-key)
+      (let [bundled (io/file kit-root ".toolchain/cosmocc/bin" default-name)]
+        (when (.canExecute bundled) (.getAbsolutePath bundled)))
+      (let [{:keys [exit out]} (sh/sh "which" default-name)]
+        (when (zero? exit) (str/trim out)))
+      (throw (ex-info (str "Required tool not found: " default-name) {}))))
+
+(defn- run! [cmd & [env-map]]
+  (let [args (if env-map (concat cmd [:env (merge (into {} (System/getenv)) env-map)]) cmd)
+        {:keys [exit out err]} (apply sh/sh args)]
+    (when-not (zero? exit)
+      (throw (ex-info (str "Command failed (" exit "): " (str/join " " cmd) "\n" out err)
+                      {:cmd cmd :exit exit})))
+    out))
+
+(defn- bytes-equal? [^File a ^File b]
+  (and (.isFile a) (.isFile b)
+       (= (.length a) (.length b))
+       (Arrays/equals (java.nio.file.Files/readAllBytes (.toPath a))
+                      (java.nio.file.Files/readAllBytes (.toPath b)))))
+
+(defn- copy-if-changed! [^File src ^File dst]
+  (.mkdirs (.getParentFile dst))
+  (when-not (bytes-equal? src dst)
+    (io/copy src dst)))
+
+(defn- write-if-changed! [text ^File dst]
+  (.mkdirs (.getParentFile dst))
+  (let [tmp (File/createTempFile "cljn-" ".tmp" (.getParentFile dst))]
+    (try
+      (spit tmp text)
+      (when-not (bytes-equal? tmp dst)
+        (io/copy tmp dst))
+      (finally
+        (.delete tmp)))))
+
+(defn- find-files [^File dir suffix]
+  (if-not (.isDirectory dir)
+    []
+    (->> (file-seq dir)
+         (filter #(and (.isFile ^File %) (str/ends-with? (.getName ^File %) suffix)))
+         (sort-by #(.getAbsolutePath ^File %)))))
+
+(defn load-fn-name [ns-str]
+  (str "jank_load_" (str/replace (str ns-str) #"[.-]" "_")))
+
+(defn write-modules-inc!
+  "Generate modules.inc mapping namespace -> jank_load_* for ape_main.cpp / gui_main.cpp."
+  [^File gen-dir]
+  (let [gp (.toPath (.getCanonicalFile gen-dir))
+        lines (for [^File cpp (find-files gen-dir ".cpp")
+                    :let [rel (str (.relativize gp (.toPath (.getCanonicalFile cpp))))
+                          ns-str (-> (subs rel 0 (- (count rel) 4))
+                                     (str/replace "/" ".")
+                                     (str/replace "_" "-"))]]
+                (format "JANK_MODULE(\"%s\", %s)" ns-str (load-fn-name ns-str)))]
+    (spit (io/file gen-dir "modules.inc") (str (str/join "\n" lines) "\n"))
+    lines))
+
+(defn emit-cpp!
+  "Host-side codegen: lower clojure.core, clojure.string, and main-ns to C++."
+  [{:keys [kit-root app-dir main-ns source-paths gen-dir jank-bin jank-src-dir]}]
+  (let [kit (io/file kit-root)
+        app (io/file (or app-dir kit))
+        source-paths (or source-paths
+                         (if (= (.getCanonicalPath app) (.getCanonicalPath kit))
+                           ["examples"]
+                           ["src"]))
+        jank (io/file (or jank-bin (System/getenv "JANK_BIN")
+                          (io/file kit ".toolchain/host-jank/usr/local/bin/jank")))
+        jank-src (io/file (or jank-src-dir (System/getenv "JANK_SRC_DIR")
+                              (io/file kit "vendor/clojurenative")))
+        gen (io/file (or gen-dir (io/file app "target/gen-cpp")))
+        gen-raw (io/file app "target/gen-raw")
+        core-src (io/file app "target/core-src")
+        tmpdir (io/file (or (System/getenv "TMPDIR") (io/file app "target/tmp")))]
+    (when-not (.canExecute jank)
+      (throw (ex-info (str "Host jank not found at " (.getAbsolutePath jank)) {})))
+    (.mkdirs tmpdir)
+    (cache/delete-recursively! gen-raw)
+    (cache/delete-recursively! core-src)
+    (.mkdirs (io/file gen "clojure"))
+    (.mkdirs (io/file core-src "clojure"))
+    (let [env {"TMPDIR" (.getAbsolutePath tmpdir)}]
+      ;; 1. clojure.core via core2 rename
+      (io/copy (io/file jank-src "compiler+runtime/src/jank/clojure/core.jank")
+               (io/file core-src "clojure/core2.jank"))
+      (println "==> compile-module clojure.core2 -> cpp")
+      (run! [(.getAbsolutePath jank) "--module-path" (.getAbsolutePath core-src)
+             "--target-dir" (.getAbsolutePath gen-raw) "--output-target" "cpp"
+             "compile-module" "clojure.core2"] env)
+      (let [^File c2 (first (filter #(= "core2.cpp" (.getName ^File %)) (find-files gen-raw ".cpp")))]
+        (when-not c2 (throw (ex-info "core2.cpp was not emitted" {})))
+        (write-if-changed! (str/replace (slurp c2) "core2" "core") (io/file gen "clojure/core.cpp")))
+
+      ;; 1b. clojure.string via string2 rename
+      (spit (io/file core-src "clojure/string2.jank")
+            (str/replace (slurp (io/file jank-src "compiler+runtime/src/jank/clojure/string.jank"))
+                         "(ns clojure.string" "(ns clojure.string2"))
+      (println "==> compile-module clojure.string2 -> cpp")
+      (run! [(.getAbsolutePath jank) "--module-path" (.getAbsolutePath core-src)
+             "--target-dir" (.getAbsolutePath gen-raw) "--output-target" "cpp"
+             "compile-module" "clojure.string2"] env)
+      (let [^File s2 (first (filter #(= "string2.cpp" (.getName ^File %)) (find-files gen-raw ".cpp")))]
+        (when-not s2 (throw (ex-info "string2.cpp was not emitted" {})))
+        (write-if-changed! (str/replace (slurp s2) "string2" "string") (io/file gen "clojure/string.cpp")))
+
+      ;; 2. Application module and its dependencies
+      (println "==> compile-module" main-ns "-> cpp")
+      (let [kit-src-dir (let [s (io/file kit "src")] (if (.isDirectory s) s (io/file kit "lib")))
+            mod-path (str/join ":" (conj (mapv #(.getAbsolutePath (io/file app %)) source-paths)
+                                         (.getAbsolutePath kit-src-dir)))]
+        (run! [(.getAbsolutePath jank) "--module-path" mod-path
+               "-I" (.getAbsolutePath (io/file kit "cpp"))
+               "--target-dir" (.getAbsolutePath gen-raw) "--output-target" "cpp"
+               "compile-module" (str main-ns)] env))
+
+      (let [emitted (atom #{"clojure/core.cpp" "clojure/string.cpp"})]
+        (doseq [^File cpp (find-files gen-raw ".cpp")]
+          (let [p (.getAbsolutePath cpp)
+                idx (.indexOf p "/_cache/")]
+            (when (>= idx 0)
+              (let [after (subs p (+ idx 8))
+                    slash (.indexOf after "/")
+                    rel (when (>= slash 0) (subs after (inc slash)))]
+                (when (and rel (not (#{"clojure/core2.cpp" "clojure/string2.cpp"} rel)))
+                  (swap! emitted conj rel)
+                  (copy-if-changed! cpp (io/file gen rel)))))))
+        (let [gp (.toPath (.getCanonicalFile gen))]
+          (doseq [^File old (find-files gen ".cpp")
+                  :let [rel (str (.relativize gp (.toPath (.getCanonicalFile old))))]
+                  :when (not (contains? @emitted rel))]
+            (.delete old))))
+      (write-modules-inc! gen)
+      gen)))
+
+(defn- has-cap? [caps cap-str]
+  (let [short-name (last (str/split cap-str #"/"))]
+    (boolean (some #(or (= % cap-str) (= % short-name)) caps))))
+
+(defn- fresh-obj? [^File build-dir ^File src ^File obj extra-deps]
+  (let [aarch (io/file build-dir ".aarch64" (.getName obj))]
+    (and (.isFile obj)
+         (.isFile aarch)
+         (> (.lastModified obj) (.lastModified src))
+         (every? #(or (not (.isFile ^File %)) (> (.lastModified obj) (.lastModified ^File %)))
+                 extra-deps))))
+
+(defn- compile-tu! [cc-or-cxx is-c? ^File build-dir opt ^File src ^File obj flags extra-deps]
+  (if (fresh-obj? build-dir src obj extra-deps)
+    (println "  cached" (.getName src))
+    (do
+      (println " " (.getName src))
+      (let [base (if is-c?
+                   [opt "-ffunction-sections" "-fdata-sections" "-mcosmo" "-w"]
+                   ["-std=gnu++20" opt "-ffunction-sections" "-fdata-sections" "-w" "-frtti" "-fexceptions"])]
+        (if (seq (System/getenv "SEQUENTIAL"))
+          (let [bindir (.getParentFile (io/file cc-or-cxx))
+                aarch-obj (io/file build-dir ".aarch64" (.getName obj))]
+            (.mkdirs (.getParentFile aarch-obj))
+            (run! (concat [(.getAbsolutePath (io/file bindir (str "x86_64-unknown-cosmo-" (if is-c? "cc" "c++"))))
+                           "-U__linux__"] base flags ["-c" (.getAbsolutePath src) "-o" (.getAbsolutePath obj)]))
+            (run! (concat [(.getAbsolutePath (io/file bindir (str "aarch64-unknown-cosmo-" (if is-c? "cc" "c++"))))
+                           "-U__linux__"] base flags ["-c" (.getAbsolutePath src) "-o" (.getAbsolutePath aarch-obj)])))
+          (run! (concat [cc-or-cxx] base flags ["-c" (.getAbsolutePath src) "-o" (.getAbsolutePath obj)])))))))
+
+(defn- jank-include-flags [^File kit ^File cr]
+  (conj (mapv #(str "-I" (.getAbsolutePath (io/file cr %))) sysroot/jank-includes)
+        (str "-I" (.getAbsolutePath (io/file kit "cpp/stubs")))))
+
+(def ^:private app-jank-defs
+  ["-DGC_THREADS" "-DPOINTER_MASK=0x0000FFFFFFFFFFFF"
+   "-DIMMER_HAS_LIBGC=1" "-DIMMER_TAGGED_NODE=0" "-DHAVE_CXX14=1"
+   "-DFOLLY_HAVE_JEMALLOC=0" "-DFOLLY_HAVE_TCMALLOC=0"
+   "-DFOLLY_ASSUME_NO_JEMALLOC=1" "-DFOLLY_ASSUME_NO_TCMALLOC=1"
+   "-DCPPTRACE_STATIC_DEFINE" "-DJANK_CLANG_MAJOR_VERSION=\"23\"" "-DNDEBUG"])
+
+(defn- link-ape! [cxx ^File sysroot ^File out-bin objs net-libs link-extra caps ^File kit]
+  (.mkdirs (.getParentFile out-bin))
+  (let [keep-sym? (seq (System/getenv "KIT_KEEP_SYMBOLS"))
+        cmd (concat [cxx]
+                    (map #(.getAbsolutePath ^File %) objs)
+                    [(if keep-sym? "-g" "-s")]
+                    link-extra
+                    ["-Wl,--wrap=fflush" "-Wl,--wrap=fclose"
+                     "-Wl,--whole-archive" (.getAbsolutePath (io/file sysroot "lib/libjank-static-runtime.a"))
+                     "-Wl,--no-whole-archive"]
+                    net-libs
+                    [(.getAbsolutePath (io/file sysroot "lib/libcpptrace.a"))
+                     (.getAbsolutePath (io/file sysroot "lib/libgctba.a"))
+                     (.getAbsolutePath (io/file sysroot "lib/libgc.a"))
+                     "-lpthread" "-lm" "-o" (.getAbsolutePath out-bin)])]
+    (run! cmd)
+    (when (has-cap? caps "net/http")
+      (let [ca (io/file kit "vendor/net/cacert.pem")]
+        (when-not (and (.isFile ca) (pos? (.length ca)))
+          (fetch/fetch-net! kit))
+        (run! ["zip" "-qj" (.getAbsolutePath out-bin) (.getAbsolutePath ca)])))
+    (println (format "Built APE binary: %s (%d KiB)" (.getAbsolutePath out-bin) (quot (.length out-bin) 1024)))))
+
+(defn build-console!
+  [{:keys [kit-root sysroot gen-dir build-dir out-bin entry-ns capabilities]
+    :or {entry-ns "portable-app.core" capabilities []}}]
+  (let [kit (io/file kit-root)
+        sr (io/file (or sysroot (io/file kit ".cosmo-sysroot")))
+        cr (io/file kit "vendor/clojurenative/compiler+runtime")
+        gen (io/file gen-dir)
+        bdir (io/file build-dir)
+        out (io/file out-bin)
+        cxx (resolve-tool kit "COSMOCXX" "cosmoc++")
+        opt (or (System/getenv "JANK_APP_OPT") "-O0")
+        load-fn (load-fn-name entry-ns)
+        includes (into (jank-include-flags kit cr)
+                       [(str "-I" (.getAbsolutePath gen))
+                        (str "-I" (.getAbsolutePath (io/file kit "cpp")))])
+        defs (cond-> (into app-jank-defs
+                           [(str "-DJANK_ENTRY_NS=\"" entry-ns "\"")
+                            (str "-DJANK_ENTRY_LOAD_FN=" load-fn)])
+               (has-cap? capabilities "net/http") (conj "-DKIT_NET_HTTP")
+               (has-cap? capabilities "data/json") (conj "-DKIT_DATA_JSON"))
+        flags (into ["-include" (.getAbsolutePath (io/file kit "cpp/cosmo_shim.hpp"))]
+                    (concat defs includes))
+        net-libs (cond-> []
+                   (has-cap? capabilities "net/http")
+                   (into (map #(.getAbsolutePath (io/file sr "lib" %))
+                              ["libada.a" "libmbedtls.a" "libmbedx509.a" "libmbedcrypto.a"]))
+                   (has-cap? capabilities "data/json")
+                   (conj (.getAbsolutePath (io/file sr "lib/libyyjson.a"))))
+        link-extra (if (or (has-cap? capabilities "net/http") (has-cap? capabilities "data/json"))
+                     ["-Wl,--gc-sections"] [])
+        objs (atom [])]
+    (.mkdirs (io/file bdir ".aarch64"))
+    (let [ape-obj (io/file bdir (str "ape_main_" load-fn ".o"))
+          om-obj (io/file bdir "open_memstream.o")
+          fs-obj (io/file bdir "fs_bridge.o")]
+      (compile-tu! cxx false bdir opt (io/file kit "cpp/ape_main.cpp") ape-obj flags [(io/file gen "modules.inc")])
+      (compile-tu! cxx false bdir opt (io/file kit "cpp/open_memstream.cpp") om-obj flags [])
+      (compile-tu! cxx false bdir opt (io/file kit "cpp/fs_bridge.cpp") fs-obj flags [])
+      (swap! objs into [ape-obj om-obj fs-obj]))
+    (when (has-cap? capabilities "net/http")
+      (let [nobj (io/file bdir "net_bridge.o")]
+        (compile-tu! cxx false bdir "-Os" (io/file kit "cpp/net_bridge.cpp") nobj
+                     [(str "-I" (.getAbsolutePath (io/file kit "cpp")))
+                      (str "-I" (.getAbsolutePath (io/file kit "vendor/net")))
+                      (str "-I" (.getAbsolutePath (io/file kit "vendor/net/mbedtls/include")))
+                      (str "-I" (.getAbsolutePath (io/file cr "third-party/zip/src")))
+                      (str "-DMBEDTLS_USER_CONFIG_FILE=\"" (.getAbsolutePath (io/file sr "include/mbedtls_user_config.h")) "\"")]
+                     [])
+        (swap! objs conj nobj)))
+    (when (has-cap? capabilities "data/json")
+      (let [jobj (io/file bdir "json_bridge.o")]
+        (compile-tu! cxx false bdir "-Os" (io/file kit "cpp/json_bridge.cpp") jobj
+                     [(str "-I" (.getAbsolutePath (io/file kit "cpp")))
+                      (str "-I" (.getAbsolutePath (io/file kit "vendor/json")))]
+                     [])
+        (swap! objs conj jobj)))
+    (let [gp (.toPath (.getCanonicalFile gen))]
+      (doseq [^File src (find-files gen ".cpp")
+              :let [rel (str (.relativize gp (.toPath (.getCanonicalFile src))))
+                    obj (io/file bdir (str (str/replace rel "/" "_") ".o"))]]
+        (compile-tu! cxx false bdir opt src obj flags [])
+        (swap! objs conj obj)))
+    (link-ape! cxx sr out @objs net-libs link-extra capabilities kit)))
+
+(defn build-gui!
+  [{:keys [kit-root sysroot gen-dir build-dir out-bin entry-ns capabilities]
+    :or {entry-ns "app.core" capabilities ["ui/core" "ui/plots" "ui/nodes"]}}]
+  (let [kit (io/file kit-root)
+        sr (io/file (or sysroot (io/file kit ".cosmo-sysroot")))
+        cr (io/file kit "vendor/clojurenative/compiler+runtime")
+        gui (io/file kit "vendor/gui")
+        cs (io/file gui "cosmo-sokol")
+        gen (io/file gen-dir)
+        bdir (io/file build-dir)
+        out (io/file out-bin)
+        cc (resolve-tool kit "COSMOCC" "cosmocc")
+        cxx (resolve-tool kit "COSMOCXX" "cosmoc++")
+        cosmo-home (.getParentFile (.getParentFile (io/file cc)))
+        opt (or (System/getenv "JANK_APP_OPT") "-O0")
+        load-fn (load-fn-name entry-ns)
+        td? (has-cap? capabilities "ui/test-driver")
+        td-suffix (if td? "_td" "")
+        cap-defs (cond-> []
+                   (has-cap? capabilities "ui/plots") (conj "-DKIT_UI_PLOTS")
+                   (has-cap? capabilities "ui/nodes") (conj "-DKIT_UI_NODES")
+                   td? (into ["-DKIT_UI_TEST_DRIVER" "-DIMGUI_ENABLE_TEST_ENGINE"])
+                   (has-cap? capabilities "net/http") (conj "-DKIT_NET_HTTP")
+                   (has-cap? capabilities "data/json") (conj "-DKIT_DATA_JSON"))
+        imgui-test-defs (if td? ["-DIMGUI_ENABLE_TEST_ENGINE"] [])
+        gui-includes (conj (mapv #(str "-I" (.getAbsolutePath (io/file gui %)))
+                                 ["sokol" "imgui" "implot" "imnodes" "imsearch" "imgui-knobs" "imgui-toggle"])
+                           (str "-I" (.getAbsolutePath (io/file kit "cpp")))
+                           (str "-I" (.getAbsolutePath gen)))
+        jank-includes (jank-include-flags kit cr)
+        sokol-flags [(str "-I" (.getAbsolutePath (io/file gui "sokol")))
+                     (str "-I" (.getAbsolutePath (io/file gui "imgui")))]
+        nt-inc (str "-I" (.getAbsolutePath (io/file cosmo-home "include/libc/nt")))
+        net-libs (cond-> []
+                   (has-cap? capabilities "net/http")
+                   (into (map #(.getAbsolutePath (io/file sr "lib" %))
+                              ["libada.a" "libmbedtls.a" "libmbedx509.a" "libmbedcrypto.a"]))
+                   (has-cap? capabilities "data/json")
+                   (conj (.getAbsolutePath (io/file sr "lib/libyyjson.a"))))
+        link-extra (if (or (has-cap? capabilities "net/http") (has-cap? capabilities "data/json"))
+                     ["-Wl,--gc-sections"] [])
+        objs (atom [])
+        add-obj! (fn [o] (swap! objs conj o))]
+    (.mkdirs (io/file bdir ".aarch64"))
+    ;; cosmo-sokol platform C shims
+    (doseq [[rel obj-name extra]
+            [["shims/sokol/sokol_windows.c" "sokol_windows.o" [(str "-I" (.getAbsolutePath (io/file cs "shims/win32"))) nt-inc "-std=gnu23"]]
+             ["shims/sokol/sokol_linux.c" "sokol_linux.o" [(str "-I" (.getAbsolutePath (io/file cs "shims/linux")))]]
+             ["shims/sokol/sokol_macos.c" "sokol_macos.o" [(str "-I" (.getAbsolutePath (io/file cs "shims/macos"))) (str "-I" (.getAbsolutePath (io/file cs "shims/linux")))]]
+             ["shims/sokol/sokol_macos_gfx.c" "sokol_macos_gfx.o" [(str "-I" (.getAbsolutePath (io/file cs "shims/macos"))) (str "-I" (.getAbsolutePath (io/file cs "shims/linux")))]]
+             ["shims/macos/objc_runtime.c" "objc_runtime.o" [(str "-I" (.getAbsolutePath (io/file cs "shims/macos")))]]
+             ["shims/sokol/sokol_shared.c" "sokol_shared.o" []]
+             ["shims/sokol/sokol_cosmo.c" "sokol_cosmo.o" []]
+             ["shims/linux/gl.c" "gl.o" [(str "-I" (.getAbsolutePath (io/file cs "shims/linux")))]]
+             ["shims/linux/x11.c" "x11.o" [(str "-I" (.getAbsolutePath (io/file cs "shims/linux")))]]
+             ["nvapi/nvapi.c" "nvapi.o" [(str "-I" (.getAbsolutePath (io/file cs "shims/win32"))) nt-inc "-std=gnu23"]]
+             ["win32_tweaks.c" "win32_tweaks.o" [(str "-I" (.getAbsolutePath (io/file cs "shims/win32"))) nt-inc "-std=gnu23"]]]]
+      (let [obj (io/file bdir obj-name)]
+        (compile-tu! cc true bdir opt (io/file cs rel) obj (into sokol-flags extra) [])
+        (add-obj! obj)))
+    ;; Upstream Dear ImGui + ImPlot + widgets
+    (let [gui-srcs (cond-> ["imgui/imgui.cpp" "imgui/imgui_draw.cpp" "imgui/imgui_tables.cpp" "imgui/imgui_widgets.cpp"
+                            "imsearch/imsearch.cpp" "imgui-knobs/imgui-knobs.cpp"
+                            "imgui-toggle/imgui_toggle.cpp" "imgui-toggle/imgui_toggle_palette.cpp"
+                            "imgui-toggle/imgui_toggle_presets.cpp" "imgui-toggle/imgui_toggle_renderer.cpp"]
+                     (has-cap? capabilities "ui/plots") (into ["implot/implot.cpp" "implot/implot_items.cpp"])
+                     (has-cap? capabilities "ui/nodes") (conj "imnodes/imnodes.cpp"))]
+      (doseq [rel gui-srcs
+              :let [src (io/file gui rel)
+                    base (str/replace (.getName src) #"\.cpp$" "")
+                    obj (io/file bdir (str base td-suffix ".o"))]]
+        (compile-tu! cxx false bdir opt src obj (into gui-includes imgui-test-defs) [])
+        (add-obj! obj)))
+    ;; Bridge + GUI main + shims
+    (let [cap-slug (str/replace (str/join "_" capabilities) #"[,/]" "_")
+          pb-obj (io/file bdir (str "plot_bridge_" cap-slug ".o"))
+          gm-obj (io/file bdir (str "gui_main_" load-fn td-suffix ".o"))
+          om-obj (io/file bdir "open_memstream.o")
+          fs-obj (io/file bdir "fs_bridge.o")]
+      (compile-tu! cxx false bdir opt (io/file kit "cpp/plot_bridge.cpp") pb-obj
+                   (into gui-includes cap-defs)
+                   [(io/file kit "cpp/plot_bridge.hpp") (io/file kit "cpp/kit_test_driver.hpp")
+                    (io/file kit "cpp/window_activity.hpp")])
+      (add-obj! pb-obj)
+      (when td?
+        (let [td-obj (io/file bdir "kit_test_driver.o")]
+          (compile-tu! cxx false bdir opt (io/file kit "cpp/kit_test_driver.cpp") td-obj
+                       (conj (into gui-includes cap-defs)
+                             (str "-I" (.getAbsolutePath (io/file cr "third-party/zip/src"))))
+                       [(io/file kit "cpp/kit_test_driver.hpp") (io/file kit "cpp/plot_bridge.hpp")
+                        (io/file kit "cpp/window_activity.hpp")])
+          (add-obj! td-obj)))
+      (compile-tu! cxx false bdir opt (io/file kit "cpp/gui_main.cpp") gm-obj
+                   (concat gui-includes jank-includes app-jank-defs cap-defs
+                           [(str "-DJANK_GUI_ENTRY_NS=\"" entry-ns "\"")
+                            (str "-DJANK_GUI_ENTRY_LOAD_FN=" load-fn)
+                            "-include" (.getAbsolutePath (io/file kit "cpp/cosmo_shim.hpp"))])
+                   [(io/file kit "cpp/plot_bridge.hpp") (io/file kit "cpp/kit_test_driver.hpp")
+                    (io/file kit "cpp/gui_bridge.hpp") (io/file kit "cpp/window_activity.hpp")
+                    (io/file gen "modules.inc")])
+      (add-obj! gm-obj)
+      (compile-tu! cxx false bdir opt (io/file kit "cpp/open_memstream.cpp") om-obj
+                   (concat jank-includes app-jank-defs ["-include" (.getAbsolutePath (io/file kit "cpp/cosmo_shim.hpp"))]) [])
+      (add-obj! om-obj)
+      (compile-tu! cxx false bdir opt (io/file kit "cpp/fs_bridge.cpp") fs-obj gui-includes [])
+      (add-obj! fs-obj))
+    (when (has-cap? capabilities "net/http")
+      (let [nobj (io/file bdir "net_bridge.o")]
+        (compile-tu! cxx false bdir "-Os" (io/file kit "cpp/net_bridge.cpp") nobj
+                     [(str "-I" (.getAbsolutePath (io/file kit "cpp")))
+                      (str "-I" (.getAbsolutePath (io/file kit "vendor/net")))
+                      (str "-I" (.getAbsolutePath (io/file kit "vendor/net/mbedtls/include")))
+                      (str "-I" (.getAbsolutePath (io/file cr "third-party/zip/src")))
+                      (str "-DMBEDTLS_USER_CONFIG_FILE=\"" (.getAbsolutePath (io/file sr "include/mbedtls_user_config.h")) "\"")]
+                     [])
+        (add-obj! nobj)))
+    (when (has-cap? capabilities "data/json")
+      (let [jobj (io/file bdir "json_bridge.o")]
+        (compile-tu! cxx false bdir "-Os" (io/file kit "cpp/json_bridge.cpp") jobj
+                     [(str "-I" (.getAbsolutePath (io/file kit "cpp")))
+                      (str "-I" (.getAbsolutePath (io/file kit "vendor/json")))]
+                     [])
+        (add-obj! jobj)))
+    ;; Generated jank C++
+    (let [gp (.toPath (.getCanonicalFile gen))
+          gen-flags (concat gui-includes jank-includes app-jank-defs
+                            ["-include" (.getAbsolutePath (io/file kit "cpp/cosmo_shim.hpp"))])]
+      (doseq [^File src (find-files gen ".cpp")
+              :let [rel (str (.relativize gp (.toPath (.getCanonicalFile src))))
+                    obj (io/file bdir (str "gen_" (str/replace rel "/" "_") ".o"))]]
+        (compile-tu! cxx false bdir opt src obj gen-flags [])
+        (add-obj! obj)))
+    (link-ape! cxx sr out @objs net-libs link-extra capabilities kit)))
+
+(defn- cap-token [c]
+  (if (keyword? c)
+    (if (namespace c) (str (namespace c) "/" (name c)) (name c))
+    (str c)))
+
+(defn build-app!
+  "Build every binary declared in manifest (from project.clj :cosmo or app.edn)
+  using kit-root."
+  [{:keys [kit-root app-dir manifest prebuilt?]}]
+  (let [kit (io/file kit-root)
+        app (io/file app-dir)
+        jank (io/file kit ".toolchain/host-jank/usr/local/bin/jank")
+        sr (io/file kit ".cosmo-sysroot")]
+    (when (and prebuilt?
+               (or (not (.canExecute jank))
+                   (not (.isFile (io/file sr "lib/libjank-static-runtime.a")))))
+      (throw (ex-info (str "Prebuilt kit incomplete at " (.getAbsolutePath kit)
+                           " (missing host jank or sysroot); re-install kit or pass --source-build")
+                      {:code :kit/incomplete-prebuilt})))
+    (let [source-paths (or (:source-paths manifest) ["src"])]
+      (doseq [b (:binaries manifest)]
+        (let [bname (:name b)
+              kind (:kind b)
+              entry (str (:entry b))
+              caps (mapv cap-token (or (:capabilities b)
+                                       (if (= kind :gui) #{:ui/core} #{})))
+              gen-dir (io/file app (str "target/gen-" bname))
+              build-dir (io/file app (str "target/obj-" bname))
+              out-bin (io/file app (str "target/" bname ".com"))]
+          (println (format "==> %s (%s, entry %s, capabilities %s)"
+                           bname (name kind) entry (if (seq caps) (str/join "," caps) "none")))
+          (emit-cpp! {:kit-root kit :app-dir app :main-ns entry
+                      :source-paths source-paths :gen-dir gen-dir})
+          (if (= kind :gui)
+            (build-gui! {:kit-root kit :sysroot sr :gen-dir gen-dir
+                         :build-dir build-dir :out-bin out-bin
+                         :entry-ns entry :capabilities caps})
+            (build-console! {:kit-root kit :sysroot sr :gen-dir gen-dir
+                             :build-dir build-dir :out-bin out-bin
+                             :entry-ns entry :capabilities caps})))))))

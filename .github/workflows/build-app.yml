@@ -1,14 +1,14 @@
 name: build-app
 
-# Reusable kit workflow: build every binary in the caller's app.edn.
-# Default path uses the prebuilt kit launcher (bin/cljn-cosmo) with a shared
-# cache — no upstream source checkouts or sysroot compilation. Pass
-# source-build: true for explicit kit source builds.
+# Reusable kit workflow: build every binary in the caller's project.clj (:cosmo) or app.edn.
+# Default path uses `lein cosmo build` with a shared prebuilt artifact cache —
+# no upstream source checkouts or sysroot compilation. Pass source-build: true
+# for explicit kit source builds.
 on:
   workflow_call:
     inputs:
       kit-ref:
-        description: "Kit ref override (default: v<:kit/version> from app.edn)"
+        description: "Kit ref override (default: v<:kit/version> from app.edn or project.clj)"
         type: string
         default: ""
       test-command:
@@ -45,11 +45,15 @@ jobs:
         with:
           path: app
 
-      - name: Resolve kit version from app.edn
+      - name: Resolve kit version
         id: kit
         run: |
-          version="$(grep -o ':kit/version "[^"]*"' app/app.edn | head -1 | cut -d'"' -f2)"
-          test -n "$version" || { echo "no :kit/version in app.edn" >&2; exit 1; }
+          if [[ -f app/app.edn ]]; then
+            version="$(grep -o ':kit/version "[^"]*"' app/app.edn | head -1 | cut -d'"' -f2)"
+          else
+            version="$(grep -oE ':kit(/|-)version "[^"]*"' app/project.clj | head -1 | cut -d'"' -f2)"
+          fi
+          test -n "$version" || { echo "no :kit/version in app.edn or project.clj" >&2; exit 1; }
           ref="${{ inputs.kit-ref }}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "ref=${ref:-v$version}" >> "$GITHUB_OUTPUT"
@@ -62,10 +66,6 @@ jobs:
           ref: ${{ steps.kit.outputs.ref }}
           path: kit
 
-      - name: UI facade gate (kit-owned)
-        working-directory: app
-        run: ../kit/scripts/check-ui-facade.sh src
-
       - name: Install host deps
         run: |
           sudo apt-get update -qq
@@ -73,9 +73,29 @@ jobs:
             libstdc++-14-dev gcc-14 g++-14 \
             xvfb libx11-6 libxi6 libxcursor1 libgl1 libxml2
 
-      - name: Check host dependencies (prebuilt launcher)
-        if: ${{ !inputs.source-build }}
-        run: kit/bin/cljn-cosmo doctor
+      - name: Install mise + pinned toolchain (java, leiningen, cosmocc)
+        uses: jdx/mise-action@v2
+        with:
+          install: true
+          cache: true
+          working_directory: kit
+
+      - name: Install lein-cosmo plugin
+        working-directory: kit/lein-cosmo
+        run: mise exec -- lein install
+
+      - name: UI facade gate (kit-owned)
+        working-directory: app
+        run: mise exec -C "$GITHUB_WORKSPACE/kit" -- lein cosmo check-ui-facade src
+
+      - name: Check host dependencies
+        working-directory: kit
+        run: |
+          if [[ "${{ inputs.source-build }}" == "true" ]]; then
+            mise exec -- lein cosmo doctor --source-build
+          else
+            mise exec -- lein cosmo doctor
+          fi
 
       - name: Cache prebuilt kit artifacts
         if: ${{ !inputs.source-build }}
@@ -83,14 +103,6 @@ jobs:
         with:
           path: ~/.cache/cljn-cosmo
           key: cljn-cosmo-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ steps.kit.outputs.version }}-${{ inputs.manifest-sha256 }}
-
-      - name: Install mise + kit toolchain (source build)
-        if: ${{ inputs.source-build }}
-        uses: jdx/mise-action@v2
-        with:
-          install: true
-          cache: true
-          working_directory: kit
 
       - name: Cache kit sysroot, vendor, host jank (source build)
         if: ${{ inputs.source-build }}
@@ -100,54 +112,32 @@ jobs:
             kit/.cosmo-sysroot
             kit/vendor
             kit/.toolchain/host-jank
-          key: kit-sysroot-${{ hashFiles('kit/mise.toml', 'kit/scripts/fetch-*.sh', 'kit/scripts/build-sysroot.sh', 'kit/scripts/build-net.sh', 'kit/scripts/build-json.sh', 'kit/scripts/build_runtime.py', 'kit/scripts/patch-vendor.py') }}
+          key: kit-sysroot-v4-${{ hashFiles('kit/mise.toml', 'kit/lein-cosmo/src/leiningen/cosmo/fetch.clj', 'kit/lein-cosmo/src/leiningen/cosmo/sysroot.clj') }}
 
-      - name: Fetch + sysroot (source build)
-        if: ${{ inputs.source-build }}
-        working-directory: kit
-        run: |
-          mise exec -- ./scripts/fetch-host-jank.sh
-          mise exec -- ./scripts/fetch-vendor.sh
-          mise exec -- ./scripts/fetch-gui.sh
-          mise exec -- ./scripts/fetch-net.sh
-          mise exec -- ./scripts/fetch-json.sh
-          mise exec -- ./scripts/build-sysroot.sh
-          mise exec -- ./scripts/build-net.sh
-          mise exec -- ./scripts/build-json.sh
-
-      # GUI/bridge objects (imgui, sokol shims, plot_bridge) depend on kit C++
-      # sources, build-gui.sh, and capabilities in app.edn — not app sources.
-      # fresh() in build-gui.sh is mtime-based and checkout mtimes are newer
-      # than restored objects, so touch non-generated objects ONLY on exact key match.
       - name: Cache GUI/bridge objects
         uses: actions/cache@v4
         with:
           path: app/target/obj-*
-          key: kit-gui-obj-${{ steps.kit.outputs.ref }}-${{ hashFiles('kit/cpp/**', 'kit/scripts/build-gui.sh', 'app/app.edn') }}
+          key: kit-gui-obj-${{ steps.kit.outputs.ref }}-${{ hashFiles('kit/cpp/**', 'kit/lein-cosmo/src/leiningen/cosmo/build.clj', 'app/app.edn', 'app/project.clj') }}
 
-      - name: Build app binaries (prebuilt launcher)
-        if: ${{ !inputs.source-build }}
-        run: |
-          find "$GITHUB_WORKSPACE/app/target" -name '*.o' \
-            ! -name 'gen_*' ! -name 'gui_main_*' ! -name 'plot_bridge_*' ! -name 'kit_test_driver*' \
-            -exec touch {} + 2>/dev/null || true
-          args=(build "$GITHUB_WORKSPACE/app")
-          if [[ -n "${{ inputs.release-manifest }}" ]]; then
-            args+=(--release-manifest "${{ inputs.release-manifest }}")
-          fi
-          if [[ -n "${{ inputs.manifest-sha256 }}" ]]; then
-            args+=(--manifest-sha256 "${{ inputs.manifest-sha256 }}")
-          fi
-          kit/bin/cljn-cosmo "${args[@]}"
-
-      - name: Build app binaries (source build)
-        if: ${{ inputs.source-build }}
+      - name: Build app binaries
         working-directory: kit
         run: |
           find "$GITHUB_WORKSPACE/app/target" -name '*.o' \
             ! -name 'gen_*' ! -name 'gui_main_*' ! -name 'plot_bridge_*' ! -name 'kit_test_driver*' \
             -exec touch {} + 2>/dev/null || true
-          mise exec -- ./bin/build-app.sh "$GITHUB_WORKSPACE/app"
+          args=(cosmo build "$GITHUB_WORKSPACE/app")
+          if [[ "${{ inputs.source-build }}" == "true" ]]; then
+            args+=(--source-build --kit-root "$GITHUB_WORKSPACE/kit")
+          else
+            if [[ -n "${{ inputs.release-manifest }}" ]]; then
+              args+=(--release-manifest "${{ inputs.release-manifest }}")
+            fi
+            if [[ -n "${{ inputs.manifest-sha256 }}" ]]; then
+              args+=(--manifest-sha256 "${{ inputs.manifest-sha256 }}")
+            fi
+          fi
+          mise exec -- lein "${args[@]}"
 
       - name: App tests
         if: inputs.test-command != ''

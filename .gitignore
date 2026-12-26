@@ -10,3 +10,6 @@ __pycache__/
 .cpcache/
 .clj-kondo/.cache/
 .lsp/.cache/
+lein-cosmo/target/
+lein-cosmo/pom.xml
+.lein-failures

@@ -37,9 +37,11 @@ C++ entry points, and the `ui.*` bridge.
 
 Local:
 
-- `kit/bin/cljn-cosmo doctor` — checks host prerequisites (`tar`, `g++`/libstdc++ headers, `curl` when online) with actionable install hints.
-- `kit/bin/cljn-cosmo build <app-dir> [--offline] [--cache-dir <dir>] [--release-manifest <path|url>] [--manifest-sha256 <hex>]` — reads `:kit/version` from `app.edn` without requiring host jank, resolves the host-specific prebuilt archive from `kit-release.json`, verifies its SHA-256, atomically installs it into the shared cache (`~/.cache/cljn-cosmo/kits/<version>/<host>-<sha>/`) under a per-artifact `flock`, and invokes the cached `bin/build-app.sh` with `KIT_PREBUILT=1`.
-- `kit/bin/cljn-cosmo cache list|prune` — inspects or prunes cached prebuilt kits.
+- `lein cosmo doctor` — checks host prerequisites (`tar`, `g++`/libstdc++ headers, `curl`) with actionable install hints.
+- `lein cosmo build [app-dir] [--offline] [--cache-dir <dir>] [--release-manifest <path|url>] [--manifest-sha256 <hex>]` — reads `:kit/version` from `project.clj` (`:cosmo`) or `app.edn` without requiring host jank, resolves the host-specific prebuilt archive from `kit-release.json`, verifies its SHA-256, atomically installs it into the shared cache (`~/.cache/cljn-cosmo/kits/<version>/<host>-<sha>/`) under a per-artifact file lock, and builds every declared binary.
+- `lein cosmo cache list|prune` — inspects or prunes cached prebuilt kits.
+- `lein cosmo check-ui-facade [src-dir]` — runs the kit-owned UI facade gate.
+- `lein test` (via `org.jank-lang/lein-jank` in `project.clj`) — runs host-native jank tests directly.
 - Offline builds (`--offline`) require a warm verified cache and fail with an actionable error on cache miss; they never silently fall back to fetching sources.
 
 CI: the app's workflow calls the reusable
@@ -52,8 +54,9 @@ is bumping `:kit/version`.
 
 ### Building the kit (kit development / explicit source builds)
 
-- Explicit source build: `kit/bin/cljn-cosmo build <app-dir> --source-build` or directly `kit/bin/build-app.sh <app-dir> --fetch --sysroot`.
-- Release packaging: `python3 scripts/package_kit.py --version <ver> --host linux-x86_64 --out-dir target/kit-dist` produces `cljn-cosmo-kit-<ver>-<host>.tar.gz` (stripping `.git` and scratch trees) and `kit-release.json`.
+- Install local plugin: `cd lein-cosmo && lein install`.
+- Explicit source build: `lein cosmo build [app-dir] --source-build` (or step by step: `lein cosmo fetch all`, `lein cosmo sysroot all`).
+- Release packaging: `lein cosmo package --version <ver> --host linux-x86_64 --out-dir target/kit-dist` produces `cljn-cosmo-kit-<ver>-<host>.tar.gz` (stripping `.git` and scratch trees) and `kit-release.json`.
 
 ## Versioning
 

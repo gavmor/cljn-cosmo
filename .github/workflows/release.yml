@@ -1,8 +1,7 @@
 name: release
 
 # Every green main gets a release: build both APE binaries, smoke-test
-# them, and publish target/*.com as release assets. A red build or a
-# failed smoke test publishes nothing.
+# them, and publish target/*.com + prebuilt kit bundle as release assets.
 on:
   push:
     branches: [main]
@@ -12,10 +11,6 @@ on:
 permissions:
   contents: write
 
-# Never cancel a build: unique group per commit. A shared per-ref
-# group with cancel-in-progress: false still lets GitHub cancel the
-# *pending* run when a newer push arrives, so intermediate mains
-# would never build/release. Per-sha groups queue nothing away.
 concurrency:
   group: release-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
@@ -38,14 +33,18 @@ jobs:
             libstdc++-14-dev gcc-14 g++-14 \
             xvfb libx11-6 libxi6 libxcursor1 libgl1 libxml2
 
-      - name: Install mise + pinned toolchain
+      - name: Install mise + pinned toolchain (cmake, ninja, java, leiningen, cosmocc)
         uses: jdx/mise-action@v2
         with:
           install: true
           cache: true
 
-      # Sysroot objects are mtime-cached by build_runtime.py; vendor and
-      # host-jank are pinned, so cache all three together.
+      - name: Test & install lein-cosmo plugin
+        working-directory: lein-cosmo
+        run: |
+          mise exec -- lein test
+          mise exec -- lein install
+
       - name: Cache sysroot, vendor, host jank
         uses: actions/cache@v4
         with:
@@ -53,24 +52,23 @@ jobs:
             .cosmo-sysroot
             vendor
             .toolchain/host-jank
-          key: sysroot-v3-${{ hashFiles('mise.toml', 'scripts/fetch-*.sh', 'scripts/build-sysroot.sh', 'scripts/build-net.sh', 'scripts/build_runtime.py', 'scripts/patch-vendor.py') }}
+          key: sysroot-v4-${{ hashFiles('mise.toml', 'lein-cosmo/src/leiningen/cosmo/fetch.clj', 'lein-cosmo/src/leiningen/cosmo/sysroot.clj') }}
 
       - name: Fetch host jank, vendor, GUI, net, and json deps
-        run: |
-          mise exec -- ./scripts/fetch-host-jank.sh
-          mise exec -- ./scripts/fetch-vendor.sh
-          mise exec -- ./scripts/fetch-gui.sh
-          mise exec -- ./scripts/fetch-net.sh
-          mise exec -- ./scripts/fetch-json.sh
+        run: mise exec -- lein cosmo fetch all
 
-      - name: Kit test suite (jank clojure.test, launcher, GUI bridge)
-        run: ./scripts/test.sh
+      - name: C++ bridge tests
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Werror -Icpp test/test_gui_bridge.cpp -o /tmp/test_gui_bridge
+          /tmp/test_gui_bridge
+          g++ -std=c++20 -Wall -Wextra -Werror -Icpp test/window_activity_test.cpp -o /tmp/window_activity_test
+          /tmp/window_activity_test
+
+      - name: Kit jank test suite (lein test)
+        run: mise exec -- lein test
 
       - name: Build sysroot
-        run: |
-          mise exec -- ./scripts/build-sysroot.sh
-          mise exec -- ./scripts/build-net.sh
-          mise exec -- ./scripts/build-json.sh
+        run: mise exec -- lein cosmo sysroot all
 
       - name: Package prebuilt kit artifact (linux-x86_64)
         run: |
@@ -81,7 +79,7 @@ jobs:
             rel_tag="main-${GITHUB_SHA::7}"
           fi
           base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${rel_tag}"
-          python3 scripts/package_kit.py \
+          mise exec -- lein cosmo package \
             --kit-root "$PWD" \
             --out-dir "$PWD/target/kit-dist" \
             --version "$kit_ver" \
@@ -90,38 +88,33 @@ jobs:
 
       - name: Build portable-app.com (offline, zero :net/http)
         run: |
-          mise exec -- env SOURCE_PATHS=examples ./scripts/emit-cpp.sh portable-app.core
-          mise exec -- ./scripts/build-app.sh
+          mise exec -- lein cosmo emit portable-app.core --source-paths examples
+          mise exec -- lein cosmo build-console portable-app.core
 
       - name: Build net-probe.com (opt-in :net/http)
         run: |
-          mise exec -- env SOURCE_PATHS=examples GEN_DIR=$PWD/target/gen-net \
-            ./scripts/emit-cpp.sh net-probe.core
-          mise exec -- env GEN_DIR=$PWD/target/gen-net \
-            BUILD_DIR=$PWD/target/net-obj \
-            OUT_BIN=$PWD/target/net-probe.com \
-            ENTRY_NS=net-probe.core ENTRY_LOAD_FN=jank_load_net_probe_core \
-            KIT_CAPABILITIES=net/http \
-            ./scripts/build-app.sh
+          mise exec -- lein cosmo emit net-probe.core --source-paths examples --gen-dir "$PWD/target/gen-net"
+          mise exec -- lein cosmo build-console net-probe.core \
+            --gen-dir "$PWD/target/gen-net" \
+            --build-dir "$PWD/target/net-obj" \
+            --out-bin "$PWD/target/net-probe.com" \
+            --caps net/http
 
       - name: Build jank-implot.com
         run: |
-          mise exec -- env SOURCE_PATHS=examples GEN_DIR=$PWD/target/gen-gui \
-            ./scripts/emit-cpp.sh app.core
-          mise exec -- env GEN_DIR=$PWD/target/gen-gui \
-            BUILD_DIR=$PWD/target/gui-obj \
-            OUT_BIN=$PWD/target/jank-implot.com \
-            ./scripts/build-gui.sh
+          mise exec -- lein cosmo emit app.core --source-paths examples --gen-dir "$PWD/target/gen-gui"
+          mise exec -- lein cosmo build-gui app.core \
+            --gen-dir "$PWD/target/gen-gui" \
+            --build-dir "$PWD/target/gui-obj" \
+            --out-bin "$PWD/target/jank-implot.com"
 
       - name: Smoke test
         run: |
           ./target/portable-app.com CI | tee /tmp/portable.out
           grep -q "Hello from portable jank on CI!" /tmp/portable.out
           grep -q "2 + 40 = 42" /tmp/portable.out
-          # Zero-regression gate: offline binary must contain zero mbedTLS / cacert payload
           ! unzip -l target/portable-app.com 2>/dev/null | grep -q cacert.pem
           ! strings target/portable-app.com | grep -q "mbedtls_ssl_handshake"
-          # Opt-in :net/http loopback integration test
           python3 test/net/loopback_test.py ./target/net-probe.com
           KIT_SMOKE_COMBO=1 JANK_GUI_FRAMES=60 timeout 120 xvfb-run -a \
             -s "-screen 0 1280x800x24" ./target/jank-implot.com \

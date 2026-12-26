@@ -32,7 +32,10 @@ DEFAULT_CAPABILITIES = [
 # Only headers/scripts/prebuilt binaries/sysroot libs are included; .git
 # directories and scratch target/ dirs are always excluded.
 PACKAGE_PATHS = [
+    "deps.edn",
+    "deps",
     "bin",
+    "src",
     "lib",
     "cpp",
     "scripts",

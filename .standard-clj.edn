@@ -1,0 +1,4 @@
+{:include ["deps.edn"
+           "src/**/*.jank"
+           "test/**/*.jank"
+           "examples/**/*.jank"]}

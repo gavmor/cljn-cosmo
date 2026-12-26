@@ -63,20 +63,8 @@ jobs:
           mise exec -- ./scripts/fetch-net.sh
           mise exec -- ./scripts/fetch-json.sh
 
-      - name: Kit launcher & GUI bridge tests
-        run: |
-          python3 -m unittest test/test_kit_launcher.py
-          g++ -std=c++20 -Wall -Wextra -Werror -Icpp test/test_gui_bridge.cpp -o /tmp/test_gui_bridge
-          /tmp/test_gui_bridge
-
-      - name: Kit jank tests
-        run: |
-          ./.toolchain/host-jank/usr/local/bin/jank --module-path bin:test run-main kit.manifest-test
-          ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.scenarios-test
-          ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.ui-facade-test
-          ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.gui-events-test
-          CPLUS_INCLUDE_PATH=$PWD/cpp ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.diag-test
-          CPLUS_INCLUDE_PATH=$PWD/cpp ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.libs-test-runner
+      - name: Kit test suite (jank clojure.test, launcher, GUI bridge)
+        run: ./scripts/test.sh
 
       - name: Build sysroot
         run: |
@@ -86,7 +74,7 @@ jobs:
 
       - name: Package prebuilt kit artifact (linux-x86_64)
         run: |
-          kit_ver="$(grep -o 'def kit-version "[^"]*"' bin/kit/manifest.jank | cut -d'"' -f2)"
+          kit_ver="$(grep -o 'def kit-version "[^"]*"' src/kit/manifest.jank | cut -d'"' -f2)"
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             rel_tag="${GITHUB_REF_NAME}"
           else
@@ -100,17 +88,14 @@ jobs:
             --host linux-x86_64 \
             --base-url "$base_url"
 
-      - name: Manifest unit tests
-        run: .toolchain/host-jank/usr/local/bin/jank --module-path bin:test run-main kit.manifest-test
-
       - name: Build portable-app.com (offline, zero :net/http)
         run: |
-          mise exec -- ./scripts/emit-cpp.sh portable-app.core
+          mise exec -- env SOURCE_PATHS=examples ./scripts/emit-cpp.sh portable-app.core
           mise exec -- ./scripts/build-app.sh
 
       - name: Build net-probe.com (opt-in :net/http)
         run: |
-          mise exec -- env GEN_DIR=$PWD/target/gen-net \
+          mise exec -- env SOURCE_PATHS=examples GEN_DIR=$PWD/target/gen-net \
             ./scripts/emit-cpp.sh net-probe.core
           mise exec -- env GEN_DIR=$PWD/target/gen-net \
             BUILD_DIR=$PWD/target/net-obj \
@@ -121,7 +106,7 @@ jobs:
 
       - name: Build jank-implot.com
         run: |
-          mise exec -- env GEN_DIR=$PWD/target/gen-gui \
+          mise exec -- env SOURCE_PATHS=examples GEN_DIR=$PWD/target/gen-gui \
             ./scripts/emit-cpp.sh app.core
           mise exec -- env GEN_DIR=$PWD/target/gen-gui \
             BUILD_DIR=$PWD/target/gui-obj \

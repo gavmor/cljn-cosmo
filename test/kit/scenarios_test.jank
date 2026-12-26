@@ -1,5 +1,6 @@
 (ns kit.scenarios-test
-  (:require [kit.scenarios :as scenarios]))
+  (:require [clojure.test :refer [deftest is run-tests testing]]
+            [kit.scenarios :as scenarios]))
 
 ;; Toy counter domain: env is the cap, state {:n k}.
 (defn- counter-step [cap state cmd]
@@ -10,9 +11,9 @@
              [:valid (assoc state :n n)]))
     [:invalid {:code :counter/unknown-command}]))
 
-(def contexts {:counter counter-step})
+(def ^:private contexts {:counter counter-step})
 
-(def catalog
+(def ^:private catalog
   [{:name "inc folds" :context :counter
     :init (fn [_] {:n 0})
     :cmds [{:type :inc} {:type :inc :by 2}]
@@ -50,36 +51,29 @@
     :cmds []
     :expect (fn [s] (= 1 (:n s)))}])
 
-(defn check [label expected actual]
-  (println (if (= expected actual) "ok  " "FAIL") label
-           (when (not= expected actual)
-             (str "expected " (pr-str expected)
-                  " got " (pr-str actual))))
-  (= expected actual))
-
-(defn -main [& args]
+(deftest scenario-runner-test
   (let [results (scenarios/run-all 10 contexts catalog)
-        by-name (into {} results)
-        checks
-        [(check "inc folds" true (get by-name "inc folds"))
-         (check "init as value" true (get by-name "init as value"))
-         (check "expect-invalid continues" true
-                (get by-name "expect-invalid continues unchanged"))
-         (check "wrong code fails" false
-                (get by-name "expect-invalid wrong code fails"))
-         (check "legacy invalid" true
-                (get by-name "legacy invalid reaches expect"))
-         (check "own step" true
-                (get by-name "own step bypasses contexts"))
-         (check "failing expect" false (get by-name "failing expect"))
-         (check "failures lists both" 2
-                (count (scenarios/failures results)))
-         (check "all-pass? false" false (scenarios/all-pass? results))
-         (check "report! agrees" false (scenarios/report! results))
-         (check "unknown context fails scenario" ["x" false]
-                (scenarios/run-scenario
-                 10 contexts
-                 {:name "x" :context :nope :init {}
-                  :cmds [] :expect (fn [_] true)}))]]
-    (when-not (every? true? checks) (cpp/std.exit 1))
-    (println "all scenario runner tests passed")))
+        by-name (into {} results)]
+    (testing "catalog execution outcomes"
+      (is (true? (get by-name "inc folds")))
+      (is (true? (get by-name "init as value")))
+      (is (true? (get by-name "expect-invalid continues unchanged")))
+      (is (false? (get by-name "expect-invalid wrong code fails")))
+      (is (true? (get by-name "legacy invalid reaches expect")))
+      (is (true? (get by-name "own step bypasses contexts")))
+      (is (false? (get by-name "failing expect"))))
+
+    (testing "summary helpers and unknown contexts"
+      (is (= 2 (count (scenarios/failures results))))
+      (is (false? (scenarios/all-pass? results)))
+      (is (false? (scenarios/report! results)))
+      (is (= ["x" false]
+             (scenarios/run-scenario
+              10 contexts
+              {:name "x" :context :nope :init {}
+               :cmds [] :expect (fn [_] true)}))))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.scenarios-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

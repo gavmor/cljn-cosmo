@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Kit driver: build every binary declared in $APP_DIR/app.edn.
-# Host jank reads/validates the manifest (bin/kit/manifest.jank);
+# Host jank reads/validates the manifest (src/kit/manifest.jank);
 # this script only executes the emitted plan. Toolchain pins live
 # in the kit (mise.toml, scripts/fetch-*.sh) -- the app states only
 # :kit/version.
@@ -38,7 +38,7 @@ fi
 export TMPDIR="${TMPDIR:-$APP_DIR/target/tmp}"
 mkdir -p "$TMPDIR" "$APP_DIR/target"
 
-PLAN="$("$JANK_BIN" --module-path "$KIT/bin" run-main kit.manifest -- "$APP_DIR/app.edn")"
+PLAN="$("$JANK_BIN" --module-path "$KIT/src" run-main kit.manifest -- "$APP_DIR/app.edn")"
 echo "$PLAN"
 SOURCE_PATHS="$(awk -F'\t' '$1=="source-paths"{print $2}' <<<"$PLAN")"
 export SOURCE_PATHS

@@ -1,17 +1,21 @@
 (ns kit.diag-test
-  (:require [kit.diag :as diag]))
+  (:require [clojure.test :refer [deftest is run-tests testing]]
+            [kit.diag :as diag]))
+
+(deftest diag-watch-and-level-test
+  (testing "watch-state! preserves atom updates and reports valid diagnostic level"
+    (let [a (atom {:view :setup :frames 0})]
+      ;; summary-fn + not= guard: frame-only changes are silent
+      ;; (watch is a no-op without KIT_DEBUG, so assert wiring
+      ;; shape + level sanity rather than printed output)
+      (diag/watch-state! a (fn [s] (select-keys s [:view])))
+      (swap! a update :frames inc)
+      (swap! a assoc :view :delve)
+      (is (integer? (diag/level)))
+      (is (>= (diag/level) 0))
+      (is (= :delve (:view @a))))))
 
 (defn -main [& _]
-  (let [a (atom {:view :setup :frames 0})
-        seen (atom [])]
-    ;; summary-fn + not= guard: frame-only changes are silent
-    ;; (watch is a no-op without KIT_DEBUG, so assert wiring
-    ;; shape + level sanity rather than printed output)
-    (diag/watch-state! a (fn [s] (select-keys s [:view])))
-    (swap! a update :frames inc)
-    (swap! a assoc :view :delve)
-    (let [ok (and (integer? (diag/level))
-                  (>= (diag/level) 0)
-                  (= :delve (:view @a)))]
-      (println (if ok "ALL PASS" "FAILURES"))
-      (when-not ok (throw (ex-info "diag test failures" {}))))))
+  (let [{:keys [fail error]} (run-tests 'kit.diag-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

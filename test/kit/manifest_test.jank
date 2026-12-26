@@ -12,7 +12,7 @@
 
 (deftest manifest-version-and-capabilities-test
   (testing "kit version and capability-specs consistency"
-    (is (= "0.4.6" manifest/kit-version))
+    (is (= "0.4.7" manifest/kit-version))
     (is (= #{:ui/core :ui/plots :ui/nodes :ui/test-driver}
            manifest/ui-capabilities))
     (is (= #{:net/http :data/json}

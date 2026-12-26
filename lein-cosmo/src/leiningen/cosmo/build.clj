@@ -80,10 +80,18 @@
                          (if (= (.getCanonicalPath app) (.getCanonicalPath kit))
                            ["examples"]
                            ["src"]))
-        jank (io/file (or jank-bin (System/getenv "JANK_BIN")
-                          (io/file kit ".toolchain/host-jank/usr/local/bin/jank")))
-        jank-src (io/file (or jank-src-dir (System/getenv "JANK_SRC_DIR")
-                              (io/file kit "vendor/clojurenative")))
+        ;; Kit-root (prebuilt bundle) wins over mise env, which
+        ;; points at the kit checkout that has no host jank.
+        jank (let [bundled (io/file kit ".toolchain/host-jank/usr/local/bin/jank")]
+               (io/file (or jank-bin
+                            (when (.canExecute bundled) bundled)
+                            (System/getenv "JANK_BIN")
+                            bundled)))
+        jank-src (let [bundled (io/file kit "vendor/clojurenative")]
+                   (io/file (or jank-src-dir
+                                (when (.isDirectory bundled) bundled)
+                                (System/getenv "JANK_SRC_DIR")
+                                bundled)))
         gen (io/file (or gen-dir (io/file app "target/gen-cpp")))
         gen-raw (io/file app "target/gen-raw")
         core-src (io/file app "target/core-src")

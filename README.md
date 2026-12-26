@@ -16,7 +16,7 @@ Write `app.edn` in your app repo:
 
 ```edn
 {:app/name "my-app"
- :kit/version "0.4.6"            ; the only version you state
+ :kit/version "0.4.7"            ; the only version you state
  :binaries
  [{:name "my-app" :kind :console :entry cli.core}
   {:name "my-studio" :kind :gui :entry studio.core
@@ -79,7 +79,7 @@ caller. No build machinery.
 
 ## Status
 
-Kit **v0.4.6** (facade gate scans the app, not kit src; v0.4.5 (fixes `:ui/test-driver` clean GUI build: `plot_bridge.cpp` now includes `imgui_internal.h` for `ImGui::FindRenderedTextEnd`; kit CI builds and smokes a test-driver GUI; on top of v0.4.4 (adds Tier 1 pure-jank libraries `kit.result`, `kit.time`, `kit.ui-components`, `kit.transport-sm`, and `kit.net` on top of v0.4.3: `ImGuiListClipper` LIFO stack FFI, `table_setup_scroll_freeze`, vertical scroll helpers, `IsItemVisible` widget-recording guard, and `kit.test-driver/wheel!`; v0.4.2: opt-in `:net/http` non-blocking HTTP/HTTPS, opt-in `:data/json` yyjson bridge, financial ImPlot primitives, opt-in `:ui/test-driver`; `kit.ui-facade` typed ImGui facade + kit-owned gate script; bridge AlwaysClamp/NoPushId/disabled/popup primitives; ClojureNative pin `1341afc`; `KIT_DEBUG` diagnostics; generic scenario-catalog runner `kit.scenarios`; ImGui tab bar + uniform button bevel; B612 cockpit font embedded, OFL-1.1 — see KIT.md). CI-verified on Linux/macOS/Windows for rules-as-data, bom-propagator, depthcrawl-manager, and sparcero-workbench; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
+Kit **v0.4.7** (prebuilt emit prefers bundled host jank over mise env; v0.4.6 (facade gate scans the app, not kit src; v0.4.5 (fixes `:ui/test-driver` clean GUI build: `plot_bridge.cpp` now includes `imgui_internal.h` for `ImGui::FindRenderedTextEnd`; kit CI builds and smokes a test-driver GUI; on top of v0.4.4 (adds Tier 1 pure-jank libraries `kit.result`, `kit.time`, `kit.ui-components`, `kit.transport-sm`, and `kit.net` on top of v0.4.3: `ImGuiListClipper` LIFO stack FFI, `table_setup_scroll_freeze`, vertical scroll helpers, `IsItemVisible` widget-recording guard, and `kit.test-driver/wheel!`; v0.4.2: opt-in `:net/http` non-blocking HTTP/HTTPS, opt-in `:data/json` yyjson bridge, financial ImPlot primitives, opt-in `:ui/test-driver`; `kit.ui-facade` typed ImGui facade + kit-owned gate script; bridge AlwaysClamp/NoPushId/disabled/popup primitives; ClojureNative pin `1341afc`; `KIT_DEBUG` diagnostics; generic scenario-catalog runner `kit.scenarios`; ImGui tab bar + uniform button bevel; B612 cockpit font embedded, OFL-1.1 — see KIT.md). CI-verified on Linux/macOS/Windows for rules-as-data, bom-propagator, depthcrawl-manager, and sparcero-workbench; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
 commit (upstream has no versioned releases yet; alpha, beta
 upcoming). Cosmopolitan 5.1.0 — macOS users need a current APE
 loader for its `cosmo_dlopen`.

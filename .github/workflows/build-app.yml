@@ -123,6 +123,7 @@ jobs:
       - name: Build app binaries
         working-directory: kit
         run: |
+          mkdir -p "$GITHUB_WORKSPACE/kit/target/tmp"
           find "$GITHUB_WORKSPACE/app/target" -name '*.o' \
             ! -name 'gen_*' ! -name 'gui_main_*' ! -name 'plot_bridge_*' ! -name 'kit_test_driver*' \
             -exec touch {} + 2>/dev/null || true

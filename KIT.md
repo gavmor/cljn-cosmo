@@ -53,21 +53,22 @@ major bump.
 
 - `fs.list_dir` (`(:include "fs_bridge.hpp")`, rename `fs.list_dir`): sorted entry names of a directory, newline-joined, empty on failure. Portable via Cosmopolitan POSIX `opendir/readdir`; available in console and GUI binaries. Call at startup or on explicit rescan, not per frame.
 - Kit 0.4.0 `:net/http` (`(:include "net_bridge.hpp")`, opt-in on `:console` and `:gui`; zero bytes compiled/linked when omitted): non-blocking handle-based HTTP/1.1 + TLS 1.2/1.3 client (`cpp-httplib` + `mbedTLS 3.6` with `MBEDTLS_THREADING_C` + `ada-url` + streaming `miniz` gzip inflation). Runs on detached pure-C++ threads off Boehm GC and OpenGL (`shared_ptr<Slot>` with acquire/release ordering so `release(h)` is safe at any lifecycle state including in-flight). Primitives: `net.start(method,url,headers_raw,body,timeout_ms)` → handle, `net.poll(h)` (`0` pending, `1` complete, `-1` error, `-2` canceled, `-3` invalid), `net.http_status(h)`, `net.response_headers(h)`, `net.response_body(h)`, `net.error_message(h)`, `net.cancel(h)`, `net.release(h)`, `net.sleep_ms(ms)`. Redirects are disabled (`set_follow_location(false)`) to prevent cross-origin `Authorization` leaks; responses capped at 32 MiB; Mozilla `cacert.pem` packed into `/zip/cacert.pem` with `KIT_CA_BUNDLE`/`SSL_CERT_FILE` override.
-- Native window/input (`:ui/core`, GUI thread only; `(:include "plot_bridge.hpp")`): `ui.fullscreen()` returns the current fullscreen state; `ui.set_fullscreen(bool)` requests that state and does nothing if it already matches. Save the value before entering fullscreen and restore that value on exit rather than unconditionally leaving fullscreen. `ui.input_activity_sequence()` returns a non-consuming activity counter; snapshot it after activation and compare it on subsequent frames to detect keyboard presses (including platform repeats), mouse button presses, nonzero mouse motion, or scrolling, regardless of ImGui capture. Activity is window-local, not global system input. This counter does not consume input: applications must prevent the dismissing input from triggering underlying controls. Fullscreen changes and window-system pointer warps can themselves generate mouse motion; applications needing to ignore transition motion should apply their own activation grace period. The null backend models fullscreen in memory and test-driver input contributes to the counter.
+- Native window/input (`:ui/core`, GUI thread only; `(:include "plot_bridge.hpp")`): `ui.fullscreen()` returns the current fullscreen state; `ui.set_fullscreen(bool)` requests that state and guards against duplicate toggles while an asynchronous window-manager transition is in flight. Save the value before entering fullscreen and restore that value on exit rather than unconditionally leaving fullscreen. `ui.input_activity_sequence()` returns a non-consuming activity counter; snapshot it after activation and compare it on subsequent frames to detect non-repeat keyboard/character input, mouse button presses, nonzero focused valid-pointer motion, or scrolling, regardless of ImGui capture. Activity is window-local, not global system input. Call `ui.clear_pending_input()` on dismissal to flush Dear ImGui's event queue and current key/mouse state so the dismissing click or key cannot activate underlying widgets on the same or trickled next frame. Fullscreen changes and window-system pointer warps can still generate mouse motion; applications needing to ignore transition motion should apply their own activation grace period. The null backend models fullscreen in memory and test-driver input (including `type!`) contributes to the counter.
 
   ```clojure
   (ns example.screen
     (:include "plot_bridge.hpp")
     (:refer-global :rename {ui.fullscreen fullscreen?
                             ui.set_fullscreen set-fullscreen!
-                            ui.input_activity_sequence activity-sequence}))
+                            ui.input_activity_sequence activity-sequence
+                            ui.clear_pending_input clear-pending-input!}))
 
   ;; On activation, from draw-frame!:
   (let [prior (fullscreen?)]
     (set-fullscreen! true)
     {:prior-fullscreen prior :activity (activity-sequence)})
-  ;; On a later frame, dismiss when the saved sequence differs from
-  ;; (activity-sequence), then (set-fullscreen! prior-fullscreen).
+  ;; On a later frame, when (not= saved-activity (activity-sequence)):
+  ;; call (clear-pending-input!) and (set-fullscreen! prior-fullscreen).
   ```
 - `ui.begin_child`/`ui.end_child`: multi-pane layout inside a window.
 - `ui.begin_root`/`ui.end_root`: window locked to viewport, outer scrolling disabled; `ui.viewport_width/height` for per-frame layout math. `ui.begin_pane(id,w,h,scrollable,r,g,b)`/`ui.end_pane`: sized child pane with surface color, scrollbar only when scrollable. `ui.same_line_at`, `ui.set_next_item_width`, `ui.text_colored`, `ui.selectable`, `ui.button_width`, `ui.dummy`: layout/emphasis primitives.

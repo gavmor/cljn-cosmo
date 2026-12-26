@@ -48,6 +48,10 @@ bool fullscreen();
 void set_fullscreen(bool enabled);
 unsigned long long input_activity_sequence();
 void note_input_activity();
+// Flushes ImGui's pending event queue and current key/mouse state (call on
+// screensaver dismissal so the dismissing click/key does not activate
+// underlying widgets on the same or trickled next frame).
+void clear_pending_input();
 bool begin_window(std::string const &title);
 void end_window();
 void text(std::string const &s);

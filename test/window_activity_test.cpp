@@ -63,4 +63,49 @@ int main()
   window.activate(get_native_fullscreen, toggle_native_fullscreen);
   assert(window.fullscreen());
   assert(toggles == before + 1);
+
+  // Async WM toggle: repeated set_fullscreen(true) before native state flips must not double-toggle.
+  bool async_fs = false;
+  int async_toggles = 0;
+  static bool *async_fs_ptr = nullptr;
+  static int *async_toggles_ptr = nullptr;
+  async_fs_ptr = &async_fs;
+  async_toggles_ptr = &async_toggles;
+  ui::detail::WindowActivity async_win;
+  async_win.activate(
+      []() { return *async_fs_ptr; },
+      []() { ++(*async_toggles_ptr); }); // WM has not updated async_fs yet
+  async_win.set_fullscreen(true);
+  assert(async_toggles == 1);
+  async_win.set_fullscreen(true); // second frame while WM still reports false
+  assert(async_toggles == 1);
+  // Once WM catches up, pending clears and external OS toggle is observed cleanly.
+  async_fs = true;
+  assert(async_win.fullscreen());
+  async_fs = false; // user pressed OS fullscreen exit hotkey
+  assert(!async_win.fullscreen());
+  async_win.set_fullscreen(true);
+  assert(async_toggles == 2);
+  // Reversing request while still pending cancels the in-flight toggle.
+  async_win.set_fullscreen(false);
+  assert(async_toggles == 3);
+
+  // Event classification: key repeat, unfocused motion, and invalid pointer are ignored.
+  auto const s0 = async_win.input_activity_sequence();
+  assert(!async_win.note_event(ui::detail::InputEventKind::KeyDown, /*key_repeat=*/true));
+  assert(!async_win.note_event(ui::detail::InputEventKind::Char, /*key_repeat=*/true));
+  assert(async_win.input_activity_sequence() == s0);
+  assert(async_win.note_event(ui::detail::InputEventKind::KeyDown, /*key_repeat=*/false));
+  assert(async_win.note_event(ui::detail::InputEventKind::Char, /*key_repeat=*/false));
+  assert(async_win.input_activity_sequence() == s0 + 2);
+
+  // Invalid pointer or unfocused window ignores mouse motion.
+  assert(!async_win.note_event(ui::detail::InputEventKind::MouseMove, false, /*nonzero=*/true, /*valid=*/false));
+  assert(!async_win.note_event(ui::detail::InputEventKind::MouseMove, false, /*nonzero=*/false, /*valid=*/true));
+  async_win.set_focused(false);
+  assert(!async_win.note_event(ui::detail::InputEventKind::MouseMove, false, /*nonzero=*/true, /*valid=*/true));
+  assert(async_win.input_activity_sequence() == s0 + 2);
+  async_win.set_focused(true);
+  assert(async_win.note_event(ui::detail::InputEventKind::MouseMove, false, /*nonzero=*/true, /*valid=*/true));
+  assert(async_win.input_activity_sequence() == s0 + 3);
 }

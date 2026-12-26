@@ -263,14 +263,30 @@ void event_cb(sapp_event const *ev)
 {
   switch (ev->type)
   {
+    case SAPP_EVENTTYPE_FOCUSED:
+      window_activity.set_focused(true);
+      break;
+    case SAPP_EVENTTYPE_UNFOCUSED:
+      window_activity.set_focused(false);
+      break;
     case SAPP_EVENTTYPE_KEY_DOWN:
+      window_activity.note_event(ui::detail::InputEventKind::KeyDown, ev->key_repeat);
+      break;
+    case SAPP_EVENTTYPE_CHAR:
+      window_activity.note_event(ui::detail::InputEventKind::Char, ev->key_repeat);
+      break;
     case SAPP_EVENTTYPE_MOUSE_DOWN:
+      window_activity.note_event(ui::detail::InputEventKind::MouseDown);
+      break;
     case SAPP_EVENTTYPE_MOUSE_SCROLL:
-      ui::note_input_activity();
+      window_activity.note_event(ui::detail::InputEventKind::MouseScroll);
       break;
     case SAPP_EVENTTYPE_MOUSE_MOVE:
-      if (ev->mouse_dx != 0.0f || ev->mouse_dy != 0.0f)
-        ui::note_input_activity();
+      window_activity.note_event(
+          ui::detail::InputEventKind::MouseMove,
+          /*key_repeat=*/false,
+          ev->mouse_dx != 0.0f || ev->mouse_dy != 0.0f,
+          !ImGui::GetCurrentContext() || ImGui::IsMousePosValid());
       break;
     default:
       break;
@@ -324,6 +340,17 @@ unsigned long long input_activity_sequence()
 void note_input_activity()
 {
   window_activity.note_input_activity();
+}
+
+void clear_pending_input()
+{
+  if (ImGui::GetCurrentContext())
+  {
+    ImGuiIO &io = ImGui::GetIO();
+    io.ClearEventsQueue();
+    io.ClearInputKeys();
+    io.ClearInputMouse();
+  }
 }
 } // namespace ui
 

@@ -136,6 +136,9 @@ struct DriverRuntime
   // Frame stepping queue
   std::deque<FrameAction> actions;
   long frame_count = 0;
+  bool has_queued_mouse_pos = false;
+  float last_queued_mouse_x = 0.0f;
+  float last_queued_mouse_y = 0.0f;
 
   // Swappable host backend callbacks
   std::function<void()> frame_runner;
@@ -221,12 +224,12 @@ std::string edn_widget_not_found(std::string const &label,
   return out;
 }
 
-void apply_action(ImGuiIO &io, FrameAction const &act)
+void apply_action(DriverRuntime &r, ImGuiIO &io, FrameAction const &act)
 {
   switch (act.type)
   {
     case FrameAction::Type::MouseMove:
-      if (io.MousePos.x != act.x || io.MousePos.y != act.y)
+      if (!r.has_queued_mouse_pos || r.last_queued_mouse_x != act.x || r.last_queued_mouse_y != act.y)
         ui::note_input_activity();
       break;
     case FrameAction::Type::MouseDown:
@@ -235,6 +238,10 @@ void apply_action(ImGuiIO &io, FrameAction const &act)
     case FrameAction::Type::BackspaceDown:
     case FrameAction::Type::EnterDown:
       ui::note_input_activity();
+      break;
+    case FrameAction::Type::TypeUtf8:
+      if (!act.payload.empty())
+        ui::note_input_activity();
       break;
     default:
       break;
@@ -246,17 +253,29 @@ void apply_action(ImGuiIO &io, FrameAction const &act)
     case FrameAction::Type::Screenshot:
       break;
     case FrameAction::Type::MouseMove:
+      r.has_queued_mouse_pos = true;
+      r.last_queued_mouse_x = act.x;
+      r.last_queued_mouse_y = act.y;
       io.AddMousePosEvent(act.x, act.y);
       break;
     case FrameAction::Type::MouseDown:
+      r.has_queued_mouse_pos = true;
+      r.last_queued_mouse_x = act.x;
+      r.last_queued_mouse_y = act.y;
       io.AddMousePosEvent(act.x, act.y);
       io.AddMouseButtonEvent(0, true);
       break;
     case FrameAction::Type::MouseUp:
+      r.has_queued_mouse_pos = true;
+      r.last_queued_mouse_x = act.x;
+      r.last_queued_mouse_y = act.y;
       io.AddMousePosEvent(act.x, act.y);
       io.AddMouseButtonEvent(0, false);
       break;
     case FrameAction::Type::MouseWheel:
+      r.has_queued_mouse_pos = true;
+      r.last_queued_mouse_x = act.x;
+      r.last_queued_mouse_y = act.y;
       io.AddMousePosEvent(act.x, act.y);
       io.AddMouseWheelEvent(0.0f, act.wheel_y);
       break;
@@ -507,7 +526,7 @@ void begin_frame(ImGuiIO &io)
   {
     FrameAction act = std::move(r.actions.front());
     r.actions.pop_front();
-    apply_action(io, act);
+    apply_action(r, io, act);
   }
 }
 

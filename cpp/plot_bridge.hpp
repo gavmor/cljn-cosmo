@@ -41,6 +41,13 @@ void set_palette(bool dark, double bg_r, double bg_g, double bg_b,
                  double ac_r, double ac_g, double ac_b,
                  double tx_r, double tx_g, double tx_b);
 double elapsed_seconds();
+// Fullscreen requests made before the window starts are applied at startup.
+// Snapshot activity after requesting fullscreen: a platform may generate mouse
+// motion during the transition.
+bool fullscreen();
+void set_fullscreen(bool enabled);
+unsigned long long input_activity_sequence();
+void note_input_activity();
 bool begin_window(std::string const &title);
 void end_window();
 void text(std::string const &s);

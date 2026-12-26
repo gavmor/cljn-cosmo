@@ -16,6 +16,7 @@
 #include "imgui.h"
 #include "imsearch.h"
 #include "plot_bridge.hpp"
+#include "window_activity.hpp"
 #include "fonts/b612_regular.h"
 #include "fonts/b612_bold.h"
 #ifdef KIT_UI_NODES
@@ -64,6 +65,7 @@ long frame_limit = 0; // 0 = run until window closes
 double elapsed = 0.0;
 bool test_driver_mode = false;
 bool null_backend_mode = false;
+ui::detail::WindowActivity window_activity;
 int init_window_w = 1280;
 int init_window_h = 800;
 
@@ -178,6 +180,7 @@ int run_null_backend_loop()
 
 void init_cb()
 {
+  window_activity.activate(sapp_is_fullscreen, sapp_toggle_fullscreen);
   ui::debug_log("init_cb: sokol/imgui setup");
   sg_desc desc{};
   desc.environment = sglue_environment();
@@ -258,11 +261,26 @@ void frame_cb()
 
 void event_cb(sapp_event const *ev)
 {
+  switch (ev->type)
+  {
+    case SAPP_EVENTTYPE_KEY_DOWN:
+    case SAPP_EVENTTYPE_MOUSE_DOWN:
+    case SAPP_EVENTTYPE_MOUSE_SCROLL:
+      ui::note_input_activity();
+      break;
+    case SAPP_EVENTTYPE_MOUSE_MOVE:
+      if (ev->mouse_dx != 0.0f || ev->mouse_dy != 0.0f)
+        ui::note_input_activity();
+      break;
+    default:
+      break;
+  }
   simgui_handle_event(ev);
 }
 
 void cleanup_cb()
 {
+  window_activity.deactivate();
 #ifdef KIT_UI_TEST_DRIVER
   if (test_driver_mode)
   {
@@ -285,6 +303,29 @@ void cleanup_cb()
   sg_shutdown();
 }
 } // namespace
+
+namespace ui
+{
+bool fullscreen()
+{
+  return window_activity.fullscreen();
+}
+
+void set_fullscreen(bool enabled)
+{
+  window_activity.set_fullscreen(enabled);
+}
+
+unsigned long long input_activity_sequence()
+{
+  return window_activity.input_activity_sequence();
+}
+
+void note_input_activity()
+{
+  window_activity.note_input_activity();
+}
+} // namespace ui
 
 // Read by app.core via cpp/gui_elapsed_seconds (declared in plot_bridge.hpp).
 extern "C" double gui_elapsed_seconds()

@@ -4,6 +4,7 @@
 // struct at the C++ edge. Never throws across the jank boundary; every
 // operation returns a single-line EDN Result string ("[:ok ...]" / "[:err ...]").
 #include "kit_test_driver.hpp"
+#include "plot_bridge.hpp"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -222,6 +223,23 @@ std::string edn_widget_not_found(std::string const &label,
 
 void apply_action(ImGuiIO &io, FrameAction const &act)
 {
+  switch (act.type)
+  {
+    case FrameAction::Type::MouseMove:
+      if (io.MousePos.x != act.x || io.MousePos.y != act.y)
+        ui::note_input_activity();
+      break;
+    case FrameAction::Type::MouseDown:
+    case FrameAction::Type::MouseWheel:
+    case FrameAction::Type::SelectAllDown:
+    case FrameAction::Type::BackspaceDown:
+    case FrameAction::Type::EnterDown:
+      ui::note_input_activity();
+      break;
+    default:
+      break;
+  }
+
   switch (act.type)
   {
     case FrameAction::Type::Noop:

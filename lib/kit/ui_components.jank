@@ -1,42 +1,41 @@
 (ns kit.ui-components
   "Kit-owned Dear ImGui renderer for `kit.ui-facade` descriptors plus the
    atomic 1-resource `with-list-clipper!` bracket (Kit 0.4.4).
-   Completes the `kit.ui-facade` abstraction barrier so downstream apps can
-   render tabs, actions, toggles, selections, bounded numerics, text inputs,
-   and virtualized clipped tables without maintaining `.ui-facade-allow` shims."
+   Completes the `kit.ui-facade` abstraction barrier so downstream apps need
+   zero `.ui-facade-allow` exemptions."
   (:include "plot_bridge.hpp")
   (:require [clojure.string :as str]
             [kit.ui-facade :as facade])
-  (:refer-global :rename {ui.badge                       badge
-                          ui.tooltip                     tooltip
-                          ui.button                      button
-                          ui.button_width                button-width
-                          ui.button_colored              button-colored
-                          ui.checkbox                    checkbox
-                          ui.slider_double               slider-double
-                          ui.input_text                  input-text
-                          ui.combo_search                combo-search
-                          ui.set_next_item_width         set-next-item-width
-                          ui.begin_tab_bar               begin-tab-bar
-                          ui.end_tab_bar                 end-tab-bar
-                          ui.begin_tab_item              begin-tab-item
-                          ui.end_tab_item                end-tab-item
-                          ui.begin_disabled              begin-disabled
-                          ui.end_disabled                end-disabled
-                          ui.item_hovered_allow_disabled item-hovered-allow-disabled
-                          ui.item_deactivated_after_edit item-deactivated-after-edit
-                          ui.begin_clipper               begin-clipper-raw
-                          ui.clipper_include_item        clipper-include-item-raw
-                          ui.clipper_step                clipper-step-raw
-                          ui.clipper_display_start       clipper-display-start-raw
-                          ui.clipper_display_end         clipper-display-end-raw
-                          ui.end_clipper                 end-clipper-raw
+  (:refer-global :rename {ui.badge                         badge
+                          ui.tooltip                       tooltip
+                          ui.button                        button
+                          ui.button_width                  button-width
+                          ui.button_colored                button-colored
+                          ui.checkbox                      checkbox
+                          ui.slider_double                 slider-double
+                          ui.input_text                    input-text
+                          ui.combo_search                  combo-search
+                          ui.set_next_item_width           set-next-item-width
+                          ui.begin_tab_bar                 begin-tab-bar
+                          ui.end_tab_bar                   end-tab-bar
+                          ui.begin_tab_item                begin-tab-item
+                          ui.end_tab_item                  end-tab-item
+                          ui.begin_disabled                begin-disabled
+                          ui.end_disabled                  end-disabled
+                          ui.item_hovered_allow_disabled   item-hovered-allow-disabled
+                          ui.item_deactivated_after_edit   item-deactivated-after-edit
+                          ui.begin_clipper                 begin-clipper-raw
+                          ui.clipper_include_item          clipper-include-item-raw
+                          ui.clipper_step                  clipper-step-raw
+                          ui.clipper_display_start         clipper-display-start-raw
+                          ui.clipper_display_end           clipper-display-end-raw
+                          ui.end_clipper                   end-clipper-raw
                           ui.text_line_height_with_spacing text-line-height-with-spacing-raw
-                          ui.table_setup_scroll_freeze   table-setup-scroll-freeze-raw
-                          ui.set_scroll_y                set-scroll-y-raw
-                          ui.set_scroll_here_y           set-scroll-here-y-raw}))
+                          ui.table_setup_scroll_freeze     table-setup-scroll-freeze-raw
+                          ui.set_scroll_y                  set-scroll-y-raw
+                          ui.set_scroll_here_y             set-scroll-here-y-raw}))
 
-;; ---------- Descriptor Renderers ----------
+;; ---------- Shared Boundary HOFs & Brackets ----------
 
 (defn invalid-badge!
   "Renders a non-crashing diagnostic badge when a descriptor fails facade checks."
@@ -45,23 +44,54 @@
   (tooltip (pr-str err))
   nil)
 
+(defn- with-valid-descriptor
+  "Validates `desc` once at the boundary; renders `invalid-badge!` on error or calls `render-fn`."
+  [desc render-fn]
+  (if-let [err (facade/check-descriptor desc)]
+    (invalid-badge! err)
+    (render-fn desc)))
+
+(defn- with-conditional-scope!
+  "Conditional Dear ImGui Bracket: pairs `end-fn` in `finally` only when `open?` is truthy."
+  [open? end-fn fallback body-fn]
+  (if open?
+    (try
+      (body-fn)
+      (finally (end-fn)))
+    fallback))
+
+(defn- with-disabled!
+  "Atomic Bracket for disabled controls with `AllowWhenDisabled` hover tooltip."
+  [reason body-fn]
+  (try
+    (begin-disabled true)
+    (body-fn)
+    (finally (end-disabled)))
+  (when (and reason (item-hovered-allow-disabled))
+    (tooltip reason))
+  nil)
+
+;; ---------- Descriptor Renderers ----------
+
 (defn nav-tab-bar!
   "Renders a vector of `kit.ui-facade/nav-tab` (:mode) descriptors.
    Returns the clicked tab `:id` on transition (never a domain `:cmd`), or nil."
   [bar-id tabs sync-id]
-  (let [switched (atom nil)]
-    (when (begin-tab-bar bar-id)
-      (doseq [d tabs]
-        (if-let [err (facade/check-descriptor d)]
-          (invalid-badge! err)
-          (let [tid (get d :id)
-                lbl (facade/imgui-label d)]
-            (when (begin-tab-item lbl (= sync-id tid))
-              (when (and (nil? sync-id) (not (:active? d)))
-                (reset! switched tid))
-              (end-tab-item)))))
-      (end-tab-bar))
-    @switched))
+  (with-conditional-scope! (begin-tab-bar bar-id) #(end-tab-bar) nil
+    (fn []
+      (reduce
+       (fn [switched d]
+         (or (with-valid-descriptor d
+               (fn [{:keys [id active?] :as valid}]
+                 (with-conditional-scope!
+                   (begin-tab-item (facade/imgui-label valid) (= sync-id id))
+                   #(end-tab-item)
+                   switched
+                   (fn []
+                     (if (and (nil? sync-id) (not active?)) id switched)))))
+             switched))
+       nil
+       tabs))))
 
 (defn render-action!
   "Renders a `kit.ui-facade` action descriptor.
@@ -71,101 +101,79 @@
    Returns `(:cmd desc)` when clicked and enabled, else nil."
   ([desc] (render-action! desc {}))
   ([desc {:keys [width color]}]
-   (if-let [err (facade/check-descriptor desc)]
-     (invalid-badge! err)
-     (let [lbl      (facade/imgui-label desc)
-           disabled (:disabled-reason desc)
-           clicked? (if disabled
-                      (do
-                        (try
-                          (begin-disabled true)
-                          (if width
-                            (button-width lbl (double width))
-                            (button lbl))
-                          (finally (end-disabled)))
-                        (when (item-hovered-allow-disabled)
-                          (tooltip disabled))
-                        false)
-                      (let [rgb (or color
-                                    (when (= :primary (:prominence desc))
-                                      [0.16 0.48 0.74]))]
-                        (cond
-                          rgb
-                          (let [[r g b] rgb]
-                            (button-colored lbl (double (or width 0.0))
-                                            (double r) (double g) (double b)))
-                          width
-                          (button-width lbl (double width))
-                          :else
-                          (button lbl))))]
-       (when clicked? (:cmd desc))))))
+   (with-valid-descriptor desc
+     (fn [d]
+       (let [lbl (facade/imgui-label d)]
+         (if-let [disabled (:disabled-reason d)]
+           (with-disabled! disabled
+             #(if width (button-width lbl (double width)) (button lbl)))
+           (let [rgb      (or color (when (= :primary (:prominence d)) [0.16 0.48 0.74]))
+                 clicked? (cond
+                            rgb   (let [[r g b] rgb]
+                                    (button-colored lbl (double (or width 0.0))
+                                                    (double r) (double g) (double b)))
+                            width (button-width lbl (double width))
+                            :else (button lbl))]
+             (when clicked? (:cmd d)))))))))
 
 (defn render-toggle!
   "Renders a `kit.ui-facade/toggle` descriptor.
    Returns `{:cmd ... :value bool}` on change, else nil."
   [desc]
-  (if-let [err (facade/check-descriptor desc)]
-    (invalid-badge! err)
-    (let [cur (boolean (:on? desc))
-          v'  (checkbox (facade/imgui-label desc) cur)]
-      (when (not= v' cur)
-        {:cmd (:cmd desc) :value v'}))))
+  (with-valid-descriptor desc
+    (fn [d]
+      (let [cur (boolean (:on? d))
+            v'  (checkbox (facade/imgui-label d) cur)]
+        (when (not= v' cur)
+          {:cmd (:cmd d) :value v'})))))
 
 (defn render-selection!
   "Renders a `kit.ui-facade/selection` descriptor via searchable combo.
    Returns `{:cmd ... :value str}` when a valid new option is picked, else nil."
   ([desc] (render-selection! desc {}))
   ([desc {:keys [width]}]
-   (if-let [err (facade/check-descriptor desc)]
-     (invalid-badge! err)
-     (do
+   (with-valid-descriptor desc
+     (fn [d]
        (when width (set-next-item-width (double width)))
-       (let [cur (str (:selected desc))
-             csv (str/join "," (:options desc))
-             v'  (combo-search (facade/imgui-label desc) cur csv)]
+       (let [cur (str (:selected d))
+             csv (str/join "," (:options d))
+             v'  (combo-search (facade/imgui-label d) cur csv)]
          (when (and (not= v' cur)
-                    (contains? (set (:options desc)) v'))
-           {:cmd (:cmd desc) :value v'}))))))
+                    (contains? (set (:options d)) v'))
+           {:cmd (:cmd d) :value v'}))))))
 
 (defn render-bounded-numeric!
   "Renders a `kit.ui-facade/bounded-numeric` descriptor with clamped slider.
    Returns `{:cmd ... :value double}` on change, else nil."
   ([desc] (render-bounded-numeric! desc {}))
   ([desc {:keys [width]}]
-   (if-let [err (facade/check-descriptor desc)]
-     (invalid-badge! err)
-     (do
+   (with-valid-descriptor desc
+     (fn [d]
        (when width (set-next-item-width (double width)))
-       (let [cur (double (:value desc))
-             raw (slider-double (facade/imgui-label desc)
+       (let [cur (double (:value d))
+             raw (slider-double (facade/imgui-label d)
                                 cur
-                                (double (:min desc))
-                                (double (:max desc)))
-             v'  (double (facade/clamp-bounded desc raw))]
+                                (double (:min d))
+                                (double (:max d)))
+             v'  (double (facade/clamp-bounded d raw))]
          (when (not= v' cur)
-           {:cmd (:cmd desc) :value v'}))))))
+           {:cmd (:cmd d) :value v'}))))))
 
 (defn render-text-input!
   "Renders a `kit.ui-facade/text-input` descriptor.
    Returns `{:cmd ... :value str :deactivated? bool}` when unlocked, else nil."
   ([desc] (render-text-input! desc {}))
   ([desc {:keys [width]}]
-   (if-let [err (facade/check-descriptor desc)]
-     (invalid-badge! err)
-     (let [lbl (facade/imgui-label desc)]
-       (when width (set-next-item-width (double width)))
-       (if (:locked? desc)
-         (do
-           (try
-             (begin-disabled true)
-             (input-text lbl (str (:value desc)))
-             (finally (end-disabled)))
-           (when (and (:locked-reason desc) (item-hovered-allow-disabled))
-             (tooltip (:locked-reason desc)))
-           nil)
-         (let [v'     (input-text lbl (str (:value desc)))
-               deact? (item-deactivated-after-edit)]
-           {:cmd (:cmd desc) :value v' :deactivated? deact?}))))))
+   (with-valid-descriptor desc
+     (fn [d]
+       (let [lbl (facade/imgui-label d)]
+         (when width (set-next-item-width (double width)))
+         (if (:locked? d)
+           (with-disabled! (:locked-reason d)
+             #(input-text lbl (str (:value d))))
+           {:cmd          (:cmd d)
+            :value        (input-text lbl (str (:value d)))
+            :deactivated? (item-deactivated-after-edit)}))))))
 
 ;; ---------- Atomic 1-Resource ImGuiListClipper Bracket & Table Scroll ----------
 

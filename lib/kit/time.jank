@@ -1,66 +1,62 @@
 (ns kit.time
   "Pure ClojureNative UTC calendar math (Howard Hinnant civil-from-days /
-   days-from-civil) and finite decimal/scientific string parsing.
+   days-from-civil) and finite decimal/scientific string parsing via <cstdlib>/<cmath>.
    Zero JVM interop; compiles identically on host jank and Cosmopolitan APE."
   (:include "cmath")
   (:include "cstdlib")
   (:require [clojure.string :as str]))
 
-;; ---------- Finite Number Parsing ----------
+;; ---------- Finite Number Parsing (via <cstdlib> std::strtod & <cmath> std::isfinite) ----------
+
+(cpp/raw "
+static inline bool kit_is_finite_double(double d) {
+  return std::isfinite(d);
+}
+static inline bool kit_parse_finite_double(const char* s, double* out) {
+  if (!s || !*s) return false;
+  char* end = nullptr;
+  double d = std::strtod(s, &end);
+  if (end == s || *end != '\\0' || !std::isfinite(d)) return false;
+  *out = d;
+  return true;
+}
+")
 
 (defn finite-num?
   "True when x is a number and neither NaN nor +/-Inf."
   [x]
   (and (number? x)
-       (let [d (double x)]
-         (== 0.0 (- d d)))))
+       (boolean (cpp/kit_is_finite_double (double x)))))
 
-(defn- digit-char? [ch]
-  (let [c (int ch)]
-    (<= 48 c 57)))
+(defn- hex-float-prefix? [s]
+  (let [u (str/lower-case s)]
+    (or (str/starts-with? u "0x")
+        (str/starts-with? u "+0x")
+        (str/starts-with? u "-0x"))))
 
 (defn parse-double-str
   "Pure ClojureNative finite number parser (zero JVM Double/parseDouble).
-   Accepts numbers or trimmed decimal/scientific strings; returns double or nil."
+   Accepts numbers or trimmed decimal/scientific strings; returns double or nil.
+   Rejects trailing garbage, NaN, Inf, overflow, and C99 hex floats."
   [v]
   (cond
     (number? v)
     (when (finite-num? v) (double v))
 
     (string? v)
-    (let [s (str/trim v)
-          n (count s)]
-      (when (pos? n)
-        (let [valid?
-              (loop [i 0, seen-digit? false, seen-dot? false, seen-exp? false, need-exp-digit? false]
-                (if (= i n)
-                  (and seen-digit? (not need-exp-digit?))
-                  (let [ch (nth s i)]
-                    (cond
-                      (and (or (= ch \+) (= ch \-))
-                           (or (zero? i)
-                               (and seen-exp?
-                                    (let [prev (nth s (dec i))]
-                                      (or (= prev \e) (= prev \E))))))
-                      (recur (inc i) seen-digit? seen-dot? seen-exp? need-exp-digit?)
-
-                      (digit-char? ch)
-                      (recur (inc i) true seen-dot? seen-exp? false)
-
-                      (and (= ch \.) (not seen-dot?) (not seen-exp?))
-                      (recur (inc i) seen-digit? true seen-exp? need-exp-digit?)
-
-                      (and (or (= ch \e) (= ch \E)) seen-digit? (not seen-exp?))
-                      (recur (inc i) seen-digit? seen-dot? true true)
-
-                      :else false))))]
-          (when valid?
-            (let [d (double (cpp/std.atof s))]
-              (when (finite-num? d) d))))))
+    (let [s (str/trim v)]
+      (when (and (pos? (count s)) (not (hex-float-prefix? s)))
+        (let [out (cpp/double. 0.0)]
+          (when (cpp/kit_parse_finite_double s (cpp/& out))
+            out))))
 
     :else nil))
 
 ;; ---------- Howard Hinnant UTC Calendar Math ----------
+
+(defn- digit-char? [ch]
+  (let [c (int ch)]
+    (<= 48 c 57)))
 
 (defn- parse-int-slice [s start len]
   (when (<= (+ start len) (count s))
@@ -94,22 +90,26 @@
         doe (+ (* yoe 365) (quot yoe 4) (- (quot yoe 100)) doy)]
     (+ (* era 146097) doe -719468)))
 
+(defn- epoch-sec->utc-parts [sec-floor]
+  (let [s       (long sec-floor)
+        days    (long (cpp/floor (/ (double s) 86400.0)))
+        rem-sec (- s (* days 86400))
+        hh      (quot rem-sec 3600)
+        mm      (quot (rem rem-sec 3600) 60)
+        ss      (rem rem-sec 60)
+        [y m d] (civil-from-days days)]
+    [y m d hh mm ss]))
+
 (defn epoch-sec->iso-date
   "Pure UTC Unix-seconds -> \"YYYY-MM-DD\"."
   [t-sec]
-  (let [[y m d] (civil-from-days (long (cpp/floor (/ (double t-sec) 86400.0))))]
+  (let [[y m d] (epoch-sec->utc-parts (cpp/floor (double t-sec)))]
     (format "{:04d}-{:02d}-{:02d}" y m d)))
 
 (defn epoch-sec->iso-utc
   "Pure UTC Unix-seconds -> \"YYYY-MM-DDTHH:MM:SSZ\"."
   [t-sec]
-  (let [sec-floor (long (cpp/floor (double t-sec)))
-        days      (long (cpp/floor (/ (double sec-floor) 86400.0)))
-        rem-sec   (- sec-floor (* days 86400))
-        hh        (quot rem-sec 3600)
-        mm        (quot (rem rem-sec 3600) 60)
-        ss        (rem rem-sec 60)
-        [y m d]   (civil-from-days days)]
+  (let [[y m d hh mm ss] (epoch-sec->utc-parts (cpp/floor (double t-sec)))]
     (format "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}Z" y m d hh mm ss)))
 
 (defn epoch-sec->iso-utc-us
@@ -121,12 +121,7 @@
         [s us]    (if (>= frac-us 1000000)
                     [(inc sec-floor) (- frac-us 1000000)]
                     [sec-floor (max 0 frac-us)])
-        days      (long (cpp/floor (/ (double s) 86400.0)))
-        rem-sec   (- s (* days 86400))
-        hh        (quot rem-sec 3600)
-        mm        (quot (rem rem-sec 3600) 60)
-        ss        (rem rem-sec 60)
-        [y m d]   (civil-from-days days)]
+        [y m d hh mm ss] (epoch-sec->utc-parts s)]
     (format "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}.{:06d}Z" y m d hh mm ss us)))
 
 (defn epoch-sec->hms-us

@@ -30,12 +30,17 @@
 
 ;; ---------- 2. Monadic (Fail-Fast) Combinators ----------
 
+(defn rbind
+  "Monadic bind: applies f (x -> Result) to :ok, or short-circuits on :err."
+  [res f]
+  (if (ok? res)
+    (f (second res))
+    res))
+
 (defn rmap
   "Transforms the :ok value with f, leaving :err untouched."
   [res f]
-  (if (ok? res)
-    [:ok (f (second res))]
-    res))
+  (rbind res (comp ok f)))
 
 (defn rmap-err
   "Transforms the :err payload with f into a shared error shape."
@@ -44,17 +49,10 @@
     [:err (f (second res))]
     res))
 
-(defn rbind
-  "Monadic bind: applies f (x -> Result) to :ok, or short-circuits on :err."
-  [res f]
-  (if (ok? res)
-    (f (second res))
-    res))
-
 (defn rmap2
   "Combines two Results using f; short-circuits on the first :err."
   [ra rb f]
-  (rbind ra (fn [a] (rmap rb (fn [b] (f a b))))))
+  (rbind ra #(rmap rb (partial f %))))
 
 (defn or-else
   "Recovers from :err by invoking fallback-fn (fn [] -> Result)."
@@ -93,10 +91,8 @@
           [:ok []]
           coll))
 
-(defn decode-batch
-  "TraverseA alias for validating/decoding a homogeneous collection of raw records."
-  [decode-one raw-coll]
-  (validate-all decode-one raw-coll))
+;; TraverseA alias for validating/decoding a homogeneous collection of raw records.
+(def decode-batch validate-all)
 
 (defn partition-batch
   "Applies decode-one to every item, partitioning into {:valid [...] :errors [...]}
@@ -111,6 +107,9 @@
 
 ;; ---------- 4. Writer-Style Non-Fatal Warnings ({:value v :warnings [...]}) ----------
 
+(defn- ->vec [x]
+  (if (vector? x) x (vec (or x []))))
+
 (defn warn-entry
   "Constructs a canonical structured diagnostic map for :warnings vectors."
   ([code msg] (warn-entry code msg {}))
@@ -120,22 +119,21 @@
 (defn with-warnings
   "Wraps a pure value in a Writer-style {:value v :warnings [...]} pair."
   ([v]          {:value v :warnings []})
-  ([v warnings] {:value v :warnings (vec (or warnings []))}))
+  ([v warnings] {:value v :warnings (->vec warnings)}))
 
 (defn warn
   "Appends a single warning map to a Writer-style {:value :warnings} pair."
   [w-val warning]
-  (update w-val :warnings (fn [ws] (conj (vec (or ws [])) warning))))
+  (update w-val :warnings #(conj (->vec %) warning)))
 
 (defn merge-warnings
   "Composes two {:value :warnings} pairs with f, concatenating warning logs."
   [wa wb f]
   {:value    (f (:value wa) (:value wb))
-   :warnings (into (vec (or (:warnings wa) []))
-                   (or (:warnings wb) []))})
+   :warnings (into (->vec (:warnings wa)) (->vec (:warnings wb)))})
 
 (defn wbind
   "Monadic bind for {:value :warnings}: threads :value into f and concatenates warnings."
   [{:keys [value warnings]} f]
   (let [res (f value)]
-    (update res :warnings #(into (vec (or warnings [])) (or % [])))))
+    (update res :warnings #(into (->vec warnings) (->vec %)))))

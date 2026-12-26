@@ -66,11 +66,8 @@ jobs:
           ./.toolchain/host-jank/usr/local/bin/jank --module-path bin:test run-main kit.manifest-test
           ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.scenarios-test
           ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.ui-facade-test
-          ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.result-test
-          ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.time-test
-          ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.transport-sm-test
           CPLUS_INCLUDE_PATH=$PWD/cpp ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.diag-test
-          CPLUS_INCLUDE_PATH=$PWD/cpp ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.net-test
+          CPLUS_INCLUDE_PATH=$PWD/cpp ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.libs-test-runner
 
       - name: Build sysroot
         run: |

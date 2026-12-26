@@ -1,23 +1,30 @@
 (ns kit.transport-sm-test
-  (:require [kit.result :as r]
+  (:require [clojure.test :refer [deftest is testing run-tests]]
             [kit.transport-sm :as sm]))
 
-(defn- check [label expected actual]
-  (if (= expected actual)
-    (do (println "ok  " label) true)
-    (do (println "FAIL" label "expected" (pr-str expected) "got" (pr-str actual)) false)))
+(def ^:private req1
+  {:service :api :method :get :url "https://example.test/v1/items"
+   :query {"id" "1" "api_key" "secret-xyz"}})
 
-(defn -main [& _]
-  (let [req1 {:service :api :method :get :url "https://example.test/v1/items"
-              :query {"id" "1" "api_key" "secret-xyz"}}
-        req2 {:service :api :method :get :url "https://example.test/v1/items"
-              :query {"id" "2"}}
-        ;; 1. Offline sample fallback (blank token never emits :net/start)
-        [s-off fx-off] (sm/step-transport (sm/initial-state)
-                                          [:dispatch {:slot :items :req req1 :token ""
-                                                      :sample-fn (constantly [:sample])}])
-        ;; 2. Live dispatch + supersede cancels prior handle & stale poll is ignored
-        [s1 fx1] (sm/step-transport (sm/initial-state)
+(def ^:private req2
+  {:service :api :method :get :url "https://example.test/v1/items"
+   :query {"id" "2"}})
+
+(deftest token-and-offline-fallback-test
+  (testing "valid-token? predicate and offline sample fallback"
+    (is (true? (sm/valid-token? "tok")))
+    (is (false? (sm/valid-token? "")))
+    (is (false? (sm/valid-token? "   ")))
+    (is (false? (sm/valid-token? nil)))
+    (let [[s-off fx-off] (sm/step-transport (sm/initial-state)
+                                            [:dispatch {:slot :items :req req1 :token ""
+                                                        :sample-fn (constantly [:sample])}])]
+      (is (= [:sample] (get-in s-off [:slots :items :data])))
+      (is (= :sample (get-in s-off [:slots :items :mode])))
+      (is (= [] fx-off)))))
+
+(deftest supersede-etag-304-and-optional-404-test
+  (let [[s1 fx1] (sm/step-transport (sm/initial-state)
                                     [:dispatch {:slot :items :req req1 :token "tok"
                                                 :cached {:etag "W/\"v1\"" :data [:old]} :now-sec 100.0}])
         [s2 _]   (sm/step-transport s1 [:started {:slot :items :handle 1 :req (:req (get-in s1 [:pending :items]))}])
@@ -25,69 +32,50 @@
         [s4 _]   (sm/step-transport s3 [:started {:slot :items :handle 2 :req req2}])
         [s5 fx5] (sm/step-transport s4 [:poll-result {:slot :items :handle 1 :outcome :complete
                                                       :status 200 :headers {} :parsed-body [:stale] :now-sec 102.0}])
-        ;; 3. 304 Not Modified cache reuse
         [s-304 _] (sm/step-transport s2 [:poll-result {:slot :items :handle 1 :outcome :complete
                                                        :status 304 :headers {"etag" "W/\"v1\""} :now-sec 103.0}])
-        ;; 4. 200 OK emits :cache/put when ETag present
         [s-200 fx-200] (sm/step-transport s4 [:poll-result {:slot :items :handle 2 :outcome :complete
                                                             :status 200 :headers {"etag" "W/\"v2\""}
                                                             :parsed-body [:fresh] :byte-count 42 :now-sec 104.0}])
-        ;; 5. :optional-404? records :not-found with zero error badge
         [so1 _] (sm/step-transport (sm/initial-state)
                                    [:dispatch {:slot :opt :req req2 :token "tok" :optional-404? true :now-sec 105.0}])
         [so2 _] (sm/step-transport so1 [:started {:slot :opt :handle 7 :req req2}])
         [so3 _] (sm/step-transport so2 [:poll-result {:slot :opt :handle 7 :outcome :complete
-                                                      :status 404 :headers {} :parsed-body nil :now-sec 106.0}])
-        ;; 6. Error scrubs api_key secret from error-detail & badge shows NET ERROR
-        [se1 _] (sm/step-transport s2 [:poll-result {:slot :items :handle 1 :outcome :complete
-                                                     :status 401 :headers {} :parsed-body nil :now-sec 107.0}])
-        [se2 _] (sm/step-transport se1 [:clear-errors {}])
-        ;; 7. Shutdown cancels all in-flight handles
-        [sd fx-sd] (sm/step-transport s4 [:shutdown {}])
-        results
-        [(check "offline blank token uses sample-fn with zero net effects"
-                [[:sample] :sample []]
-                [(get-in s-off [:slots :items :data])
-                 (get-in s-off [:slots :items :mode])
-                 fx-off])
-         (check "cached ETag attaches If-None-Match header on dispatch"
-                "W/\"v1\""
-                (get-in fx1 [0 1 :req :headers "If-None-Match"]))
-         (check "supersede emits cancel-and-release for old handle before new start"
-                [:net/cancel-and-release :net/start]
-                (mapv first fx3))
-         (check "stale handle 1 poll ignored while handle 2 stays in-flight"
-                [2 []]
-                [(get-in s5 [:in-flight :items :handle]) fx5])
-         (check "304 Not Modified increments hits-304 & reuses cached data"
-                [1 :cached [:old]]
-                [(get-in s-304 [:telemetry :hits-304])
-                 (get-in s-304 [:slots :items :mode])
-                 (get-in s-304 [:slots :items :data])])
-         (check "200 OK with ETag emits :cache/put and tracks bytes-rx"
-                [:live [:fresh] 42 :cache/put]
-                [(get-in s-200 [:slots :items :mode])
-                 (get-in s-200 [:slots :items :data])
-                 (get-in s-200 [:telemetry :bytes-rx])
-                 (ffirst fx-200)])
-         (check ":optional-404? records :not-found with zero :error"
-                [:not-found nil :live]
-                [(get-in so3 [:slots :opt :status])
-                 (get-in so3 [:slots :opt :error])
-                 (:kind (sm/project-connection-badge "tok" so3))])
-         (check "401 error scrubs api_key from error-detail & projects NET ERROR"
-                [nil :error true]
-                [(get-in se1 [:slots :items :error-detail :query "api_key"])
-                 (:kind (sm/project-connection-badge "tok" se1))
-                 (some? (sm/project-error-tooltip se1))])
-         (check "clear-errors removes error diagnostics"
-                [] (sm/project-error-entries se2))
-         (check "Law 1: blank token NEVER projects :live"
-                :sample (:kind (sm/project-connection-badge "" s-200)))
-         (check "shutdown cancels all in-flight handles"
-                [{} [[:net/cancel-and-release 2]]]
-                [(:in-flight sd) fx-sd])]]
-    (if (every? true? results)
-      (println "all transport-sm tests passed")
-      (do (println "transport-sm tests FAILED")
-          (cpp/std.exit 1)))))
+                                                      :status 404 :headers {} :parsed-body nil :now-sec 106.0}])]
+    (testing "ETag attachment and supersede cancel"
+      (is (= "W/\"v1\"" (get-in fx1 [0 1 :req :headers "If-None-Match"])))
+      (is (= [:net/cancel-and-release :net/start] (mapv first fx3)))
+      (is (= 2 (get-in s5 [:in-flight :items :handle])))
+      (is (= [] fx5)))
+
+    (testing "304 Not Modified reuse and 200 OK cache put"
+      (is (= 1 (get-in s-304 [:telemetry :hits-304])))
+      (is (= :cached (get-in s-304 [:slots :items :mode])))
+      (is (= [:old] (get-in s-304 [:slots :items :data])))
+      (is (= :live (get-in s-200 [:slots :items :mode])))
+      (is (= [:fresh] (get-in s-200 [:slots :items :data])))
+      (is (= 42 (get-in s-200 [:telemetry :bytes-rx])))
+      (is (= :cache/put (ffirst fx-200)))
+      (is (= :sample (:kind (sm/project-connection-badge "" s-200)))))
+
+    (testing ":optional-404? records :not-found with zero :error"
+      (is (= :not-found (get-in so3 [:slots :opt :status])))
+      (is (nil? (get-in so3 [:slots :opt :error])))
+      (is (= :live (:kind (sm/project-connection-badge "tok" so3)))))
+
+    (testing "error scrubbing, clear-errors, and shutdown"
+      (let [[se1 _]   (sm/step-transport s2 [:poll-result {:slot :items :handle 1 :outcome :complete
+                                                           :status 401 :headers {} :parsed-body nil :now-sec 107.0}])
+            [se2 _]   (sm/step-transport se1 [:clear-errors {}])
+            [sd fx-sd] (sm/step-transport s4 [:shutdown {}])]
+        (is (nil? (get-in se1 [:slots :items :error-detail :query "api_key"])))
+        (is (= :error (:kind (sm/project-connection-badge "tok" se1))))
+        (is (some? (sm/project-error-tooltip se1)))
+        (is (= [] (sm/project-error-entries se2)))
+        (is (= {} (:in-flight sd)))
+        (is (= [[:net/cancel-and-release 2]] fx-sd))))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.transport-sm-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

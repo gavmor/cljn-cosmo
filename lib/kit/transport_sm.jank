@@ -13,6 +13,11 @@
    :slots     {}    ;; slot -> {:status :ready|:not-found :data ... :mode ... :error ...}
    :telemetry {:mode :sample :hits-304 0 :bytes-rx 0}})
 
+(defn valid-token?
+  "True when `token` is a non-blank string."
+  [token]
+  (and (string? token) (not (str/blank? token))))
+
 (def ^:private secret-query-keys
   #{"api_key" "apikey" "token" "access_token" "key" "secret"})
 
@@ -81,6 +86,15 @@
      :at          now-sec
      :hint        (hint-fn status code)}))
 
+(defn- record-slot-error
+  "Pure helper consolidating error-detail construction and slot error recording."
+  [state slot entry {:keys [message] :as err-opts}]
+  (let [detail (make-error-detail slot entry err-opts)]
+    [(-> state
+         (assoc-in [:slots slot :error] message)
+         (assoc-in [:slots slot :error-detail] detail))
+     []]))
+
 (defn- cancel-slot-effects [state slot]
   (if-let [{:keys [handle]} (get-in state [:in-flight slot])]
     [[[:net/cancel-and-release handle]]
@@ -99,7 +113,7 @@
           [cancel-fx s1] (cancel-slot-effects state slot)
           use-offline?   (or (boolean offline?)
                              (and (contains? payload :token)
-                                  (or (nil? token) (str/blank? (str token)))))]
+                                  (not (valid-token? token))))]
       (if use-offline?
         [(-> s1
              (update :pending dissoc slot)
@@ -176,46 +190,32 @@
                        [])])
                   (let [err-map (second res)
                         msg     (or (when (map? err-map) (:msg err-map))
-                                    (str "HTTP " status))
-                        detail  (make-error-detail slot entry
-                                                   {:message msg
-                                                    :code    (when (map? err-map) (:code err-map))
-                                                    :status  status
-                                                    :headers headers
-                                                    :now-sec now-sec})]
-                    [(-> s1
-                         (assoc-in [:slots slot :error] msg)
-                         (assoc-in [:slots slot :error-detail] detail))
-                     []]))))
+                                    (str "HTTP " status))]
+                    (record-slot-error s1 slot entry
+                                       {:message msg
+                                        :code    (when (map? err-map) (:code err-map))
+                                        :status  status
+                                        :headers headers
+                                        :now-sec now-sec})))))
 
             :error
-            (let [msg    (or error "Network request failed")
-                  detail (make-error-detail slot entry
-                                            {:message msg
-                                             :code    :net-error
-                                             :status  nil
-                                             :headers {}
-                                             :now-sec now-sec})]
-              [(-> s1
-                   (assoc-in [:slots slot :error] msg)
-                   (assoc-in [:slots slot :error-detail] detail))
-               []])
+            (record-slot-error s1 slot entry
+                               {:message (or error "Network request failed")
+                                :code    :net-error
+                                :status  nil
+                                :headers {}
+                                :now-sec now-sec})
 
             :canceled
             [s1 []]
 
             :invalid
-            (let [msg    "Invalid HTTP handle"
-                  detail (make-error-detail slot entry
-                                            {:message msg
-                                             :code    :invalid-handle
-                                             :status  nil
-                                             :headers {}
-                                             :now-sec now-sec})]
-              [(-> s1
-                   (assoc-in [:slots slot :error] msg)
-                   (assoc-in [:slots slot :error-detail] detail))
-               []])))))
+            (record-slot-error s1 slot entry
+                               {:message "Invalid HTTP handle"
+                                :code    :invalid-handle
+                                :status  nil
+                                :headers {}
+                                :now-sec now-sec})))))
 
     :clear-errors
     [(update state :slots
@@ -279,7 +279,7 @@
    Optional `labels` map overrides display strings (:fetching :offline :live :cached :ready)."
   ([token tx-state] (project-connection-badge token tx-state {}))
   ([token tx-state labels]
-   (let [has-token? (and (string? token) (not (str/blank? token)))
+   (let [has-token? (valid-token? token)
          fetching?  (boolean (or (seq (:in-flight tx-state)) (seq (:pending tx-state))))
          err-count  (count (project-error-entries tx-state))
          has-err?   (pos? err-count)

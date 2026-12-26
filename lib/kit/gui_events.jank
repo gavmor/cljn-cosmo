@@ -1,0 +1,103 @@
+(ns kit.gui-events)
+
+;; Pure GUI event routing and fullscreen reconciliation state machine.
+;;
+;; Follows the kit.transport-sm pattern (flat tagged effect vectors, no Free
+;; monad). Capture flags represent a documented frame-boundary snapshot rather
+;; than a 1:1 per-event ImGui verdict.
+
+(defn initial-state []
+  {:held-keys #{}
+   :dragging? false
+   :screensaver-active? false
+   :fullscreen {:observed false
+                :desired false
+                :before-override nil}})
+
+(defn global-user-activity?
+  "True when an event represents fresh user activity (ignores OS key repeat)."
+  [{:keys [type down os-repeat]}]
+  (case type
+    :key         (boolean (and down (not os-repeat)))
+    :mouse-btn   (boolean down)
+    :mouse-wheel true
+    false))
+
+(defn app-should-handle?
+  "True when normal underlying app logic may act on `ev` given frame `capture`."
+  [{:keys [type]} {:keys [want-capture-keyboard want-capture-mouse]}]
+  (case type
+    (:key :char)                     (not want-capture-keyboard)
+    (:mouse-pos :mouse-btn :mouse-wheel) (not want-capture-mouse)
+    (:focus :resize)                 true
+    false))
+
+(defn sync-observed-fullscreen
+  "Updates observed fullscreen state from platform/window observation."
+  [state observed?]
+  (assoc-in state [:fullscreen :observed] (boolean observed?)))
+
+(defn enter-fullscreen-override
+  "Saves current observed fullscreen state and requests fullscreen."
+  [state]
+  (let [obs (boolean (get-in state [:fullscreen :observed]))
+        next-state (-> state
+                       (assoc :screensaver-active? true)
+                       (assoc-in [:fullscreen :before-override] obs)
+                       (assoc-in [:fullscreen :desired] true))
+        fx (if obs [] [[:window/request-fullscreen {:target true}]])]
+    [next-state fx]))
+
+(defn dismiss-screensaver
+  "Restores the previously observed fullscreen state idempotently."
+  [state]
+  (let [obs (boolean (get-in state [:fullscreen :observed]))
+        restore-to (boolean (or (get-in state [:fullscreen :before-override]) false))
+        next-state (-> state
+                       (assoc :screensaver-active? false)
+                       (assoc-in [:fullscreen :desired] restore-to))
+        fx (if (= obs restore-to)
+             []
+             [[:window/request-fullscreen {:target restore-to}]])]
+    [next-state fx]))
+
+(defn step
+  "Pure transition: (step state {:events [...] :capture {...} :frame n}) -> [state effects].
+
+  Folds events in one causal pass:
+  - Batch-level :overflowed clears :held-keys and :dragging? up front.
+  - :focus false clears :held-keys and :dragging? at its exact position in `events`.
+  - Key-up (:down false) is always processed so capture changes cannot leave stuck keys.
+  - An event that dismisses the screensaver is consumed and does not also fire shortcuts."
+  [state {:keys [events capture]}]
+  (let [s0 (if (:overflowed capture)
+             (assoc state :held-keys #{} :dragging? false)
+             state)]
+    (reduce
+     (fn [[s fx] ev]
+       (cond
+         ;; 1. Global activity wakes screensaver and consumes this event
+         (and (:screensaver-active? s) (global-user-activity? ev))
+         (let [[s' dfx] (dismiss-screensaver s)]
+           [s' (into fx dfx)])
+
+         ;; 2. Focus loss clears held inputs at exact intra-batch position
+         (and (= :focus (:type ev)) (not (:focused ev)))
+         [(assoc s :held-keys #{} :dragging? false) fx]
+
+         ;; 3. Key events: key-up always releases; key-down & shortcuts obey capture
+         (= :key (:type ev))
+         (if (:down ev)
+           (if (app-should-handle? ev capture)
+             (let [s' (update s :held-keys conj (:key ev))
+                   fx' (if (and (not (:os-repeat ev)) (= :f11 (:key ev)))
+                         (let [target (not (boolean (get-in s' [:fullscreen :observed])))]
+                           (conj fx [:window/request-fullscreen {:target target}]))
+                         fx)]
+               [s' fx'])
+             [s fx])
+           [(update s :held-keys disj (:key ev)) fx])
+
+         :else [s fx]))
+     [s0 []]
+     events)))

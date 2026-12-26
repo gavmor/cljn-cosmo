@@ -6,6 +6,7 @@ name: release
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -54,18 +55,26 @@ jobs:
             .toolchain/host-jank
           key: sysroot-v3-${{ hashFiles('mise.toml', 'scripts/fetch-*.sh', 'scripts/build-sysroot.sh', 'scripts/build-net.sh', 'scripts/build_runtime.py', 'scripts/patch-vendor.py') }}
 
-      - name: Fetch host jank, vendor, GUI, and net deps
+      - name: Fetch host jank, vendor, GUI, net, and json deps
         run: |
           mise exec -- ./scripts/fetch-host-jank.sh
           mise exec -- ./scripts/fetch-vendor.sh
           mise exec -- ./scripts/fetch-gui.sh
           mise exec -- ./scripts/fetch-net.sh
+          mise exec -- ./scripts/fetch-json.sh
+
+      - name: Kit launcher & GUI bridge tests
+        run: |
+          python3 -m unittest test/test_kit_launcher.py
+          g++ -std=c++20 -Wall -Wextra -Werror -Icpp test/test_gui_bridge.cpp -o /tmp/test_gui_bridge
+          /tmp/test_gui_bridge
 
       - name: Kit jank tests
         run: |
           ./.toolchain/host-jank/usr/local/bin/jank --module-path bin:test run-main kit.manifest-test
           ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.scenarios-test
           ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.ui-facade-test
+          ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.gui-events-test
           CPLUS_INCLUDE_PATH=$PWD/cpp ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.diag-test
           CPLUS_INCLUDE_PATH=$PWD/cpp ./.toolchain/host-jank/usr/local/bin/jank --module-path lib:test run-main kit.libs-test-runner
 
@@ -73,6 +82,23 @@ jobs:
         run: |
           mise exec -- ./scripts/build-sysroot.sh
           mise exec -- ./scripts/build-net.sh
+          mise exec -- ./scripts/build-json.sh
+
+      - name: Package prebuilt kit artifact (linux-x86_64)
+        run: |
+          kit_ver="$(grep -o 'def kit-version "[^"]*"' bin/kit/manifest.jank | cut -d'"' -f2)"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            rel_tag="${GITHUB_REF_NAME}"
+          else
+            rel_tag="main-${GITHUB_SHA::7}"
+          fi
+          base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${rel_tag}"
+          python3 scripts/package_kit.py \
+            --kit-root "$PWD" \
+            --out-dir "$PWD/target/kit-dist" \
+            --version "$kit_ver" \
+            --host linux-x86_64 \
+            --base-url "$base_url"
 
       - name: Manifest unit tests
         run: .toolchain/host-jank/usr/local/bin/jank --module-path bin:test run-main kit.manifest-test
@@ -121,25 +147,32 @@ jobs:
           head -c 6 target/jank-implot.com | grep -q MZqFpD
 
       - name: Release
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="main-${GITHUB_SHA::7}"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="main-${GITHUB_SHA::7}"
+          fi
           cd target
-          sha256sum portable-app.com jank-implot.com > SHA256SUMS
-          notes="APE binaries from ${GITHUB_SHA} (green main).
+          sha256sum portable-app.com jank-implot.com kit-dist/cljn-cosmo-kit-*.tar.gz kit-dist/kit-release.json > SHA256SUMS
+          notes="APE binaries and prebuilt kit bundle from ${GITHUB_SHA}.
 
           - \`portable-app.com\`: console sample
           - \`jank-implot.com\`: native Dear ImGui + ImPlot, state in jank
+          - \`cljn-cosmo-kit-*-linux-x86_64.tar.gz\` + \`kit-release.json\`: prebuilt kit bundle
 
           Fat APE (x86_64 + aarch64). Linux verified in CI (GUI under
           Xvfb, 60 frames); Windows compiled in; macOS GUI is a stub."
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" portable-app.com jank-implot.com \
+              kit-dist/cljn-cosmo-kit-*.tar.gz kit-dist/kit-release.json \
               SHA256SUMS --clobber
           else
             gh release create "$tag" portable-app.com jank-implot.com \
+              kit-dist/cljn-cosmo-kit-*.tar.gz kit-dist/kit-release.json \
               SHA256SUMS --title "$tag" --notes "$notes" --target "$GITHUB_SHA"
           fi
           echo "released $tag" >> "$GITHUB_STEP_SUMMARY"

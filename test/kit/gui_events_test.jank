@@ -1,0 +1,86 @@
+(ns kit.gui-events-test
+  (:require [kit.gui-events :as ge]))
+
+(defn- check [label expected actual]
+  (println (if (= expected actual) "ok  " "FAIL") label
+           (when (not= expected actual)
+             (str "expected " (pr-str expected) " got " (pr-str actual))))
+  (= expected actual))
+
+(defn -main [& _args]
+  (let [s0 (ge/initial-state)
+        ;; 1. Enter screensaver from windowed mode -> requests fullscreen
+        [s1 fx1] (ge/enter-fullscreen-override s0)
+        ;; 2. Platform observes fullscreen
+        s2 (ge/sync-observed-fullscreen s1 true)
+        ;; 3. Raw key press dismisses screensaver even when ImGui captures keyboard
+        [s3 fx3] (ge/step s2 {:frame 10
+                              :capture {:want-capture-keyboard true
+                                        :want-capture-mouse true
+                                        :overflowed false}
+                              :events [{:type :key :key :space :down true :os-repeat false}]})
+        ;; 4. F11 suppressed when ImGui captures keyboard (no double dispatch)
+        [_ fx4] (ge/step s0 {:frame 11
+                             :capture {:want-capture-keyboard true
+                                       :want-capture-mouse false
+                                       :overflowed false}
+                             :events [{:type :key :key :f11 :down true :os-repeat false}]})
+        ;; 5. F11 triggers fullscreen request when ImGui does not capture keyboard
+        [_ fx5] (ge/step s0 {:frame 12
+                             :capture {:want-capture-keyboard false
+                                       :want-capture-mouse false
+                                       :overflowed false}
+                             :events [{:type :key :key :f11 :down true :os-repeat false}]})
+        ;; 6. Focus loss clears held keys
+        s-held (assoc s0 :held-keys #{:a :b} :dragging? true)
+        [s-lost _] (ge/step s-held {:frame 13
+                                    :capture {:want-capture-keyboard false
+                                              :want-capture-mouse false
+                                              :overflowed false}
+                                    :events [{:type :focus :focused false}]})
+        ;; 7. Overflow clears held keys
+        [s-ovf _] (ge/step s-held {:frame 14
+                                   :capture {:want-capture-keyboard false
+                                             :want-capture-mouse false
+                                             :overflowed true}
+                                   :events []})
+        ;; 8. Intra-batch ordering: [key-down :w, focus-lost] leaves :held-keys empty
+        [s-intra _] (ge/step s0 {:frame 15
+                                 :capture {:want-capture-keyboard false
+                                           :want-capture-mouse false
+                                           :overflowed false}
+                                 :events [{:type :key :key :w :down true :os-repeat false}
+                                          {:type :focus :focused false}]})
+        ;; 9. Key-up processed even when ImGui captures keyboard (no stuck key)
+        [s-up _] (ge/step (assoc s0 :held-keys #{:w})
+                          {:frame 16
+                           :capture {:want-capture-keyboard true
+                                     :want-capture-mouse false
+                                     :overflowed false}
+                           :events [{:type :key :key :w :down false :os-repeat false}]})
+        ;; 10. Event that dismisses screensaver does NOT also fire F11 shortcut
+        [s-wake fx-wake] (ge/step s2 {:frame 17
+                                      :capture {:want-capture-keyboard false
+                                                :want-capture-mouse false
+                                                :overflowed false}
+                                      :events [{:type :key :key :f11 :down true :os-repeat false}]})
+        results
+        [(check "enter override requests fullscreen"
+                [[:window/request-fullscreen {:target true}]] fx1)
+         (check "dismiss restores observed windowed state"
+                [[:window/request-fullscreen {:target false}]] fx3)
+         (check "screensaver deactivated on raw key" false (:screensaver-active? s3))
+         (check "f11 suppressed when captured" [] fx4)
+         (check "f11 emitted when uncaptured"
+                [[:window/request-fullscreen {:target true}]] fx5)
+         (check "focus loss clears held keys" #{} (:held-keys s-lost))
+         (check "overflow clears held keys" #{} (:held-keys s-ovf))
+         (check "intra-batch key-down then focus-lost clears held keys"
+                #{} (:held-keys s-intra))
+         (check "key-up clears held key even when keyboard captured"
+                #{} (:held-keys s-up))
+         (check "waking screensaver with F11 only restores fullscreen (no double toggle)"
+                [[:window/request-fullscreen {:target false}]] fx-wake)
+         (check "screensaver off after F11 wake" false (:screensaver-active? s-wake))]]
+    (when-not (every? true? results) (cpp/std.exit 1))
+    (println "all kit.gui-events tests passed")))

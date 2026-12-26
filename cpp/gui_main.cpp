@@ -16,6 +16,7 @@
 #include "imgui.h"
 #include "imsearch.h"
 #include "plot_bridge.hpp"
+#include "gui_bridge.hpp"
 #include "window_activity.hpp"
 #include "fonts/b612_regular.h"
 #include "fonts/b612_bold.h"
@@ -42,6 +43,7 @@ extern "C" void glReadPixels(int x, int y, int width, int height,
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <vector>
 
 #define JANK_MODULE(ns, load_fn) extern "C" void load_fn();
 #include "modules.inc"
@@ -63,9 +65,24 @@ jank_object_ref draw_frame_var = nullptr;
 long frame_count = 0;
 long frame_limit = 0; // 0 = run until window closes
 double elapsed = 0.0;
+kit::gui::EventQueue<1024> bridge_event_queue;
+std::vector<kit::gui::BridgeEvent> frame_events;
+kit::gui::CaptureSnapshot frame_capture{};
+kit::gui::FullscreenState fullscreen_state;
+
 bool test_driver_mode = false;
 bool null_backend_mode = false;
 ui::detail::WindowActivity window_activity;
+
+void reconcile_fullscreen()
+{
+  fullscreen_state.sync_observed(sapp_is_fullscreen());
+  if (fullscreen_state.needs_toggle())
+  {
+    fullscreen_state.mark_toggle_dispatched();
+    window_activity.set_fullscreen(fullscreen_state.desired());
+  }
+}
 int init_window_w = 1280;
 int init_window_h = 800;
 
@@ -117,6 +134,7 @@ std::string capture_gl_screenshot(std::string const &path)
 int run_null_backend_loop()
 {
   ui::debug_log("null-backend: headless ImGui setup (no display/GL)");
+  IMGUI_CHECKVERSION();
   ImGuiContext *ctx = ImGui::CreateContext();
   ImGuiIO &io = ImGui::GetIO();
   io.DisplaySize = ImVec2(static_cast<float>(init_window_w), static_cast<float>(init_window_h));
@@ -182,6 +200,7 @@ void init_cb()
 {
   window_activity.activate(sapp_is_fullscreen, sapp_toggle_fullscreen);
   ui::debug_log("init_cb: sokol/imgui setup");
+  IMGUI_CHECKVERSION();
   sg_desc desc{};
   desc.environment = sglue_environment();
   desc.logger.func = slog_func;
@@ -228,6 +247,23 @@ void frame_cb()
     kit::test_driver::poll_stdio_frame(ImGui::GetIO(), td_quit);
 #endif
 
+  // Sample ImGui capture flags before simgui_new_frame (documented boundary)
+  // and drain raw bridge events in FIFO order without double-forwarding to ImGui.
+  frame_events.clear();
+  bool overflowed = bridge_event_queue.drain(frame_events);
+  {
+    ImGuiIO const &io = ImGui::GetIO();
+    // BeforeNewFrame reflects the WantCapture* flags computed on frame_count (previous frame).
+    frame_capture.frame_index = static_cast<std::uint64_t>(frame_count);
+    frame_capture.timing = kit::gui::CaptureTiming::BeforeNewFrame;
+    frame_capture.want_capture_mouse = io.WantCaptureMouse;
+    frame_capture.want_capture_mouse_unless_popup_close = io.WantCaptureMouseUnlessPopupClose;
+    frame_capture.want_capture_keyboard = io.WantCaptureKeyboard;
+    frame_capture.want_text_input = io.WantTextInput;
+    frame_capture.overflowed = overflowed;
+  }
+  reconcile_fullscreen();
+
   simgui_frame_desc_t frame{};
   frame.width = sapp_width();
   frame.height = sapp_height();
@@ -261,37 +297,96 @@ void frame_cb()
 
 void event_cb(sapp_event const *ev)
 {
+  if (ev)
+  {
+    switch (ev->type)
+    {
+      case SAPP_EVENTTYPE_FOCUSED:
+        window_activity.set_focused(true);
+        break;
+      case SAPP_EVENTTYPE_UNFOCUSED:
+        window_activity.set_focused(false);
+        break;
+      case SAPP_EVENTTYPE_KEY_DOWN:
+        window_activity.note_event(ui::detail::InputEventKind::KeyDown, ev->key_repeat);
+        break;
+      case SAPP_EVENTTYPE_CHAR:
+        window_activity.note_event(ui::detail::InputEventKind::Char, ev->key_repeat);
+        break;
+      case SAPP_EVENTTYPE_MOUSE_DOWN:
+        window_activity.note_event(ui::detail::InputEventKind::MouseDown);
+        break;
+      case SAPP_EVENTTYPE_MOUSE_SCROLL:
+        window_activity.note_event(ui::detail::InputEventKind::MouseScroll);
+        break;
+      case SAPP_EVENTTYPE_MOUSE_MOVE:
+        window_activity.note_event(
+            ui::detail::InputEventKind::MouseMove,
+            /*key_repeat=*/false,
+            ev->mouse_dx != 0.0f || ev->mouse_dy != 0.0f,
+            !ImGui::GetCurrentContext() || ImGui::IsMousePosValid());
+        break;
+      default:
+        break;
+    }
+  }
+  // Sole ImGui forwarding path (never double-forward when draining bridge queue).
+  simgui_handle_event(ev);
+  if (!ev) return;
+
+  kit::gui::BridgeEvent copy{};
   switch (ev->type)
   {
-    case SAPP_EVENTTYPE_FOCUSED:
-      window_activity.set_focused(true);
-      break;
-    case SAPP_EVENTTYPE_UNFOCUSED:
-      window_activity.set_focused(false);
-      break;
     case SAPP_EVENTTYPE_KEY_DOWN:
-      window_activity.note_event(ui::detail::InputEventKind::KeyDown, ev->key_repeat);
+    case SAPP_EVENTTYPE_KEY_UP:
+      copy.type = kit::gui::EventType::Key;
+      copy.key_or_codepoint = static_cast<std::uint32_t>(ev->key_code);
+      copy.down = (ev->type == SAPP_EVENTTYPE_KEY_DOWN);
+      copy.os_repeat = ev->key_repeat;
+      bridge_event_queue.push(copy);
       break;
     case SAPP_EVENTTYPE_CHAR:
-      window_activity.note_event(ui::detail::InputEventKind::Char, ev->key_repeat);
-      break;
-    case SAPP_EVENTTYPE_MOUSE_DOWN:
-      window_activity.note_event(ui::detail::InputEventKind::MouseDown);
-      break;
-    case SAPP_EVENTTYPE_MOUSE_SCROLL:
-      window_activity.note_event(ui::detail::InputEventKind::MouseScroll);
+      copy.type = kit::gui::EventType::Char;
+      copy.key_or_codepoint = ev->char_code;
+      copy.os_repeat = ev->key_repeat;
+      bridge_event_queue.push(copy);
       break;
     case SAPP_EVENTTYPE_MOUSE_MOVE:
-      window_activity.note_event(
-          ui::detail::InputEventKind::MouseMove,
-          /*key_repeat=*/false,
-          ev->mouse_dx != 0.0f || ev->mouse_dy != 0.0f,
-          !ImGui::GetCurrentContext() || ImGui::IsMousePosValid());
+      copy.type = kit::gui::EventType::MousePos;
+      copy.x = ev->mouse_x;
+      copy.y = ev->mouse_y;
+      bridge_event_queue.push(copy);
+      break;
+    case SAPP_EVENTTYPE_MOUSE_DOWN:
+    case SAPP_EVENTTYPE_MOUSE_UP:
+      copy.type = kit::gui::EventType::MouseButton;
+      copy.button = static_cast<std::int32_t>(ev->mouse_button);
+      copy.down = (ev->type == SAPP_EVENTTYPE_MOUSE_DOWN);
+      copy.x = ev->mouse_x;
+      copy.y = ev->mouse_y;
+      bridge_event_queue.push(copy);
+      break;
+    case SAPP_EVENTTYPE_MOUSE_SCROLL:
+      copy.type = kit::gui::EventType::MouseWheel;
+      copy.x = ev->scroll_x;
+      copy.y = ev->scroll_y;
+      bridge_event_queue.push(copy);
+      break;
+    case SAPP_EVENTTYPE_FOCUSED:
+    case SAPP_EVENTTYPE_UNFOCUSED:
+      copy.type = kit::gui::EventType::Focus;
+      copy.focused = (ev->type == SAPP_EVENTTYPE_FOCUSED);
+      bridge_event_queue.push(copy);
+      break;
+    case SAPP_EVENTTYPE_RESIZED:
+      copy.type = kit::gui::EventType::Resize;
+      copy.width = ev->window_width;
+      copy.height = ev->window_height;
+      bridge_event_queue.push(copy);
       break;
     default:
       break;
   }
-  simgui_handle_event(ev);
 }
 
 void cleanup_cb()
@@ -329,6 +424,9 @@ bool fullscreen()
 
 void set_fullscreen(bool enabled)
 {
+  fullscreen_state.request(enabled);
+  if (fullscreen_state.needs_toggle())
+    fullscreen_state.mark_toggle_dispatched();
   window_activity.set_fullscreen(enabled);
 }
 

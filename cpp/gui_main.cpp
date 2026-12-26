@@ -131,6 +131,7 @@ std::string capture_gl_screenshot(std::string const &path)
 int run_null_backend_loop()
 {
   ui::debug_log("null-backend: headless ImGui setup (no display/GL)");
+  IMGUI_CHECKVERSION();
   ImGuiContext *ctx = ImGui::CreateContext();
   ImGuiIO &io = ImGui::GetIO();
   io.DisplaySize = ImVec2(static_cast<float>(init_window_w), static_cast<float>(init_window_h));
@@ -195,6 +196,7 @@ int run_null_backend_loop()
 void init_cb()
 {
   ui::debug_log("init_cb: sokol/imgui setup");
+  IMGUI_CHECKVERSION();
   sg_desc desc{};
   desc.environment = sglue_environment();
   desc.logger.func = slog_func;
@@ -247,7 +249,8 @@ void frame_cb()
   bool overflowed = bridge_event_queue.drain(frame_events);
   {
     ImGuiIO const &io = ImGui::GetIO();
-    frame_capture.frame_index = static_cast<std::uint64_t>(frame_count + 1);
+    // BeforeNewFrame reflects the WantCapture* flags computed on frame_count (previous frame).
+    frame_capture.frame_index = static_cast<std::uint64_t>(frame_count);
     frame_capture.timing = kit::gui::CaptureTiming::BeforeNewFrame;
     frame_capture.want_capture_mouse = io.WantCaptureMouse;
     frame_capture.want_capture_mouse_unless_popup_close = io.WantCaptureMouseUnlessPopupClose;

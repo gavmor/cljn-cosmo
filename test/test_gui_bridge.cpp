@@ -104,6 +104,23 @@ void test_fullscreen_requested_vs_observed_and_restore()
   fs.request_restore();
   assert(fs.desired());
   assert(!fs.needs_toggle());
+
+  // Case 3: WM rejects fullscreen toggle -> in_flight_ expires and resyncs
+  kit::gui::FullscreenState rejected(3); // 3-frame deadline
+  rejected.request(true);
+  assert(rejected.needs_toggle());
+  rejected.mark_toggle_dispatched();
+  assert(!rejected.needs_toggle());
+  rejected.sync_observed(false); // frame 1
+  assert(!rejected.needs_toggle());
+  rejected.sync_observed(false); // frame 2
+  assert(!rejected.needs_toggle());
+  rejected.sync_observed(false); // frame 3 -> expires & resyncs desired_=false
+  assert(!rejected.desired());
+  assert(!rejected.needs_toggle());
+  // Future request is NOT permanently wedged
+  rejected.request(true);
+  assert(rejected.needs_toggle());
 }
 
 void test_capture_routing_and_global_activity()

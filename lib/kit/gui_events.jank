@@ -62,40 +62,42 @@
     [next-state fx]))
 
 (defn step
-  "Pure transition: (step state {:events [...] :capture {...} :frame n}) -> [state effects]."
+  "Pure transition: (step state {:events [...] :capture {...} :frame n}) -> [state effects].
+
+  Folds events in one causal pass:
+  - Batch-level :overflowed clears :held-keys and :dragging? up front.
+  - :focus false clears :held-keys and :dragging? at its exact position in `events`.
+  - Key-up (:down false) is always processed so capture changes cannot leave stuck keys.
+  - An event that dismisses the screensaver is consumed and does not also fire shortcuts."
   [state {:keys [events capture]}]
-  (let [focus-lost? (some #(and (= :focus (:type %)) (not (:focused %))) events)
-        discontinuity? (or (:overflowed capture) focus-lost?)
-        state (if discontinuity?
-                (assoc state :held-keys #{} :dragging? false)
-                state)
-        [state dismiss-fx]
-        (if (and (:screensaver-active? state)
-                 (some global-user-activity? events))
-          (dismiss-screensaver state)
-          [state []])
-        ;; Track held keys only when not resetting on focus-loss/overflow
-        state
-        (reduce
-         (fn [s ev]
-           (if (and (= :key (:type ev)) (app-should-handle? ev capture))
-             (if (:down ev)
-               (update s :held-keys conj (:key ev))
-               (update s :held-keys disj (:key ev)))
-             s))
-         state
-         events)
-        shortcut-fx
-        (reduce
-         (fn [acc ev]
-           (if (and (= :key (:type ev))
-                    (:down ev)
-                    (not (:os-repeat ev))
-                    (= :f11 (:key ev))
-                    (app-should-handle? ev capture))
-             (let [target (not (boolean (get-in state [:fullscreen :observed])))]
-               (conj acc [:window/request-fullscreen {:target target}]))
-             acc))
-         []
-         events)]
-    [state (into dismiss-fx shortcut-fx)]))
+  (let [s0 (if (:overflowed capture)
+             (assoc state :held-keys #{} :dragging? false)
+             state)]
+    (reduce
+     (fn [[s fx] ev]
+       (cond
+         ;; 1. Global activity wakes screensaver and consumes this event
+         (and (:screensaver-active? s) (global-user-activity? ev))
+         (let [[s' dfx] (dismiss-screensaver s)]
+           [s' (into fx dfx)])
+
+         ;; 2. Focus loss clears held inputs at exact intra-batch position
+         (and (= :focus (:type ev)) (not (:focused ev)))
+         [(assoc s :held-keys #{} :dragging? false) fx]
+
+         ;; 3. Key events: key-up always releases; key-down & shortcuts obey capture
+         (= :key (:type ev))
+         (if (:down ev)
+           (if (app-should-handle? ev capture)
+             (let [s' (update s :held-keys conj (:key ev))
+                   fx' (if (and (not (:os-repeat ev)) (= :f11 (:key ev)))
+                         (let [target (not (boolean (get-in s' [:fullscreen :observed])))]
+                           (conj fx [:window/request-fullscreen {:target target}]))
+                         fx)]
+               [s' fx'])
+             [s fx])
+           [(update s :held-keys disj (:key ev)) fx])
+
+         :else [s fx]))
+     [s0 []]
+     events)))

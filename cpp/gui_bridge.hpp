@@ -118,6 +118,11 @@ private:
 class FullscreenState
 {
 public:
+  explicit FullscreenState(std::uint32_t max_in_flight_frames = 30) noexcept
+    : max_in_flight_frames_(max_in_flight_frames)
+  {
+  }
+
   bool observed() const noexcept { return observed_; }
   bool desired() const noexcept { return desired_; }
   bool saved_before_override() const noexcept { return saved_before_override_; }
@@ -128,6 +133,7 @@ public:
     if (desired_ == observed_)
     {
       in_flight_ = false;
+      in_flight_frames_ = 0;
     }
   }
 
@@ -149,6 +155,7 @@ public:
   void mark_toggle_dispatched() noexcept
   {
     in_flight_ = true;
+    in_flight_frames_ = 0;
   }
 
   void sync_observed(bool actual) noexcept
@@ -157,10 +164,24 @@ public:
     if (observed_ == desired_)
     {
       in_flight_ = false;
+      in_flight_frames_ = 0;
+    }
+    else if (in_flight_)
+    {
+      ++in_flight_frames_;
+      if (in_flight_frames_ >= max_in_flight_frames_)
+      {
+        // WM rejected or user canceled transition: clear wedge and resync.
+        in_flight_ = false;
+        in_flight_frames_ = 0;
+        desired_ = observed_;
+      }
     }
   }
 
 private:
+  std::uint32_t max_in_flight_frames_{ 30 };
+  std::uint32_t in_flight_frames_{ 0 };
   bool observed_{ false };
   bool desired_{ false };
   bool saved_before_override_{ false };

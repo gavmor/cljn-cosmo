@@ -147,6 +147,28 @@ class TestPurePlanner(unittest.TestCase):
         self.assertEqual(err["supported"], ["linux-x86_64"])
         self.assertIn("--source-build", err["hint"])
 
+    def test_resolve_plan_rejects_malformed_sha256(self):
+        bad_meta = {
+            "schema_version": 1,
+            "kit_version": "0.4.4",
+            "hosts": {
+                "linux-x86_64": {
+                    "archive": "kit.tar.gz",
+                    "url": "https://example.invalid/kit.tar.gz",
+                    "sha256": "not-a-valid-hex-digest",
+                }
+            },
+        }
+        res = kit_launcher.resolve_plan(
+            manifest=self.manifest,
+            release_meta=bad_meta,
+            host="linux-x86_64",
+            cache_state={},
+            mode="prebuilt",
+        )
+        self.assertEqual(res[0], "err")
+        self.assertEqual(res[1][0]["code"], "kit/invalid-sha256")
+
     def test_host_dependency_diagnostics_actionable(self):
         probes = {
             "tar": "/usr/bin/tar",
@@ -298,6 +320,70 @@ class TestPackagingAndEndToEndLauncher(unittest.TestCase):
             with self.assertRaises(kit_launcher.UnsafeArchiveError):
                 kit_launcher.safe_extract_tar(bad_tar, root / "dest")
             self.assertFalse((root / "escape.txt").exists())
+
+    def test_safe_extract_tar_rejects_fifo_and_strips_setuid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fifo_tar = root / "fifo.tar.gz"
+            with tarfile.open(fifo_tar, "w:gz") as tf:
+                info = tarfile.TarInfo(name="kit/pipe")
+                info.type = tarfile.FIFOTYPE
+                tf.addfile(info)
+            with self.assertRaises(kit_launcher.UnsafeArchiveError):
+                kit_launcher.safe_extract_tar(fifo_tar, root / "dest1")
+
+            suid_tar = root / "suid.tar.gz"
+            with tarfile.open(suid_tar, "w:gz") as tf:
+                info = tarfile.TarInfo(name="kit/tool")
+                data = b"#!/bin/sh\n"
+                info.size = len(data)
+                info.mode = 0o4755
+                tf.addfile(info, io.BytesIO(data))
+            kit_launcher.safe_extract_tar(suid_tar, root / "dest2")
+            extracted_mode = (root / "dest2" / "kit" / "tool").stat().st_mode
+            self.assertEqual(extracted_mode & (stat.S_ISUID | stat.S_ISGID), 0)
+
+    def test_recovers_from_unverified_nonempty_target_dir_and_corrupt_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kit_src = self._create_mock_kit_tree(root)
+            dist_dir = root / "dist"
+            cache_dir = root / "cache"
+            app_dir = root / "my-app"
+            (app_dir / "src").mkdir(parents=True)
+            (app_dir / "app.edn").write_text(SAMPLE_APP_EDN)
+
+            manifest_path = package_kit.package_kit(
+                kit_root=kit_src,
+                out_dir=dist_dir,
+                version="0.4.4",
+                host="linux-x86_64",
+                base_url=dist_dir.as_uri(),
+            )
+            meta = json.loads(manifest_path.read_text())
+            sha = meta["hosts"]["linux-x86_64"]["sha256"]
+            cache_key = kit_launcher.artifact_cache_key("0.4.4", "linux-x86_64", sha)
+
+            # Simulate crashed prior install: non-empty target_dir with corrupt .verified
+            target_dir = cache_dir / "kits" / cache_key
+            target_dir.mkdir(parents=True)
+            (target_dir / "stale.txt").write_text("partial")
+            (target_dir / ".verified").write_text("{corrupt-json")
+
+            # scan_cache must NOT treat corrupt .verified as verified
+            scanned = kit_launcher.scan_cache(cache_dir)
+            self.assertFalse(scanned[cache_key]["verified"])
+
+            # Launcher must recover (no ENOTEMPTY) and install cleanly
+            rc = kit_launcher.main([
+                "build", str(app_dir),
+                "--cache-dir", str(cache_dir),
+                "--release-manifest", str(manifest_path),
+                "--host", "linux-x86_64",
+            ])
+            self.assertEqual(rc, 0)
+            self.assertFalse((target_dir / "stale.txt").exists())
+            self.assertTrue((app_dir / "target" / "demo.com").exists())
 
     def test_concurrent_cold_cache_builds_race_safely(self):
         with tempfile.TemporaryDirectory() as tmp:

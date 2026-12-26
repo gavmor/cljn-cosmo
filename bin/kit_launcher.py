@@ -16,7 +16,9 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -164,6 +166,13 @@ def parse_app_edn(text: str) -> dict[str, Any]:
     return root
 
 
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def is_valid_sha256(value: Any) -> bool:
+    return isinstance(value, str) and bool(_SHA256_RE.match(value))
+
+
 def artifact_cache_key(kit_version: str, host: str, sha256: str) -> str:
     """Pure cache key derived from version, host, and artifact digest."""
     return f"{kit_version}/{host}-{sha256[:16]}"
@@ -247,12 +256,17 @@ def resolve_plan(
             })
         else:
             host_entry = hosts[host]
+            if not is_valid_sha256(host_entry.get("sha256")):
+                errors.append({
+                    "code": "kit/invalid-sha256",
+                    "msg": f"release manifest sha256 for host {host!r} must be a 64-character hex digest",
+                })
 
     if errors:
         return ("err", errors)
 
     assert isinstance(kit_version, str) and host_entry is not None
-    sha256 = str(host_entry["sha256"])
+    sha256 = str(host_entry["sha256"]).lower()
     cache_key = artifact_cache_key(kit_version, host, sha256)
     cached = cache_state.get(cache_key)
 
@@ -349,12 +363,14 @@ def sha256_file(path: Path) -> str:
 
 
 def safe_extract_tar(archive_path: Path, dest_dir: Path) -> None:
-    """Safely extract tar archive, rejecting path traversal and escaping links."""
+    """Safely extract tar archive, rejecting traversal, special files, and suid/sgid bits."""
     dest_root = dest_dir.resolve()
     dest_root.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive_path, "r:*") as tf:
         members = tf.getmembers()
         for m in members:
+            if m.isdev() or m.ischr() or m.isblk() or m.isfifo():
+                raise UnsafeArchiveError(f"archive contains disallowed special file: {m.name}")
             member_path = (dest_root / m.name).resolve()
             if not (member_path == dest_root or dest_root in member_path.parents):
                 raise UnsafeArchiveError(f"archive member escapes destination: {m.name}")
@@ -362,7 +378,8 @@ def safe_extract_tar(archive_path: Path, dest_dir: Path) -> None:
                 link_target = (member_path.parent / m.linkname).resolve()
                 if not (link_target == dest_root or dest_root in link_target.parents):
                     raise UnsafeArchiveError(f"archive link escapes destination: {m.name} -> {m.linkname}")
-        tf.extractall(path=dest_root, members=members)
+            m.mode &= ~(stat.S_ISUID | stat.S_ISGID)
+        tf.extractall(path=dest_root, members=members, filter="data")
 
 
 @contextlib.contextmanager
@@ -380,6 +397,23 @@ def _file_lock(lock_path: Path):
             os.close(fd)
 
 
+def _is_verified_marker(marker: Path, expected_sha256: str | None = None) -> bool:
+    if not marker.is_file():
+        return False
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    sha = data.get("sha256")
+    if not is_valid_sha256(sha):
+        return False
+    if expected_sha256 is not None and sha.lower() != expected_sha256.lower():
+        return False
+    return True
+
+
 def scan_cache(cache_dir: Path) -> dict[str, dict[str, Any]]:
     state: dict[str, dict[str, Any]] = {}
     kits_dir = cache_dir / "kits"
@@ -393,7 +427,7 @@ def scan_cache(cache_dir: Path) -> dict[str, dict[str, Any]]:
                 continue
             marker = entry_dir / ".verified"
             key = f"{ver_dir.name}/{entry_dir.name}"
-            state[key] = {"verified": marker.exists(), "path": str(entry_dir)}
+            state[key] = {"verified": _is_verified_marker(marker), "path": str(entry_dir)}
     return state
 
 
@@ -452,9 +486,17 @@ def install_artifact_atomically(
 
         # Narrow per-artifact lock for double-check + atomic rename.
         with _file_lock(lock_path):
-            if (target_dir / ".verified").exists():
+            if _is_verified_marker(target_dir / ".verified", actual_sha):
                 return target_dir
             target_dir.parent.mkdir(parents=True, exist_ok=True)
+            # Recover from any unverified/partial prior target_dir so os.replace
+            # does not fail with ENOTEMPTY on POSIX.
+            if target_dir.exists():
+                stale = target_dir.parent / f".{target_dir.name}.stale.{os.getpid()}"
+                if stale.exists():
+                    shutil.rmtree(stale)
+                os.replace(target_dir, stale)
+                shutil.rmtree(stale, ignore_errors=True)
             # Move into same filesystem before atomic os.replace/rename
             sibling_tmp = target_dir.parent / f".{target_dir.name}.tmp.{os.getpid()}"
             if sibling_tmp.exists():
@@ -463,7 +505,7 @@ def install_artifact_atomically(
             try:
                 os.replace(sibling_tmp, target_dir)
             except OSError:
-                if (target_dir / ".verified").exists():
+                if _is_verified_marker(target_dir / ".verified", actual_sha):
                     shutil.rmtree(sibling_tmp, ignore_errors=True)
                     return target_dir
                 shutil.rmtree(sibling_tmp, ignore_errors=True)

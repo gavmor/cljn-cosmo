@@ -1,0 +1,101 @@
+(ns kit.gui-events)
+
+;; Pure GUI event routing and fullscreen reconciliation state machine.
+;;
+;; Follows the kit.transport-sm pattern (flat tagged effect vectors, no Free
+;; monad). Capture flags represent a documented frame-boundary snapshot rather
+;; than a 1:1 per-event ImGui verdict.
+
+(defn initial-state []
+  {:held-keys #{}
+   :dragging? false
+   :screensaver-active? false
+   :fullscreen {:observed false
+                :desired false
+                :before-override nil}})
+
+(defn global-user-activity?
+  "True when an event represents fresh user activity (ignores OS key repeat)."
+  [{:keys [type down os-repeat]}]
+  (case type
+    :key         (boolean (and down (not os-repeat)))
+    :mouse-btn   (boolean down)
+    :mouse-wheel true
+    false))
+
+(defn app-should-handle?
+  "True when normal underlying app logic may act on `ev` given frame `capture`."
+  [{:keys [type]} {:keys [want-capture-keyboard want-capture-mouse]}]
+  (case type
+    (:key :char)                     (not want-capture-keyboard)
+    (:mouse-pos :mouse-btn :mouse-wheel) (not want-capture-mouse)
+    (:focus :resize)                 true
+    false))
+
+(defn sync-observed-fullscreen
+  "Updates observed fullscreen state from platform/window observation."
+  [state observed?]
+  (assoc-in state [:fullscreen :observed] (boolean observed?)))
+
+(defn enter-fullscreen-override
+  "Saves current observed fullscreen state and requests fullscreen."
+  [state]
+  (let [obs (boolean (get-in state [:fullscreen :observed]))
+        next-state (-> state
+                       (assoc :screensaver-active? true)
+                       (assoc-in [:fullscreen :before-override] obs)
+                       (assoc-in [:fullscreen :desired] true))
+        fx (if obs [] [[:window/request-fullscreen {:target true}]])]
+    [next-state fx]))
+
+(defn dismiss-screensaver
+  "Restores the previously observed fullscreen state idempotently."
+  [state]
+  (let [obs (boolean (get-in state [:fullscreen :observed]))
+        restore-to (boolean (or (get-in state [:fullscreen :before-override]) false))
+        next-state (-> state
+                       (assoc :screensaver-active? false)
+                       (assoc-in [:fullscreen :desired] restore-to))
+        fx (if (= obs restore-to)
+             []
+             [[:window/request-fullscreen {:target restore-to}]])]
+    [next-state fx]))
+
+(defn step
+  "Pure transition: (step state {:events [...] :capture {...} :frame n}) -> [state effects]."
+  [state {:keys [events capture]}]
+  (let [focus-lost? (some #(and (= :focus (:type %)) (not (:focused %))) events)
+        discontinuity? (or (:overflowed capture) focus-lost?)
+        state (if discontinuity?
+                (assoc state :held-keys #{} :dragging? false)
+                state)
+        [state dismiss-fx]
+        (if (and (:screensaver-active? state)
+                 (some global-user-activity? events))
+          (dismiss-screensaver state)
+          [state []])
+        ;; Track held keys only when not resetting on focus-loss/overflow
+        state
+        (reduce
+         (fn [s ev]
+           (if (and (= :key (:type ev)) (app-should-handle? ev capture))
+             (if (:down ev)
+               (update s :held-keys conj (:key ev))
+               (update s :held-keys disj (:key ev)))
+             s))
+         state
+         events)
+        shortcut-fx
+        (reduce
+         (fn [acc ev]
+           (if (and (= :key (:type ev))
+                    (:down ev)
+                    (not (:os-repeat ev))
+                    (= :f11 (:key ev))
+                    (app-should-handle? ev capture))
+             (let [target (not (boolean (get-in state [:fullscreen :observed])))]
+               (conj acc [:window/request-fullscreen {:target target}]))
+             acc))
+         []
+         events)]
+    [state (into dismiss-fx shortcut-fx)]))

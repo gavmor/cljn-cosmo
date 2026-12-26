@@ -16,6 +16,7 @@
 #include "imgui.h"
 #include "imsearch.h"
 #include "plot_bridge.hpp"
+#include "gui_bridge.hpp"
 #include "fonts/b612_regular.h"
 #include "fonts/b612_bold.h"
 #ifdef KIT_UI_NODES
@@ -41,6 +42,7 @@ extern "C" void glReadPixels(int x, int y, int width, int height,
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <vector>
 
 #define JANK_MODULE(ns, load_fn) extern "C" void load_fn();
 #include "modules.inc"
@@ -62,6 +64,20 @@ jank_object_ref draw_frame_var = nullptr;
 long frame_count = 0;
 long frame_limit = 0; // 0 = run until window closes
 double elapsed = 0.0;
+kit::gui::EventQueue<1024> bridge_event_queue;
+std::vector<kit::gui::BridgeEvent> frame_events;
+kit::gui::CaptureSnapshot frame_capture{};
+kit::gui::FullscreenState fullscreen_state;
+
+void reconcile_fullscreen()
+{
+  fullscreen_state.sync_observed(sapp_is_fullscreen());
+  if (fullscreen_state.needs_toggle())
+  {
+    fullscreen_state.mark_toggle_dispatched();
+    sapp_toggle_fullscreen();
+  }
+}
 bool test_driver_mode = false;
 bool null_backend_mode = false;
 int init_window_w = 1280;
@@ -225,6 +241,22 @@ void frame_cb()
     kit::test_driver::poll_stdio_frame(ImGui::GetIO(), td_quit);
 #endif
 
+  // Sample ImGui capture flags before simgui_new_frame (documented boundary)
+  // and drain raw bridge events in FIFO order without double-forwarding to ImGui.
+  frame_events.clear();
+  bool overflowed = bridge_event_queue.drain(frame_events);
+  {
+    ImGuiIO const &io = ImGui::GetIO();
+    frame_capture.frame_index = static_cast<std::uint64_t>(frame_count + 1);
+    frame_capture.timing = kit::gui::CaptureTiming::BeforeNewFrame;
+    frame_capture.want_capture_mouse = io.WantCaptureMouse;
+    frame_capture.want_capture_mouse_unless_popup_close = io.WantCaptureMouseUnlessPopupClose;
+    frame_capture.want_capture_keyboard = io.WantCaptureKeyboard;
+    frame_capture.want_text_input = io.WantTextInput;
+    frame_capture.overflowed = overflowed;
+  }
+  reconcile_fullscreen();
+
   simgui_frame_desc_t frame{};
   frame.width = sapp_width();
   frame.height = sapp_height();
@@ -258,7 +290,63 @@ void frame_cb()
 
 void event_cb(sapp_event const *ev)
 {
+  // Sole ImGui forwarding path (never double-forward when draining bridge queue).
   simgui_handle_event(ev);
+  if (!ev) return;
+
+  kit::gui::BridgeEvent copy{};
+  switch (ev->type)
+  {
+    case SAPP_EVENTTYPE_KEY_DOWN:
+    case SAPP_EVENTTYPE_KEY_UP:
+      copy.type = kit::gui::EventType::Key;
+      copy.key_or_codepoint = static_cast<std::uint32_t>(ev->key_code);
+      copy.down = (ev->type == SAPP_EVENTTYPE_KEY_DOWN);
+      copy.os_repeat = ev->key_repeat;
+      bridge_event_queue.push(copy);
+      break;
+    case SAPP_EVENTTYPE_CHAR:
+      copy.type = kit::gui::EventType::Char;
+      copy.key_or_codepoint = ev->char_code;
+      copy.os_repeat = ev->key_repeat;
+      bridge_event_queue.push(copy);
+      break;
+    case SAPP_EVENTTYPE_MOUSE_MOVE:
+      copy.type = kit::gui::EventType::MousePos;
+      copy.x = ev->mouse_x;
+      copy.y = ev->mouse_y;
+      bridge_event_queue.push(copy);
+      break;
+    case SAPP_EVENTTYPE_MOUSE_DOWN:
+    case SAPP_EVENTTYPE_MOUSE_UP:
+      copy.type = kit::gui::EventType::MouseButton;
+      copy.button = static_cast<std::int32_t>(ev->mouse_button);
+      copy.down = (ev->type == SAPP_EVENTTYPE_MOUSE_DOWN);
+      copy.x = ev->mouse_x;
+      copy.y = ev->mouse_y;
+      bridge_event_queue.push(copy);
+      break;
+    case SAPP_EVENTTYPE_MOUSE_SCROLL:
+      copy.type = kit::gui::EventType::MouseWheel;
+      copy.x = ev->scroll_x;
+      copy.y = ev->scroll_y;
+      bridge_event_queue.push(copy);
+      break;
+    case SAPP_EVENTTYPE_FOCUSED:
+    case SAPP_EVENTTYPE_UNFOCUSED:
+      copy.type = kit::gui::EventType::Focus;
+      copy.focused = (ev->type == SAPP_EVENTTYPE_FOCUSED);
+      bridge_event_queue.push(copy);
+      break;
+    case SAPP_EVENTTYPE_RESIZED:
+      copy.type = kit::gui::EventType::Resize;
+      copy.width = ev->window_width;
+      copy.height = ev->window_height;
+      bridge_event_queue.push(copy);
+      break;
+    default:
+      break;
+  }
 }
 
 void cleanup_cb()

@@ -33,21 +33,34 @@ C++ entry points, and the `ui.*` bridge.
 
 ## Building
 
-Local: `kit/bin/build-app.sh <app-dir> [--fetch] [--sysroot]`
-(host jank reads/validates the manifest; Python build machinery is
-kit-internal).
+### Using the kit (prebuilt, default)
+
+Local:
+
+- `kit/bin/cljn-cosmo doctor` — checks host prerequisites (`tar`, `g++`/libstdc++ headers, `curl` when online) with actionable install hints.
+- `kit/bin/cljn-cosmo build <app-dir> [--offline] [--cache-dir <dir>] [--release-manifest <path|url>] [--manifest-sha256 <hex>]` — reads `:kit/version` from `app.edn` without requiring host jank, resolves the host-specific prebuilt archive from `kit-release.json`, verifies its SHA-256, atomically installs it into the shared cache (`~/.cache/cljn-cosmo/kits/<version>/<host>-<sha>/`) under a per-artifact `flock`, and invokes the cached `bin/build-app.sh` with `KIT_PREBUILT=1`.
+- `kit/bin/cljn-cosmo cache list|prune` — inspects or prunes cached prebuilt kits.
+- Offline builds (`--offline`) require a warm verified cache and fail with an actionable error on cache miss; they never silently fall back to fetching sources.
 
 CI: the app's workflow calls the reusable
 `.github/workflows/build-app.yml`, which reads `:kit/version`,
-checks out the kit at `v<:kit/version>`, builds, and uploads
-`target/*.com` as an artifact. App smoke tests and releases stay
-in the app repo. Upgrading the kit is bumping `:kit/version`.
+runs `bin/cljn-cosmo doctor`, caches `~/.cache/cljn-cosmo`, builds
+via `bin/cljn-cosmo build`, and uploads `target/*.com`. Pass
+`source-build: true` only when an explicit source build is needed.
+App smoke tests and releases stay in the app repo. Upgrading the kit
+is bumping `:kit/version`.
+
+### Building the kit (kit development / explicit source builds)
+
+- Explicit source build: `kit/bin/cljn-cosmo build <app-dir> --source-build` or directly `kit/bin/build-app.sh <app-dir> --fetch --sysroot`.
+- Release packaging: `python3 scripts/package_kit.py --version <ver> --host linux-x86_64 --out-dir target/kit-dist` produces `cljn-cosmo-kit-<ver>-<host>.tar.gz` (stripping `.git` and scratch trees) and `kit-release.json`.
 
 ## Versioning
 
 `:kit/version` versions the manifest schema, the two entry
-contracts, and capability contents. Breaking any of those is a
-major bump.
+contracts, capability contents, the `kit-release.json` prebuilt
+artifact bundle, and the GUI bridge ABI (`KIT_GUI_BRIDGE_ABI_VERSION`).
+Breaking any of those is a major bump.
 
 ## Kit primitives
 
@@ -71,6 +84,7 @@ major bump.
 - Nodes: `ui.node_selected/select/clear_selection`, `ui.node_title_color/pop` for cross-highlighting and semantic accents.
 - Headless & Xvfb GUI Test Driver (`:ui/test-driver`, opt-in on `:gui`; zero bytes when omitted): enables `IMGUI_ENABLE_TEST_ENGINE` item-info hooks + deterministic `ImGuiIO` frame stepping + line-delimited EDN `--test-driver` stdio server over both a renderless null backend (`--null-backend` / `KIT_GUI_NULL=1`, zero display/GPU) and full OpenGL/Xvfb (`glReadPixels` → PNG via runtime `miniz`). Exposed to jank via `kit.test-driver` (`step!`, `click!`, `type!`, `wheel!`, `visible-widgets`, `screenshot!`, returning `[:ok ...]` or `[:err {:code ... :visible [...]}]`). Kit 0.4.3 gates text widget recording globally on `ImGui::IsItemVisible()` so clipped off-screen rows and Step-0 clipper probes never leak into `visible-widgets`, and adds `(td/wheel! label delta-y)` / `[:wheel "label" delta-y]` (hovering resolved widget `label` or viewport center if `""`, injecting `AddMouseWheelEvent(0, delta_y)` + 2 settle frames).
 - `KIT_WINDOW_W`/`KIT_WINDOW_H` env override initial GUI window size.
+- Versioned GUI bridge (`cpp/gui_bridge.hpp`, `KIT_GUI_BRIDGE_ABI_VERSION`): pure C++20 public header hiding Sokol and Dear ImGui structs. Exposes `check_abi(expected)`, kit-owned POD `BridgeEvent` (`Key`, `Char`, `MousePos`, `MouseButton`, `MouseWheel`, `Focus`, `Resize` with explicit `os_repeat`), bounded FIFO `EventQueue` with latched `overflowed`, frame-level `CaptureSnapshot` tagged with `CaptureTiming::BeforeNewFrame`, and `FullscreenState` reconciling `desired` vs platform-`observed` state with idempotent save/restore. `gui_main.cpp` forwards events to `simgui_handle_event` once, drains the bridge queue before `simgui_new_frame`, and reconciles fullscreen toggles against `sapp_is_fullscreen()`.
 
 ## Scenario catalogs (`kit.scenarios`, kit 0.3.14)
 
@@ -145,3 +159,4 @@ All `lib/kit/*` namespaces sit on `--module-path` automatically and are compiled
 - **`kit.time`:** Zero-JVM Howard Hinnant UTC calendar math (`epoch-sec->iso-date`, `epoch-sec->iso-utc`, `epoch-sec->iso-utc-us`, `epoch-sec->hms-us`, `iso->epoch-sec`, `iso-date?`) and pure finite number parsing (`finite-num?`, `parse-double-str`).
 - **`kit.transport-sm`:** Pure effect-returning HTTP slot state machine (`initial-state`, `step-transport` for `:dispatch` / `:started` / `:poll-result` / `:clear-errors` / `:shutdown`) handling slot supersede/cancel, ETag `If-None-Match` / `304 Not Modified`, `:optional-404?`, offline `:sample-fn` fallback, secret-scrubbed error diagnostics (`sanitize-req`, `project-error-entries`, `project-error-tooltip`), and `project-connection-badge`.
 - **`kit.net`:** Imperative `:net/http` shell over `net_bridge.hpp` and `kit.transport-sm` using Functional Dependency Injection via a single leading `deps` map (`{:rewrite-url identity :decode-body ... :cache-get ... :cache-put! ... :now-sec ...}`, bound once via `client` or `partial` at the app composition root) and an atomic 1-resource `with-net-release` bracket (`client`, `start-request`, `poll-request`, `fetch-sync`, `dispatch!`, `tick!`, `await-all!`, `clear-errors!`, `shutdown!`, plus pure `decode-poll-code`, `encode-url`, `encode-headers`, `parse-headers`). Zero hardcoded env vars, JSON/EDN parser coupling, or filesystem policy.
+- **`kit.gui-events`:** Pure GUI event routing and fullscreen reconciliation state machine (`initial-state`, `global-user-activity?`, `app-should-handle?`, `sync-observed-fullscreen`, `enter-fullscreen-override`, `dismiss-screensaver`, `step`) returning `[next-state effects]` with flat tagged effect vectors (`[:window/request-fullscreen {:target bool}]`), clearing app-tracked held keys on focus loss or queue overflow.

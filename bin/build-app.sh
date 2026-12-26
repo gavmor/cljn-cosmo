@@ -29,6 +29,12 @@ export APP_DIR
 export SYSROOT="${SYSROOT:-$KIT/.cosmo-sysroot}"
 export JANK_SRC_DIR="${JANK_SRC_DIR:-$KIT/vendor/clojurenative}"
 export JANK_BIN="${JANK_BIN:-$KIT/.toolchain/host-jank/usr/local/bin/jank}"
+if [[ "${KIT_PREBUILT:-0}" == "1" ]]; then
+  if [[ ! -x "$JANK_BIN" || ! -f "$SYSROOT/lib/libjank-static-runtime.a" ]]; then
+    echo "prebuilt kit incomplete at $KIT (missing host jank or sysroot); re-install kit or run --source-build" >&2
+    exit 1
+  fi
+fi
 export TMPDIR="${TMPDIR:-$APP_DIR/target/tmp}"
 mkdir -p "$TMPDIR" "$APP_DIR/target"
 

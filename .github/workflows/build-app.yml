@@ -1,9 +1,9 @@
 name: build-app
 
 # Reusable kit workflow: build every binary in the caller's app.edn.
-# Thin by design: read :kit/version from app.edn, check out the kit at
-# that version, delegate to bin/build-app.sh. App-specific smoke tests
-# and releases stay in the app repo, consuming the uploaded artifact.
+# Default path uses the prebuilt kit launcher (bin/cljn-cosmo) with a shared
+# cache — no upstream source checkouts or sysroot compilation. Pass
+# source-build: true for explicit kit source builds.
 on:
   workflow_call:
     inputs:
@@ -18,6 +18,18 @@ on:
       artifact-name:
         type: string
         default: ape-binaries
+      source-build:
+        description: "Explicitly fetch sources and build kit from source instead of using prebuilt artifacts"
+        type: boolean
+        default: false
+      release-manifest:
+        description: "Optional override path or URL to kit-release.json"
+        type: string
+        default: ""
+      manifest-sha256:
+        description: "Optional expected SHA-256 of kit-release.json"
+        type: string
+        default: ""
 
 jobs:
   build:
@@ -39,6 +51,7 @@ jobs:
           version="$(grep -o ':kit/version "[^"]*"' app/app.edn | head -1 | cut -d'"' -f2)"
           test -n "$version" || { echo "no :kit/version in app.edn" >&2; exit 1; }
           ref="${{ inputs.kit-ref }}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "ref=${ref:-v$version}" >> "$GITHUB_OUTPUT"
           echo "kit version $version, ref ${ref:-v$version}"
 
@@ -60,14 +73,27 @@ jobs:
             libstdc++-14-dev gcc-14 g++-14 \
             xvfb libx11-6 libxi6 libxcursor1 libgl1 libxml2
 
-      - name: Install mise + kit toolchain
+      - name: Check host dependencies (prebuilt launcher)
+        if: ${{ !inputs.source-build }}
+        run: kit/bin/cljn-cosmo doctor
+
+      - name: Cache prebuilt kit artifacts
+        if: ${{ !inputs.source-build }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/cljn-cosmo
+          key: cljn-cosmo-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ steps.kit.outputs.version }}-${{ inputs.manifest-sha256 }}
+
+      - name: Install mise + kit toolchain (source build)
+        if: ${{ inputs.source-build }}
         uses: jdx/mise-action@v2
         with:
           install: true
           cache: true
           working_directory: kit
 
-      - name: Cache kit sysroot, vendor, host jank
+      - name: Cache kit sysroot, vendor, host jank (source build)
+        if: ${{ inputs.source-build }}
         uses: actions/cache@v4
         with:
           path: |
@@ -76,7 +102,8 @@ jobs:
             kit/.toolchain/host-jank
           key: kit-sysroot-${{ hashFiles('kit/mise.toml', 'kit/scripts/fetch-*.sh', 'kit/scripts/build-sysroot.sh', 'kit/scripts/build-net.sh', 'kit/scripts/build-json.sh', 'kit/scripts/build_runtime.py', 'kit/scripts/patch-vendor.py') }}
 
-      - name: Fetch + sysroot
+      - name: Fetch + sysroot (source build)
+        if: ${{ inputs.source-build }}
         working-directory: kit
         run: |
           mise exec -- ./scripts/fetch-host-jank.sh
@@ -88,14 +115,6 @@ jobs:
           mise exec -- ./scripts/build-net.sh
           mise exec -- ./scripts/build-json.sh
 
-      - name: App tests
-        if: inputs.test-command != ''
-        working-directory: app
-        env:
-          JANK_BIN: ${{ github.workspace }}/kit/.toolchain/host-jank/usr/local/bin/jank
-          KIT_DIR: ${{ github.workspace }}/kit
-        run: ${{ inputs.test-command }}
-
       # GUI/bridge objects (imgui, sokol shims, plot_bridge) depend on kit C++
       # sources, build-gui.sh, and capabilities in app.edn — not app sources.
       # fresh() in build-gui.sh is mtime-based and checkout mtimes are newer
@@ -106,13 +125,43 @@ jobs:
           path: app/target/obj-*
           key: kit-gui-obj-${{ steps.kit.outputs.ref }}-${{ hashFiles('kit/cpp/**', 'kit/scripts/build-gui.sh', 'app/app.edn') }}
 
-      - name: Build app binaries from app.edn
+      - name: Build app binaries (prebuilt launcher)
+        if: ${{ !inputs.source-build }}
+        run: |
+          find "$GITHUB_WORKSPACE/app/target" -name '*.o' \
+            ! -name 'gen_*' ! -name 'gui_main_*' ! -name 'plot_bridge_*' ! -name 'kit_test_driver*' \
+            -exec touch {} + 2>/dev/null || true
+          args=(build "$GITHUB_WORKSPACE/app")
+          if [[ -n "${{ inputs.release-manifest }}" ]]; then
+            args+=(--release-manifest "${{ inputs.release-manifest }}")
+          fi
+          if [[ -n "${{ inputs.manifest-sha256 }}" ]]; then
+            args+=(--manifest-sha256 "${{ inputs.manifest-sha256 }}")
+          fi
+          kit/bin/cljn-cosmo "${args[@]}"
+
+      - name: Build app binaries (source build)
+        if: ${{ inputs.source-build }}
         working-directory: kit
         run: |
           find "$GITHUB_WORKSPACE/app/target" -name '*.o' \
             ! -name 'gen_*' ! -name 'gui_main_*' ! -name 'plot_bridge_*' ! -name 'kit_test_driver*' \
             -exec touch {} + 2>/dev/null || true
           mise exec -- ./bin/build-app.sh "$GITHUB_WORKSPACE/app"
+
+      - name: App tests
+        if: inputs.test-command != ''
+        working-directory: app
+        run: |
+          if [[ "${{ inputs.source-build }}" == "true" ]]; then
+            KIT_DIR="$GITHUB_WORKSPACE/kit"
+          else
+            KIT_DIR="$(find "$HOME/.cache/cljn-cosmo/kits/${{ steps.kit.outputs.version }}" -mindepth 1 -maxdepth 1 -type d | head -1)"
+          fi
+          test -n "$KIT_DIR" || { echo "could not locate kit directory for app tests" >&2; exit 1; }
+          export KIT_DIR
+          export JANK_BIN="$KIT_DIR/.toolchain/host-jank/usr/local/bin/jank"
+          ${{ inputs.test-command }}
 
       - uses: actions/upload-artifact@v4
         with:

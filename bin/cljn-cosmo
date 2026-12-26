@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# App-facing cljn-cosmo CLI: resolves pinned :kit/version from app.edn,
+# checks host prerequisites, downloads verified prebuilt artifacts into
+# a shared cache, and builds the app without fetching source trees.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+exec python3 "$SCRIPT_DIR/kit_launcher.py" "$@"

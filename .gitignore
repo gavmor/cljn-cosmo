@@ -6,3 +6,7 @@
 *.aarch64.elf
 __pycache__/
 *.com
+.nrepl-port
+.cpcache/
+.clj-kondo/.cache/
+.lsp/.cache/

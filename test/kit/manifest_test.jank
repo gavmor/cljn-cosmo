@@ -1,57 +1,70 @@
 (ns kit.manifest-test
-  (:require [kit.manifest :as manifest]))
+  (:require [clojure.test :refer [deftest is run-tests testing]]
+            [kit.manifest :as manifest]))
 
-(defn check [label expected actual]
-  (println (if (= expected actual) "ok  " "FAIL") label
-           (when (not= expected actual)
-             (str "expected " (pr-str expected) " got " (pr-str actual))))
-  (= expected actual))
+(def ^:private good
+  {:app/name "x"
+   :kit/version manifest/kit-version
+   :binaries [{:name "a" :kind :console :entry 'a.core}
+              {:name "c" :kind :console :entry 'c.core
+               :capabilities #{:net/http}}
+              {:name "b" :kind :gui :entry 'b.core}]})
 
-(def good {:app/name "x" :kit/version manifest/kit-version
-           :binaries [{:name "a" :kind :console :entry 'a.core}
-                      {:name "c" :kind :console :entry 'c.core
-                       :capabilities #{:net/http}}
-                      {:name "b" :kind :gui :entry 'b.core}]})
+(deftest manifest-version-and-capabilities-test
+  (testing "kit version and capability-specs consistency"
+    (is (= "0.4.4" manifest/kit-version))
+    (is (= #{:ui/core :ui/plots :ui/nodes :ui/test-driver}
+           manifest/ui-capabilities))
+    (is (= #{:net/http :data/json}
+           manifest/shared-capabilities))
+    (is (= (into manifest/ui-capabilities manifest/shared-capabilities)
+           manifest/capabilities))))
 
-(defn -main [& args]
+(deftest manifest-validation-test
   (let [bad {:app/name " " :kit/version "9.9.9" :source-paths []
              :binaries [{:name "a" :kind :console :entry 'a.core
                          :capabilities #{:ui/core :net/https}}
                         {:name "a" :kind :gui :entry "nope"
-                         :capabilities #{:ui/bogus}}]}
-        results
-        [(check "kit-version 0.4.4" "0.4.4" manifest/kit-version)
-         (check "good valid" true (:valid? (manifest/validate good)))
-         (check "errors accumulate" true
-                (>= (count (:errors (manifest/validate bad))) 7))
-         (check "console default caps" #{}
-                (-> good manifest/normalize :binaries first :capabilities))
-         (check "console net cap" #{:net/http}
-                (-> good manifest/normalize :binaries second :capabilities))
-         (check "gui default caps" #{:ui/core}
-                (-> good manifest/normalize :binaries (nth 2) :capabilities))
-         (check "plan defines" ["KIT_UI_PLOTS" "KIT_UI_NODES" "KIT_UI_TEST_DRIVER" "KIT_NET_HTTP"]
-                (-> {:app/name "x" :kit/version manifest/kit-version
-                     :source-paths ["src"]
-                     :binaries [{:name "g" :kind :gui :entry 'g.core
-                                 :capabilities #{:ui/core :ui/plots :ui/nodes :ui/test-driver :net/http}}]}
-                    manifest/normalize manifest/plan-builds first :defines))
-         (check "plan capability flags" ["net/http" "ui/core" "ui/plots"]
-                (-> {:app/name "x" :kit/version manifest/kit-version
-                     :source-paths ["src"]
-                     :binaries [{:name "g" :kind :gui :entry 'g.core
-                                 :capabilities #{:ui/core :ui/plots :net/http}}]}
-                    manifest/normalize manifest/plan-builds first :capability-flags))
-         (check "plan console net+json defines" ["KIT_NET_HTTP" "KIT_DATA_JSON"]
-                (-> {:app/name "x" :kit/version manifest/kit-version
-                     :source-paths ["src"]
-                     :binaries [{:name "c" :kind :console :entry 'cli.core
-                                 :capabilities #{:net/http :data/json}}]}
-                    manifest/normalize manifest/plan-builds first :defines))
-         (check "plan load-fn" "jank_load_cli_core"
-                (-> {:app/name "x" :kit/version manifest/kit-version
-                     :source-paths ["src"]
-                     :binaries [{:name "c" :kind :console :entry 'cli.core}]}
-                    manifest/normalize manifest/plan-builds first :load-fn))]]
-    (when-not (every? true? results) (cpp/std.exit 1))
-    (println "all manifest tests passed")))
+                         :capabilities #{:ui/bogus}}]}]
+    (testing "valid manifest passes"
+      (is (true? (:valid? (manifest/validate good)))))
+    (testing "invalid manifest accumulates all errors"
+      (let [res (manifest/validate bad)]
+        (is (false? (:valid? res)))
+        (is (>= (count (:errors res)) 7))))))
+
+(deftest manifest-normalize-and-plan-test
+  (testing "normalize fills default capability sets"
+    (is (= #{} (-> good manifest/normalize :binaries first :capabilities)))
+    (is (= #{:net/http} (-> good manifest/normalize :binaries second :capabilities)))
+    (is (= #{:ui/core} (-> good manifest/normalize :binaries (nth 2) :capabilities))))
+
+  (testing "plan-builds derives defines, capability-flags, and load-fn"
+    (is (= ["KIT_UI_PLOTS" "KIT_UI_NODES" "KIT_UI_TEST_DRIVER" "KIT_NET_HTTP"]
+           (-> {:app/name "x" :kit/version manifest/kit-version
+                :source-paths ["src"]
+                :binaries [{:name "g" :kind :gui :entry 'g.core
+                            :capabilities #{:ui/core :ui/plots :ui/nodes :ui/test-driver :net/http}}]}
+               manifest/normalize manifest/plan-builds first :defines)))
+    (is (= ["net/http" "ui/core" "ui/plots"]
+           (-> {:app/name "x" :kit/version manifest/kit-version
+                :source-paths ["src"]
+                :binaries [{:name "g" :kind :gui :entry 'g.core
+                            :capabilities #{:ui/core :ui/plots :net/http}}]}
+               manifest/normalize manifest/plan-builds first :capability-flags)))
+    (is (= ["KIT_NET_HTTP" "KIT_DATA_JSON"]
+           (-> {:app/name "x" :kit/version manifest/kit-version
+                :source-paths ["src"]
+                :binaries [{:name "c" :kind :console :entry 'cli.core
+                            :capabilities #{:net/http :data/json}}]}
+               manifest/normalize manifest/plan-builds first :defines)))
+    (is (= "jank_load_cli_core"
+           (-> {:app/name "x" :kit/version manifest/kit-version
+                :source-paths ["src"]
+                :binaries [{:name "c" :kind :console :entry 'cli.core}]}
+               manifest/normalize manifest/plan-builds first :load-fn)))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.manifest-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

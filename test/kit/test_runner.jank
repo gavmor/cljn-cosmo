@@ -1,0 +1,76 @@
+(ns kit.test-runner
+  "Auto-discovering clojure.test runner for ClojureNative (jank) test trees.
+
+   Scans `KIT_TEST_DIR` (default \"test\") recursively for `*_test.jank` files,
+   converts paths to namespace symbols, requires them, and runs `clojure.test/run-tests`.
+   Pass one or more namespace names as CLI arguments to run a subset."
+  (:include "algorithm" "cstdlib" "filesystem" "string" "vector")
+  (:require [clojure.string :as str]
+            [clojure.test :refer [run-tests]]))
+
+(cpp/raw "
+static inline std::string kit_discover_test_files(char const *root_dir) {
+  namespace fs = std::filesystem;
+  std::vector<std::string> rels;
+  std::error_code ec;
+  fs::path base(root_dir ? root_dir : \"test\");
+  if (!fs::exists(base, ec)) {
+    return \"\";
+  }
+  for (fs::recursive_directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+    if (!it->is_regular_file(ec)) continue;
+    std::string rel = fs::relative(it->path(), base, ec).generic_string();
+    if (ec) { ec.clear(); continue; }
+    static constexpr char suffix[] = \"_test.jank\";
+    constexpr std::size_t suffix_len = sizeof(suffix) - 1;
+    if (rel.size() > suffix_len &&
+        rel.compare(rel.size() - suffix_len, suffix_len, suffix) == 0) {
+      rels.push_back(std::move(rel));
+    }
+  }
+  std::sort(rels.begin(), rels.end());
+  std::string out;
+  for (std::size_t i = 0; i < rels.size(); ++i) {
+    if (i > 0) out.push_back('\\n');
+    out += rels[i];
+  }
+  return out;
+}
+
+static inline std::string kit_getenv_or(char const *name, char const *fallback) {
+  char const *v = std::getenv(name);
+  return (v && *v) ? std::string(v) : std::string(fallback);
+}
+")
+
+(defn rel-path->ns-sym
+  "Converts e.g. \"kit/gui_events_test.jank\" -> 'kit.gui-events-test."
+  [rel-path]
+  (-> rel-path
+      (str/replace #"\.jank$" "")
+      (str/replace "/" ".")
+      (str/replace "_" "-")
+      symbol))
+
+(defn discover-test-namespaces
+  [test-dir]
+  (let [raw (cpp/kit_discover_test_files test-dir)]
+    (if (str/blank? raw)
+      []
+      (mapv rel-path->ns-sym (str/split-lines raw)))))
+
+(defn -main [& args]
+  (let [test-dir (cpp/kit_getenv_or "KIT_TEST_DIR" "test")
+        ns-syms  (if (seq args)
+                   (mapv symbol args)
+                   (discover-test-namespaces test-dir))]
+    (when (empty? ns-syms)
+      (println (str "kit.test-runner: no *_test.jank files found under " test-dir))
+      (cpp/std.exit 1))
+    (println (str "kit.test-runner: running " (count ns-syms) " test namespaces: "
+                  (str/join ", " (map str ns-syms))))
+    (doseq [ns-sym ns-syms]
+      (require ns-sym))
+    (let [{:keys [fail error]} (apply run-tests ns-syms)]
+      (when (pos? (+ (or fail 0) (or error 0)))
+        (cpp/std.exit 1)))))

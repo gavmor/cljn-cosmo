@@ -29,10 +29,17 @@ JANK_BIN="${JANK_BIN:-$ROOT/.toolchain/host-jank/usr/local/bin/jank}"
 JANK_SRC_DIR="${JANK_SRC_DIR:-$ROOT/vendor/clojurenative}"
 GEN_DIR="${GEN_DIR:-$ROOT/target/gen-cpp}"
 # Kit mode: APP_DIR is the consuming app; its sources live under
-# $APP_DIR/<source-paths> (SOURCE_PATHS colon-separated, default src),
-# build scratch under $APP_DIR/target. Unset = kit's own sample app.
+# $APP_DIR/<source-paths> (SOURCE_PATHS colon-separated, default src for
+# consuming apps, examples for the kit's own sample apps), build scratch
+# under $APP_DIR/target.
 APP_DIR="${APP_DIR:-$ROOT}"
-SOURCE_PATHS="${SOURCE_PATHS:-src}"
+if [[ -z "${SOURCE_PATHS:-}" ]]; then
+  if [[ "$APP_DIR" == "$ROOT" ]]; then
+    SOURCE_PATHS="examples"
+  else
+    SOURCE_PATHS="src"
+  fi
+fi
 export TMPDIR="${TMPDIR:-$ROOT/target/tmp}"
 mkdir -p "$TMPDIR"
 
@@ -76,9 +83,9 @@ echo "==> compile-module $MAIN_NS -> cpp"
 MODULE_PATH=""
 IFS=: read -ra _sp <<< "$SOURCE_PATHS"
 for _d in "${_sp[@]}"; do MODULE_PATH="${MODULE_PATH:+$MODULE_PATH:}$APP_DIR/$_d"; done
-# Kit library namespaces (kit.scenarios, ...) resolve for every app;
-# unrequired ones are not compiled into the binary.
-MODULE_PATH="$MODULE_PATH:$ROOT/lib"
+# Kit library namespaces (kit.scenarios, kit.result, ...) live in $ROOT/src
+# and resolve for every app; unrequired ones are not compiled into the binary.
+MODULE_PATH="$MODULE_PATH:$ROOT/src"
 "$JANK_BIN" --module-path "$MODULE_PATH" -I "$ROOT/cpp" \
   --target-dir "$APP_DIR/target/gen-raw" \
   --output-target cpp compile-module "$MAIN_NS"

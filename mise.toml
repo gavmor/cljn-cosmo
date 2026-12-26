@@ -31,9 +31,17 @@ run = "./scripts/fetch-host-jank.sh && ./scripts/fetch-vendor.sh"
 description = "Cross-compile bdwgc + cpptrace + jank static runtime into .cosmo-sysroot"
 run = "./scripts/build-sysroot.sh"
 
+[tasks.test]
+description = "Run all host tests (auto-discovered jank clojure.test, Python launcher, C++ GUI bridge)"
+run = "./scripts/test.sh"
+
+[tasks.repl]
+description = "Start a host jank terminal + nREPL session wired to kit src/test/examples"
+run = "./scripts/repl.sh"
+
 [tasks.codegen]
-description = "Lower jank namespaces to C++ using host jank"
-run = "./scripts/emit-cpp.sh portable-app.core"
+description = "Lower jank example namespace to C++ using host jank"
+run = "SOURCE_PATHS=examples ./scripts/emit-cpp.sh portable-app.core"
 
 [tasks.build]
 description = "Compile generated C++ and link APE binary via cosmoc++"
@@ -56,4 +64,4 @@ run = "./scripts/fetch-gui.sh"
 [tasks.gui]
 description = "Build jank + Dear ImGui + ImPlot APE"
 depends = ["sysroot"]
-run = "GEN_DIR=$PWD/target/gen-gui ./scripts/emit-cpp.sh app.core && GEN_DIR=$PWD/target/gen-gui BUILD_DIR=$PWD/target/gui-obj OUT_BIN=$PWD/target/jank-implot.com ./scripts/build-gui.sh"
+run = "SOURCE_PATHS=examples GEN_DIR=$PWD/target/gen-gui ./scripts/emit-cpp.sh app.core && GEN_DIR=$PWD/target/gen-gui BUILD_DIR=$PWD/target/gui-obj OUT_BIN=$PWD/target/jank-implot.com ./scripts/build-gui.sh"

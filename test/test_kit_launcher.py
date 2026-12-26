@@ -187,7 +187,8 @@ class TestPackagingAndEndToEndLauncher(unittest.TestCase):
     def _create_mock_kit_tree(self, root: Path) -> Path:
         kit_src = root / "kit-src"
         (kit_src / "bin").mkdir(parents=True)
-        (kit_src / "lib" / "kit").mkdir(parents=True)
+        (kit_src / "src" / "kit").mkdir(parents=True)
+        (kit_src / "deps" / "empty").mkdir(parents=True)
         (kit_src / "cpp").mkdir(parents=True)
         (kit_src / "scripts").mkdir(parents=True)
         (kit_src / ".toolchain" / "host-jank" / "usr" / "local" / "bin").mkdir(parents=True)
@@ -208,11 +209,14 @@ class TestPackagingAndEndToEndLauncher(unittest.TestCase):
         )
         build_script.chmod(build_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
+        (kit_src / "deps.edn").write_text('{:paths ["src"]}\n')
+        (kit_src / "deps" / "empty" / "deps.edn").write_text("{:paths []}\n")
         (kit_src / ".toolchain" / "host-jank" / "usr" / "local" / "bin" / "jank").write_text("#!/bin/sh\n")
         (kit_src / ".toolchain" / "cosmocc" / "bin" / "cosmoc++").write_text("#!/bin/sh\n")
         (kit_src / ".cosmo-sysroot" / "lib" / "libjank-static-runtime.a").write_bytes(b"!<arch>\n")
         (kit_src / "cpp" / "plot_bridge.hpp").write_text("// bridge header\n")
-        (kit_src / "lib" / "kit" / "result.jank").write_text("(ns kit.result)\n")
+        (kit_src / "src" / "kit" / "result.jank").write_text("(ns kit.result)\n")
+        os.symlink("src", kit_src / "lib")
         return kit_src
 
     def test_package_cold_cache_warm_offline_and_prune(self):
@@ -238,11 +242,14 @@ class TestPackagingAndEndToEndLauncher(unittest.TestCase):
             archive_path = dist_dir / meta["hosts"]["linux-x86_64"]["archive"]
             self.assertTrue(archive_path.exists())
 
-            # Verify .git directories were stripped from the prebuilt archive
+            # Verify .git directories were stripped and src/, deps.edn, and compat lib symlink are packed
             with tarfile.open(archive_path, "r:gz") as tf:
                 names = tf.getnames()
             self.assertFalse(any("/.git" in n or n.endswith(".git") for n in names))
             self.assertTrue(any(n.endswith("bin/build-app.sh") for n in names))
+            self.assertTrue(any(n.endswith("src/kit/result.jank") for n in names))
+            self.assertTrue(any(n.endswith("deps.edn") for n in names))
+            self.assertTrue(any(n == "kit/lib" for n in names))
 
             # 2. Cold cache build via launcher
             rc = kit_launcher.main([
@@ -252,6 +259,11 @@ class TestPackagingAndEndToEndLauncher(unittest.TestCase):
                 "--host", "linux-x86_64",
             ])
             self.assertEqual(rc, 0)
+            installed_dirs = [p for p in (cache_dir / "kits" / "0.4.4").iterdir() if p.is_dir()]
+            self.assertEqual(len(installed_dirs), 1)
+            installed_kit = installed_dirs[0]
+            self.assertTrue((installed_kit / "src" / "kit" / "result.jank").is_file())
+            self.assertTrue((installed_kit / "lib" / "kit" / "result.jank").is_file())
             self.assertEqual(
                 (app_dir / "target" / "demo.com").read_text().strip(),
                 "built-with-prebuilt=1",

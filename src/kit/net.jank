@@ -9,15 +9,15 @@
   (:require [clojure.string :as str]
             [kit.result :as r]
             [kit.transport-sm :as sm])
-  (:refer-global :rename {net.start            net-start
-                          net.poll             net-poll
-                          net.http_status      net-http-status
-                          net.response_headers net-response-headers
-                          net.response_body    net-response-body
-                          net.error_message    net-error-message
-                          net.cancel           net-cancel
-                          net.release          net-release
-                          net.sleep_ms         net-sleep-ms}))
+  (:refer-global :rename {net_bridge.start            net-start
+                          net_bridge.poll             net-poll
+                          net_bridge.http_status      net-http-status
+                          net_bridge.response_headers net-response-headers
+                          net_bridge.response_body    net-response-body
+                          net_bridge.error_message    net-error-message
+                          net_bridge.cancel           net-cancel
+                          net_bridge.release          net-release
+                          net_bridge.sleep_ms         net-sleep-ms}))
 
 ;; ---------- Pure Wire Helpers ----------
 

@@ -86,7 +86,7 @@ jobs:
 
       - name: UI facade gate (kit-owned)
         working-directory: app
-        run: mise exec -C "$GITHUB_WORKSPACE/kit" -- lein cosmo check-ui-facade src
+        run: mise exec -C "$GITHUB_WORKSPACE/kit" -- lein cosmo check-ui-facade "$GITHUB_WORKSPACE/app" src
 
       - name: Check host dependencies
         working-directory: kit

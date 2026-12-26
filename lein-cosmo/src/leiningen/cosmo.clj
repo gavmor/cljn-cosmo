@@ -6,7 +6,7 @@
     lein cosmo build [app-dir] [--offline] [--source-build] [--release-manifest PATH]
                      [--manifest-sha256 HEX] [--cache-dir DIR] [--host HOST]
     lein cosmo cache list|prune [--keep-version VER] [--cache-dir DIR]
-    lein cosmo check-ui-facade [src-dir]
+    lein cosmo check-ui-facade [app-dir] [src-dir]
     lein cosmo fetch [all|host-jank|vendor|gui|net|json]
     lein cosmo sysroot [all|base|net|json|runtime|patch]
     lein cosmo emit <main-ns> [--gen-dir DIR]
@@ -154,8 +154,18 @@
       (fail! "Usage: lein cosmo cache list|prune [--keep-version VER] [--cache-dir DIR]"))))
 
 (defn- cmd-check-ui-facade [project args]
-  (let [app-root (io/file (or (:root project) "."))
-        src-rel (or (first args) "src")
+  ;; Reusable workflow runs lein from the kit checkout, so the
+  ;; app root must be explicit or the gate scans kit src.
+  (let [[app-root src-rel]
+        (cond
+          (>= (count args) 2) [(io/file (first args)) (second args)]
+          (and (= 1 (count args))
+               (.isDirectory (io/file (first args)))
+               (or (.isFile (io/file (first args) "app.edn"))
+                   (.isFile (io/file (first args) ".ui-facade-allow"))))
+          [(io/file (first args)) "src"]
+          :else [(io/file (or (:root project) "."))
+                 (or (first args) "src")])
         {:keys [ok? violations]} (ui-facade/check-dir app-root src-rel)]
     (if ok?
       (println "UI facade gate: ok")

@@ -12,6 +12,7 @@
 #include "implot_internal.h"
 #endif
 #ifdef KIT_UI_TEST_DRIVER
+#include "imgui_internal.h" // ImGui::FindRenderedTextEnd (combo label)
 #include "kit_test_driver.hpp"
 #endif
 

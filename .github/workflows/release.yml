@@ -108,6 +108,14 @@ jobs:
             --build-dir "$PWD/target/gui-obj" \
             --out-bin "$PWD/target/jank-implot.com"
 
+      - name: Build jank-implot-td.com (:ui/test-driver clean GUI build)
+        run: |
+          mise exec -- lein cosmo build-gui app.core \
+            --gen-dir "$PWD/target/gen-gui" \
+            --build-dir "$PWD/target/gui-td-obj" \
+            --out-bin "$PWD/target/jank-implot-td.com" \
+            --caps ui/core,ui/plots,ui/nodes,ui/test-driver
+
       - name: Smoke test
         run: |
           ./target/portable-app.com CI | tee /tmp/portable.out
@@ -120,6 +128,9 @@ jobs:
             -s "-screen 0 1280x800x24" ./target/jank-implot.com \
             | tee /tmp/gui.out
           grep -q "gui: 60 frames" /tmp/gui.out
+          printf '[:step 3]\n[:visible-widgets]\n[:quit]\n' | timeout 60 ./target/jank-implot-td.com --test-driver --null-backend | tee /tmp/td.out
+          grep -q '\[:ok {:frames 3' /tmp/td.out
+          grep -q '\[:ok \[' /tmp/td.out
           head -c 6 target/portable-app.com | grep -q MZqFpD
           head -c 6 target/net-probe.com | grep -q MZqFpD
           head -c 6 target/jank-implot.com | grep -q MZqFpD

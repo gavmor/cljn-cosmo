@@ -229,7 +229,65 @@
           (is (contains? rules :raw-descriptor-literal))
           (is (contains? rules :raw-tab-outside-allowlist))))
       (finally
-        (cache/delete-recursively! tmp)))))
+        (cache/delete-recursively! tmp))))
+
+  (testing "stratified .ui-facade-views vs .ui-facade-panes vs unlisted shell"
+    (let [tmp (temp-dir "lein-cosmo-stratified-")]
+      (try
+        (let [src (io/file tmp "src/studio")]
+          (.mkdirs src)
+          ;; Unlisted Path 2 shell/app-handlers: full native C++, ui.*, case/doseq allowed
+          (spit (io/file src "core.jank")
+                (str "(ns studio.core\n"
+                     "  (:require [kit.ui-components :as uic])\n"
+                     "  (:include \"plot_bridge.hpp\"))\n"
+                     "(defn draw-plot! [xs] (doseq [x xs] (ui.text (str x))))\n"))
+          ;; Path 2 imperative pane: allows ui.text + doseq, bans raw interactive ui.button
+          (spit (io/file src "legacy_pane.jank")
+                (str "(ns studio.legacy-pane)\n"
+                     "(defn draw! [xs] (doseq [x xs] (ui.text (str x))))\n"))
+          ;; Path 1 pure view: mentions banned forms only in docstring/comments -> must PASS
+          (spit (io/file src "views.jank")
+                (str "(ns studio.views\n"
+                     "  \"Pure Path 1 view: zero plot_bridge.hpp / (:include ...) / ui.text,\n"
+                     "   zero (for ...) / (case ...) / (doseq ...), zero :cmd (fn [v] v).\"\n"
+                     "  (:require [kit.ui-facade :as facade]))\n"
+                     ";; (:include \"plot_bridge.hpp\") (ui.button \"nope\")\n"
+                     "(defn view-main [s]\n"
+                     "  [:row (facade/benign :go \"Go\" [:ui/set :go])\n"
+                     "        [:app/plot {:pts (:pts s)}]])\n"))
+          (spit (io/file tmp ".ui-facade-panes") "# Path 2 pane\nsrc/studio/legacy_pane.jank\n")
+          (spit (io/file tmp ".ui-facade-views") "# Path 1 pure view\nsrc/studio/views.jank\n")
+
+          (let [res (ui-facade/check-dir tmp "src")]
+            (is (:ok? res) (pr-str (:violations res))))
+
+          ;; Violating Path 2 pane with raw ui.button fails :raw-widget-in-pane
+          (spit (io/file src "legacy_pane.jank")
+                "(ns studio.legacy-pane)\n(defn draw! [] (ui.button \"raw\"))\n")
+          (let [res (ui-facade/check-dir tmp "src")]
+            (is (false? (:ok? res)))
+            (is (= #{:raw-widget-in-pane} (set (map :rule (:violations res))))))
+
+          ;; Restore Path 2 pane, then inject all 4 Path 1 violations into views.jank
+          (spit (io/file src "legacy_pane.jank")
+                "(ns studio.legacy-pane)\n(defn draw! [] (ui.text \"ok\"))\n")
+          (spit (io/file src "views.jank")
+                (str "(ns studio.views\n"
+                     "  (:include \"plot_bridge.hpp\"))\n"
+                     "(defn bad [xs]\n"
+                     "  (ui.text \"oops\")\n"
+                     "  (for [x xs] x)\n"
+                     "  {:cmd (fn [v] v)})\n"))
+          (let [res (ui-facade/check-dir tmp "src")
+                rules (set (map :rule (:violations res)))]
+            (is (false? (:ok? res)))
+            (is (contains? rules :native-interop-in-view))
+            (is (contains? rules :raw-ui-in-view))
+            (is (contains? rules :bloat-macro-in-view))
+            (is (contains? rules :cmd-closure-in-view))))
+        (finally
+          (cache/delete-recursively! tmp))))))
 
 (deftest sysroot-and-build-helpers-test
   (testing "extract-cmake-list parses parenthesised sources and strips comments"

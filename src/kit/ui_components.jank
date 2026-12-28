@@ -287,9 +287,12 @@
       (let [h (double (or row-height (text-line-height-with-spacing)))]
         (begin-clipper-raw (int n) h)
         (try
-          (doseq [idx include-indices]
-            (when (and (some? idx) (>= (long idx) 0) (< (long idx) n))
-              (clipper-include-item-raw (int idx))))
+          (loop [rem include-indices]
+            (when (seq rem)
+              (let [idx (first rem)]
+                (when (and (some? idx) (>= (long idx) 0) (< (long idx) n))
+                  (clipper-include-item-raw (int idx))))
+              (recur (rest rem))))
           (loop []
             (when (clipper-step-raw)
               (let [s (int (clipper-display-start-raw))
@@ -351,9 +354,22 @@
                {:cmd cmd-spec :value value})))))
 
 (defn- render-facade-action! [d ctx]
-  (if-let [styled (when-let [s (:style d)]
-                    (get-in ctx [:action-styles s]))]
-    (styled d ctx)
+  (if-let [entry (when-let [s (:style d)]
+                   (get-in ctx [:action-styles s]))]
+    (let [handles-confirm? (and (map? entry) (boolean (:handles-confirm? entry)))
+          styled           (if (map? entry) (:render entry) entry)
+          ctx-timed        (if (and (facade/destructive? d)
+                                    (not handles-confirm?)
+                                    (nil? (:now-ms ctx)))
+                             (assoc ctx :now-ms (* 1000.0 (elapsed-seconds)))
+                             ctx)
+          {:keys [descriptor disabled?] :as gated}
+          (facade/gate-styled-action d ctx-timed handles-confirm?)
+          gated-ctx        (:ctx gated)]
+      (when (fn? styled)
+        (if disabled?
+          (with-disabled! (:disabled-reason d) #(styled descriptor gated-ctx))
+          (styled descriptor gated-ctx))))
     (let [emit!        (:emit! ctx)
           confirm-atom (:confirm-atom ctx)
           confirm-key  (or (:confirm-key ctx) :confirm-armed)]
@@ -432,7 +448,10 @@
   [surf _children ctx]
   (let [errs (facade/check-surface surf)]
     (if (seq errs)
-      (doseq [e errs] (invalid-badge! e))
+      (loop [rem errs]
+        (when (seq rem)
+          (invalid-badge! (first rem))
+          (recur (rest rem))))
       (do
         (when-let [p (:primary surf)]
           (render-facade-descriptor! p [] ctx))

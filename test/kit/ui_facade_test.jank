@@ -136,7 +136,57 @@
       (is (= [:other :rm] (:id a3)))
       (is (true? (facade/confirm-armed? a1 [:h :rm] facade/confirm-window-ms)))
       (is (false? (facade/confirm-armed? a1 [:h :rm] (+ 1 facade/confirm-window-ms))))
-      (is (true? (facade/confirm-armed? a4 [:h :rm] (+ 1000 facade/confirm-window-ms)))))))
+      (is (true? (facade/confirm-armed? a4 [:h :rm] (+ 1000 facade/confirm-window-ms))))))
+
+  (testing "gate-styled-action enforces disabled & 2-step confirm invariants on custom :action-styles"
+    (let [emitted (atom [])
+          emit!   (fn [c] (swap! emitted conj c))
+          dis-d   (facade/benign :go "Go" {:cmd :go} {:disabled-reason "Blocked" :style :custom})
+          g-dis   (facade/gate-styled-action dis-d {:emit! emit!})
+          dest-d  (facade/destructive :rm "Delete" {:cmd :rm} {:style :custom})]
+      ;; Disabled custom style strips :emit! so clicks can never emit
+      (is (true? (:disabled? g-dis)))
+      (is (nil? (get-in g-dis [:ctx :emit!])))
+
+      ;; Destructive custom style (stateless :confirm-armed mode):
+      ;; Click 1 arms confirmation and MUST NOT emit bare {:cmd :rm}
+      (let [g1 (facade/gate-styled-action dest-d {:emit! emit! :surface-id :s :now-ms 1000})]
+        (is (false? (:armed? g1)))
+        (is (= "Delete" (get-in g1 [:descriptor :label])))
+        ((get-in g1 [:ctx :emit!]) (:cmd dest-d))
+        (is (= 1 (count @emitted)))
+        (is (= :ui/set (:cmd (first @emitted))))
+        (is (= :confirm-armed (:key (first @emitted))))
+        ;; Click 2 within window relabels "Confirm: Delete", clears arm state, and emits {:cmd :rm}
+        (let [armed-val (:value (first @emitted))
+              g2        (facade/gate-styled-action
+                         dest-d
+                         {:emit! emit! :surface-id :s :confirm-armed armed-val :now-ms 2000})]
+          (is (true? (:armed? g2)))
+          (is (= "Confirm: Delete" (get-in g2 [:descriptor :label])))
+          ((get-in g2 [:ctx :emit!]) (:cmd dest-d))
+          (is (= {:cmd :rm} (last @emitted)))))
+
+      ;; Destructive custom style with :confirm-atom
+      (let [state-atom (atom {})
+            fired      (atom [])
+            g1         (facade/gate-styled-action
+                        dest-d {:emit! #(swap! fired conj %) :confirm-atom state-atom :now-ms 100})]
+        ((get-in g1 [:ctx :emit!]) (:cmd dest-d))
+        (is (empty? @fired))
+        (is (some? (:confirm-armed @state-atom)))
+        (let [g2 (facade/gate-styled-action
+                  dest-d {:emit! #(swap! fired conj %) :confirm-atom state-atom :now-ms 500})]
+          (is (true? (:armed? g2)))
+          ((get-in g2 [:ctx :emit!]) (:cmd dest-d))
+          (is (= [{:cmd :rm}] @fired))
+          (is (nil? (:confirm-armed @state-atom)))))
+
+      ;; Explicit :handles-confirm? true still enforces disabled-reason
+      (let [dis-dest (facade/destructive :rm "Delete" {:cmd :rm} {:disabled-reason "Locked"})
+            g-hc     (facade/gate-styled-action dis-dest {:emit! emit!} true)]
+        (is (true? (:disabled? g-hc)))
+        (is (nil? (get-in g-hc [:ctx :emit!])))))))
 
 (defn -main [& _]
   (let [{:keys [fail error]} (run-tests 'kit.ui-facade-test)]

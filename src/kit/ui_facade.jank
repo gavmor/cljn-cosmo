@@ -521,3 +521,62 @@
                 (cond escaped?                :escaped
                       deactivated-after-edit? :committed
                       :else                   :editing))))
+
+(defn gate-styled-action
+  "Pure boundary gate ensuring custom `:action-styles` renderers control visual
+   skinning only and can never bypass `:disabled-reason` or 2-step destructive
+   `confirm-armed` gating.
+   Given validated action descriptor `d` and context map
+   `{:emit! :confirm-atom :confirm-armed :confirm-key :surface-id :now-ms}`,
+   returns `{:descriptor d' :ctx ctx' :disabled? bool :armed? bool}`:
+   - Disabled (`:disabled-reason` present): strips `:emit!` (`nil`) so clicks
+     can never emit.
+   - Destructive (`handles-confirm?` false): relabels `(:label d)` to
+     `\"Confirm: ...\"` when armed, and wraps `:emit!` so emitting `(:cmd d)`
+     runs `confirm-click` (arming on click 1, firing `(:cmd d)` only on click 2).
+   - Benign / state-changing (or `handles-confirm?` true): passes `:emit!` through."
+  ([d ctx] (gate-styled-action d ctx false))
+  ([d ctx handles-confirm?]
+   (let [disabled? (some? (:disabled-reason d))]
+     (cond
+       disabled?
+       {:descriptor d
+        :ctx        (assoc ctx :emit! nil)
+        :disabled?  true
+        :armed?     false}
+
+       (and (destructive? d) (not handles-confirm?))
+       (let [emit!        (:emit! ctx)
+             confirm-atom (:confirm-atom ctx)
+             ckey         (or (:confirm-key ctx) :confirm-armed)
+             now-ms       (double (or (:now-ms ctx) 0.0))
+             cid          (if confirm-atom
+                            (:id d)
+                            (confirm-key (or (:surface-id ctx) :default) (:id d)))
+             armed        (if confirm-atom
+                            (get @confirm-atom ckey)
+                            (:confirm-armed ctx))
+             armed?       (confirm-armed? armed cid now-ms)
+             d'           (if armed?
+                            (assoc d :label (str "Confirm: " (:label d)))
+                            d)
+             gated-emit!  (when emit!
+                            (fn [cmd]
+                              (if (= cmd (:cmd d))
+                                (let [[armed' outcome] (confirm-click armed cid now-ms)]
+                                  (if confirm-atom
+                                    (swap! confirm-atom assoc ckey armed')
+                                    (emit! {:cmd :ui/set :key ckey :value armed'}))
+                                  (when (= :confirmed outcome)
+                                    (emit! cmd)))
+                                (emit! cmd))))]
+         {:descriptor d'
+          :ctx        (assoc ctx :emit! gated-emit! :confirm-armed? armed?)
+          :disabled?  false
+          :armed?     armed?})
+
+       :else
+       {:descriptor d
+        :ctx        ctx
+        :disabled?  false
+        :armed?     false}))))

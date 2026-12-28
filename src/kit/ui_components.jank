@@ -33,7 +33,8 @@
                           ui.text_line_height_with_spacing text-line-height-with-spacing-raw
                           ui.table_setup_scroll_freeze     table-setup-scroll-freeze-raw
                           ui.set_scroll_y                  set-scroll-y-raw
-                          ui.set_scroll_here_y             set-scroll-here-y-raw}))
+                          ui.set_scroll_here_y             set-scroll-here-y-raw
+                          ui.elapsed_seconds               elapsed-seconds}))
 
 ;; ---------- Shared Boundary HOFs & Brackets ----------
 
@@ -96,14 +97,24 @@
 (defn render-action!
   "Renders a `kit.ui-facade` action descriptor.
    Optional opts:
-     :width  button width (0.0 auto, -1.0 full-width)
-     :color  [r g b] override (defaults to accent blue for :primary)
-   Returns `(:cmd desc)` when clicked and enabled, else nil."
+     :width         button width (0.0 auto, -1.0 full-width)
+     :color         [r g b] override (defaults to accent blue for :primary)
+     :confirm-atom  atom holding shell state map for 2-step destructive confirmation
+     :confirm-key   key in `:confirm-atom` (default `:confirm-armed`)
+   Returns `(:cmd desc)` when clicked (and confirmed if `:destructive` with `:confirm-atom`), else nil."
   ([desc] (render-action! desc {}))
-  ([desc {:keys [width color]}]
+  ([desc {:keys [width color confirm-atom confirm-key]
+          :or   {confirm-key :confirm-armed}}]
    (with-valid-descriptor desc
      (fn [d]
-       (let [lbl (facade/imgui-label d)]
+       (let [destructive? (and confirm-atom (= :destructive (:consequence d)))
+             now-ms       (when destructive? (* 1000.0 (elapsed-seconds)))
+             armed-state  (when destructive? (get @confirm-atom confirm-key))
+             armed?       (and destructive?
+                               (facade/confirm-armed? armed-state (:id d) now-ms))
+             lbl          (if armed?
+                            (str "Confirm: " (:label d) "##" (name (:id d)))
+                            (facade/imgui-label d))]
          (if-let [disabled (:disabled-reason d)]
            (with-disabled! disabled
              #(if width (button-width lbl (double width)) (button lbl)))
@@ -114,7 +125,12 @@
                                                     (double r) (double g) (double b)))
                             width (button-width lbl (double width))
                             :else (button lbl))]
-             (when clicked? (:cmd d)))))))))
+             (when clicked?
+               (if destructive?
+                 (let [[armed' outcome] (facade/confirm-click armed-state (:id d) now-ms)]
+                   (swap! confirm-atom assoc confirm-key armed')
+                   (when (= :confirmed outcome) (:cmd d)))
+                 (:cmd d))))))))))
 
 (defn render-toggle!
   "Renders a `kit.ui-facade/toggle` descriptor.

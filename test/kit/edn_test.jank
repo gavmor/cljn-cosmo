@@ -1,0 +1,48 @@
+(ns kit.edn-test
+  (:include "filesystem")
+  (:require [clojure.test :refer [deftest is run-tests testing]]
+            [kit.edn :as kedn]
+            [kit.result :as r]))
+
+(deftest read-str-safety-test
+  (testing "read-str parses valid EDN and rejects malformed / #= input"
+    (is (= [:ok {:a 1 :b [:x :y]}] (kedn/read-str "{:a 1 :b [:x :y]}")))
+    (is (= {:ok true} (kedn/read-str! "{:ok true}")))
+    (let [bad  (kedn/read-str "{:unterminated [1 2")
+          eval (kedn/read-str "{:x #=(+ 1 2)}")]
+      (is (r/err? bad))
+      (is (= :invalid-edn (:code (second bad))))
+      (is (r/err? eval))
+      (is (= :invalid-edn (:code (second eval)))))))
+
+(deftest file-and-log-roundtrip-test
+  (let [dir  (str "/tmp/kit-edn-test-tree")
+        file (str dir "/nested/state.edn")
+        log  (str dir "/decisions.edn")]
+    (cpp/std.filesystem.remove_all (cpp/std.filesystem.path. dir))
+    (try
+      (testing "write-file! creates parent dirs and read-file roundtrips"
+        (is (= [:ok file] (kedn/write-file! file {:id :demo :n 42})))
+        (is (= [:ok {:id :demo :n 42}] (kedn/read-file file)))
+        (is (= {:id :demo :n 42} (kedn/read-file! file))))
+
+      (testing "missing file returns structured :io-error"
+        (let [res (kedn/read-file (str dir "/missing.edn"))]
+          (is (r/err? res))
+          (is (= :io-error (:code (second res))))))
+
+      (testing "append-line! and read-lines / read-lines-or-empty"
+        (is (= [] (kedn/read-lines-or-empty log)))
+        (is (r/ok? (kedn/append-line! log {:id 1 :ok true})))
+        (is (r/ok? (kedn/append-line! log {:id 2 :ok false})))
+        (is (= [:ok [{:id 1 :ok true} {:id 2 :ok false}]]
+               (kedn/read-lines log)))
+        (is (= [{:id 1 :ok true} {:id 2 :ok false}]
+               (kedn/read-lines-or-empty log))))
+      (finally
+        (cpp/std.filesystem.remove_all (cpp/std.filesystem.path. dir))))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.edn-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

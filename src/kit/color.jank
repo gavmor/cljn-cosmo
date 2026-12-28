@@ -1,0 +1,107 @@
+(ns kit.color
+  "Pure, zero-C++, host-loadable perceptual color math, WCAG contrast helpers,
+   and canonical Dear ImGui 1.91.5 `ImGuiCol_` slot indices.")
+
+(defn- fabs [x] (if (neg? x) (- x) x))
+
+(defn- pow24
+  "Computes x^2.4 for x in [0,1] without cpp/std.pow (stays 100% pure/host-loadable):
+   x^2 * (x^2)^(1/5) via 24-step Newton iteration."
+  [x]
+  (if (<= x 0.0)
+    0.0
+    (let [x2    (* x x)
+          fifth (loop [g (max x2 0.01) i 0]
+                  (if (>= i 24)
+                    g
+                    (let [g2 (* g g) g4 (* g2 g2)]
+                      (recur (/ (+ (* 4.0 g) (/ x2 g4)) 5.0)
+                             (inc i)))))]
+      (* x2 fifth))))
+
+(defn hsv->rgb
+  "Converts [h-degrees s v] (h in [0,360), s/v in [0,1]) to [r g b]."
+  [h s v]
+  (let [c       (* v s)
+        hp      (/ h 60.0)
+        x       (* c (- 1.0 (fabs (- (mod hp 2.0) 1.0))))
+        m       (- v c)
+        [r g b] (cond (< hp 1.0) [c x 0.0]
+                      (< hp 2.0) [x c 0.0]
+                      (< hp 3.0) [0.0 c x]
+                      (< hp 4.0) [0.0 x c]
+                      (< hp 5.0) [x 0.0 c]
+                      :else      [c 0.0 x])]
+    [(+ r m) (+ g m) (+ b m)]))
+
+(defn rgb->hsv
+  "Converts [r g b] in [0,1] to [h-degrees s v]."
+  [[r g b]]
+  (let [mx (max r g b)
+        mn (min r g b)
+        d  (- mx mn)]
+    [(cond (zero? d) 0.0
+           (= mx r)  (* 60.0 (mod (/ (- g b) d) 6.0))
+           (= mx g)  (* 60.0 (+ (/ (- b r) d) 2.0))
+           :else     (* 60.0 (+ (/ (- r g) d) 4.0)))
+     (if (zero? mx) 0.0 (/ d mx))
+     mx]))
+
+(defn invert-neutral
+  "Inverts V -> 1-V for low-saturation neutrals (S < 0.10), preserving saturated hues."
+  [rgb]
+  (let [[h s v] (rgb->hsv rgb)]
+    (if (< s 0.10)
+      (hsv->rgb h s (- 1.0 v))
+      rgb)))
+
+(defn- srgb->lin [x]
+  (if (<= x 0.03928)
+    (/ x 12.92)
+    (pow24 (/ (+ x 0.055) 1.055))))
+
+(defn luminance
+  "Relative WCAG sRGB luminance in [0, 1]."
+  [[r g b]]
+  (+ (* 0.2126 (srgb->lin r))
+     (* 0.7152 (srgb->lin g))
+     (* 0.0722 (srgb->lin b))))
+
+(defn contrast
+  "WCAG 2.1 contrast ratio between RGB triples `a` and `b` (1.0 .. 21.0)."
+  [a b]
+  (let [x (luminance a)
+        y (luminance b)]
+    (/ (+ (max x y) 0.05) (+ (min x y) 0.05))))
+
+(defn ensure-contrast
+  "Lightens `col` toward white until `(contrast col bg) >= floor` (e.g. 4.5)."
+  [col bg floor]
+  (loop [c col t 0.0]
+    (if (or (>= (contrast c bg) floor) (>= t 1.0))
+      c
+      (recur (mapv (fn [x] (+ x (* (- 1.0 x) 0.12))) c)
+             (+ t 0.12)))))
+
+(defn value-floor
+  "Raises HSV value V to at least `floor-v` while keeping hue and saturation."
+  [rgb floor-v]
+  (let [[h s v] (rgb->hsv rgb)]
+    (if (< v floor-v) (hsv->rgb h s floor-v) rgb)))
+
+(defn mix
+  "Linearly interpolates RGB triples `a` and `b` by `t` in [0, 1]."
+  [a b t]
+  (mapv (fn [x y] (+ x (* (- y x) t))) a b))
+
+;; Canonical ImGuiCol_ slot indices verified against vendored Dear ImGui 1.91.5.
+(def imgui-col
+  {:text 0 :text-disabled 1 :window-bg 2 :child-bg 3
+   :popup-bg 4 :border 5 :border-shadow 6 :frame-bg 7
+   :frame-bg-hovered 8 :frame-bg-active 9 :title-bg 10
+   :button 21 :button-hovered 22 :button-active 23
+   :header 24 :header-hovered 25 :header-active 26
+   :separator 27 :tab-hovered 33 :tab 34 :tab-selected 35
+   :tab-selected-overline 36 :tab-dimmed 37
+   :tab-dimmed-selected 38 :tab-dimmed-selected-overline 39
+   :plot-histogram 42 :table-header-bg 44 :text-link 50})

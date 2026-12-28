@@ -7,6 +7,7 @@
   (:include "cstdlib")
   (:include "filesystem")
   (:require [clojure.string :as str]
+            [kit.edn :as kedn]
             [kit.result :as r]))
 
 (defn- normalize-rel [rel-path]
@@ -51,18 +52,9 @@
   [rel-path]
   (r/rbind (slurp-resource rel-path)
            (fn [txt]
-             (try
-               (r/ok (binding [*read-eval* false]
-                       (read-string txt)))
-               (catch cpp/jank.error_ref _
-                 (r/err :invalid-edn :resource
-                        (str "Failed to parse EDN resource: " rel-path)))
-               (catch cpp/std.exception _
-                 (r/err :invalid-edn :resource
-                        (str "Failed to parse EDN resource: " rel-path)))
-               (catch cpp/jank.runtime.object_ref _
-                 (r/err :invalid-edn :resource
-                        (str "Failed to parse EDN resource: " rel-path)))))))
+             (r/rmap-err (kedn/read-str txt)
+                         #(assoc % :field :resource
+                                 :msg (str "Failed to parse EDN resource: " rel-path))))))
 
 (defn read-edn!
   "Loads and parses a required EDN resource; throws `ex-info` if missing or invalid."

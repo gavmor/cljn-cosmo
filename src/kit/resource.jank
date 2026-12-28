@@ -1,0 +1,74 @@
+(ns kit.resource
+  "Portable resource loader for Cosmopolitan APE `/zip/` bundles and host-jank dev/test.
+   Resources declared via `:resource-paths` (default `[\"resources\"]`) are DEFLATE-compressed
+   (`zip -9`) into the APE's built-in `/zip/` virtual filesystem and decompressed on demand by
+   Cosmopolitan `zipos`, replacing megabytes of AOT C++ data-literal codegen with kilobytes of
+   human-readable EDN."
+  (:include "cstdlib")
+  (:include "filesystem")
+  (:require [clojure.string :as str]
+            [kit.result :as r]))
+
+(defn- normalize-rel [rel-path]
+  (let [s (str rel-path)]
+    (if (str/starts-with? s "/") (subs s 1) s)))
+
+(defn- try-slurp-existing [path]
+  (try
+    (when (cpp/std.filesystem.exists (cpp/std.filesystem.path. path))
+      (slurp path))
+    (catch cpp/std.exception _ nil)
+    (catch cpp/jank.runtime.object_ref _ nil)))
+
+(defn- env-resource-dirs []
+  (let [raw (cpp/std.getenv "KIT_RESOURCE_DIR")]
+    (if (cpp/! raw)
+      []
+      (let [s (str (cpp/std.string. raw))]
+        (if (str/blank? s)
+          []
+          (vec (remove str/blank? (str/split s #":"))))))))
+
+(defn slurp-resource
+  "Reads UTF-8 text for `rel-path` (e.g. \"plumbline/sample-data.edn\").
+   Checks Cosmopolitan `/zip/<rel-path>` first (compressed APE bundle), then
+   directories in `KIT_RESOURCE_DIR`, then `resources/<rel-path>`, then
+   `<rel-path>` on disk (host-jank dev/test).
+   Returns `[:ok text]` or `[:err {:code :resource-not-found ...}]`."
+  [rel-path]
+  (let [rel        (normalize-rel rel-path)
+        candidates (concat [(str "/zip/" rel)]
+                           (map #(str % "/" rel) (env-resource-dirs))
+                           [(str "resources/" rel) rel])]
+    (if-let [txt (some try-slurp-existing candidates)]
+      (r/ok txt)
+      (r/err :resource-not-found :resource
+             (str "Resource not found in /zip/ or resources/: " rel)))))
+
+(defn read-edn
+  "Reads and safely parses an EDN resource (`*read-eval*` disabled).
+   Returns `[:ok value]` or `[:err {:code ...}]`."
+  [rel-path]
+  (r/rbind (slurp-resource rel-path)
+           (fn [txt]
+             (try
+               (r/ok (binding [*read-eval* false]
+                       (read-string txt)))
+               (catch cpp/jank.error_ref _
+                 (r/err :invalid-edn :resource
+                        (str "Failed to parse EDN resource: " rel-path)))
+               (catch cpp/std.exception _
+                 (r/err :invalid-edn :resource
+                        (str "Failed to parse EDN resource: " rel-path)))
+               (catch cpp/jank.runtime.object_ref _
+                 (r/err :invalid-edn :resource
+                        (str "Failed to parse EDN resource: " rel-path)))))))
+
+(defn read-edn!
+  "Loads and parses a required EDN resource; throws `ex-info` if missing or invalid."
+  [rel-path]
+  (let [res (read-edn rel-path)]
+    (if (r/ok? res)
+      (second res)
+      (throw (ex-info (or (:msg (second res)) (str "Resource error: " rel-path))
+                      {:resource rel-path :error (second res)})))))

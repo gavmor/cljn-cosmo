@@ -1,7 +1,9 @@
 name: release
 
-# Every green main gets a release: build both APE binaries, smoke-test
-# them, and publish target/*.com + prebuilt kit bundle as release assets.
+# Every green main / v* tag gets a release:
+#   1. prepare: tests + sysroot + prebuilt kit tarball (warms cache)
+#   2. build-example (4-way parallel matrix): build & smoke all 4 sample APEs concurrently
+#   3. release: assemble SHA256SUMS and publish release assets
 on:
   push:
     branches: [main]
@@ -15,24 +17,23 @@ concurrency:
   group: release-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
+env:
+  SEQUENTIAL: "1"
+  JOBS: "4"
+  JANK_COSMO_OPT: "-Os"
+  MISE_DISABLE_TOOLS: "leiningen"
+
 jobs:
-  build-release:
+  prepare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    env:
-      SEQUENTIAL: "1"
-      JOBS: "2"
-      JANK_COSMO_OPT: "-Os"
-      MISE_DISABLE_TOOLS: "leiningen"
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
       - name: Install host deps
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            libstdc++-14-dev gcc-14 g++-14 \
-            xvfb libx11-6 libxi6 libxcursor1 libgl1 libxml2
+          sudo apt-get install -y -qq libstdc++-14-dev gcc-14 g++-14 libxml2
 
       - name: Install Leiningen 2.11.2 (GitHub mirror)
         run: |
@@ -96,12 +97,87 @@ jobs:
             --host linux-x86_64 \
             --base-url "$base_url"
 
-      - name: Build portable-app.com (offline, zero :net/http)
+      - name: Upload prebuilt kit bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: kit-dist
+          path: target/kit-dist
+          if-no-files-found: error
+
+  build-example:
+    needs: [prepare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: portable-app
+            needs_xvfb: false
+            upload_bin: target/portable-app.com
+          - name: net-probe
+            needs_xvfb: false
+            upload_bin: ""
+          - name: jank-implot
+            needs_xvfb: true
+            upload_bin: target/jank-implot.com
+          - name: jank-implot-td
+            needs_xvfb: false
+            upload_bin: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host deps
+        run: |
+          sudo apt-get update -qq
+          pkgs="libstdc++-14-dev gcc-14 g++-14 libxml2"
+          if [[ "${{ matrix.needs_xvfb }}" == "true" ]]; then
+            pkgs="$pkgs xvfb libx11-6 libxi6 libxcursor1 libgl1"
+          fi
+          sudo apt-get install -y -qq $pkgs
+
+      - name: Install Leiningen 2.11.2 (GitHub mirror)
+        run: |
+          mkdir -p "$HOME/.lein/self-installs"
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/technomancy/leiningen/2.11.2/bin/lein -o /tmp/lein
+          sudo install -m 0755 /tmp/lein /usr/local/bin/lein
+          curl -fsSL --retry 3 https://github.com/technomancy/leiningen/releases/download/2.11.2/leiningen-2.11.2-standalone.jar \
+            -o "$HOME/.lein/self-installs/leiningen-2.11.2-standalone.jar"
+
+      - name: Install mise + pinned toolchain (cmake, ninja, java, cosmocc)
+        uses: jdx/mise-action@v2
+        with:
+          install: true
+          cache: true
+          cache_key_prefix: mise-v1
+
+      - name: Install lein-cosmo plugin
+        working-directory: lein-cosmo
+        run: mise exec -- lein install
+
+      - name: Restore sysroot, vendor, host jank cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .cosmo-sysroot
+            vendor
+            .toolchain/host-jank
+          key: sysroot-v4-${{ hashFiles('mise.toml', 'lein-cosmo/src/leiningen/cosmo/fetch.clj', 'lein-cosmo/src/leiningen/cosmo/sysroot.clj') }}
+
+      - name: Build & smoke portable-app.com (offline, zero :net/http)
+        if: matrix.name == 'portable-app'
         run: |
           mise exec -- lein cosmo emit portable-app.core --source-paths examples
           mise exec -- lein cosmo build-console portable-app.core
+          ./target/portable-app.com CI | tee /tmp/portable.out
+          grep -q "Hello from portable jank on CI!" /tmp/portable.out
+          grep -q "2 + 40 = 42" /tmp/portable.out
+          ! unzip -l target/portable-app.com 2>/dev/null | grep -q cacert.pem
+          ! strings target/portable-app.com | grep -q "mbedtls_ssl_handshake"
+          head -c 6 target/portable-app.com | grep -q MZqFpD
 
-      - name: Build net-probe.com (opt-in :net/http)
+      - name: Build & smoke net-probe.com (opt-in :net/http)
+        if: matrix.name == 'net-probe'
         run: |
           mise exec -- lein cosmo emit net-probe.core --source-paths examples --gen-dir "$PWD/target/gen-net"
           mise exec -- lein cosmo build-console net-probe.core \
@@ -109,44 +185,68 @@ jobs:
             --build-dir "$PWD/target/net-obj" \
             --out-bin "$PWD/target/net-probe.com" \
             --caps net/http
+          python3 test/net/loopback_test.py ./target/net-probe.com
+          head -c 6 target/net-probe.com | grep -q MZqFpD
 
-      - name: Build jank-implot.com
+      - name: Build & smoke jank-implot.com
+        if: matrix.name == 'jank-implot'
         run: |
           mise exec -- lein cosmo emit app.core --source-paths examples --gen-dir "$PWD/target/gen-gui"
           mise exec -- lein cosmo build-gui app.core \
             --gen-dir "$PWD/target/gen-gui" \
             --build-dir "$PWD/target/gui-obj" \
             --out-bin "$PWD/target/jank-implot.com"
+          KIT_SMOKE_COMBO=1 JANK_GUI_FRAMES=60 timeout 120 xvfb-run -a \
+            -s "-screen 0 1280x800x24" ./target/jank-implot.com \
+            | tee /tmp/gui.out
+          grep -q "gui: 60 frames" /tmp/gui.out
+          head -c 6 target/jank-implot.com | grep -q MZqFpD
 
-      - name: Build jank-implot-td.com (:ui/test-driver clean GUI build)
+      - name: Build & smoke jank-implot-td.com (:ui/test-driver clean GUI build)
+        if: matrix.name == 'jank-implot-td'
         run: |
+          mise exec -- lein cosmo emit app.core --source-paths examples --gen-dir "$PWD/target/gen-gui"
           mise exec -- lein cosmo build-gui app.core \
             --gen-dir "$PWD/target/gen-gui" \
             --build-dir "$PWD/target/gui-td-obj" \
             --out-bin "$PWD/target/jank-implot-td.com" \
             --caps ui/core,ui/plots,ui/nodes,ui/test-driver
-
-      - name: Smoke test
-        run: |
-          ./target/portable-app.com CI | tee /tmp/portable.out
-          grep -q "Hello from portable jank on CI!" /tmp/portable.out
-          grep -q "2 + 40 = 42" /tmp/portable.out
-          ! unzip -l target/portable-app.com 2>/dev/null | grep -q cacert.pem
-          ! strings target/portable-app.com | grep -q "mbedtls_ssl_handshake"
-          python3 test/net/loopback_test.py ./target/net-probe.com
-          KIT_SMOKE_COMBO=1 JANK_GUI_FRAMES=60 timeout 120 xvfb-run -a \
-            -s "-screen 0 1280x800x24" ./target/jank-implot.com \
-            | tee /tmp/gui.out
-          grep -q "gui: 60 frames" /tmp/gui.out
           printf '[:step 3]\n[:visible-widgets]\n[:quit]\n' | timeout 60 ./target/jank-implot-td.com --test-driver --null-backend | tee /tmp/td.out
           grep -q '\[:ok {:frames 3' /tmp/td.out
           grep -q '\[:ok \[' /tmp/td.out
-          head -c 6 target/portable-app.com | grep -q MZqFpD
-          head -c 6 target/net-probe.com | grep -q MZqFpD
-          head -c 6 target/jank-implot.com | grep -q MZqFpD
+
+      - name: Upload release binary
+        if: matrix.upload_bin != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.name }}
+          path: ${{ matrix.upload_bin }}
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, build-example]
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download prebuilt kit bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: kit-dist
+          path: target/kit-dist
+
+      - name: Download portable-app.com
+        uses: actions/download-artifact@v4
+        with:
+          name: bin-portable-app
+          path: target
+
+      - name: Download jank-implot.com
+        uses: actions/download-artifact@v4
+        with:
+          name: bin-jank-implot
+          path: target
 
       - name: Release
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

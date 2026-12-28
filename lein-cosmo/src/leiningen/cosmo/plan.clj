@@ -56,7 +56,9 @@
         (and (not (:app/name c)) (:name project-or-edn))
         (assoc :app/name (:name project-or-edn))
         (and (not (:source-paths c)) (:source-paths project-or-edn))
-        (assoc :source-paths (vec (:source-paths project-or-edn)))))
+        (assoc :source-paths (vec (:source-paths project-or-edn)))
+        (and (not (:resource-paths c)) (:resource-paths project-or-edn))
+        (assoc :resource-paths (vec (:resource-paths project-or-edn)))))
     project-or-edn))
 
 (defn resolve-plan

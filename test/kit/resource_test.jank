@@ -1,0 +1,53 @@
+(ns kit.resource-test
+  (:include "cstdlib" "filesystem")
+  (:require [clojure.test :refer [deftest is run-tests testing]]
+            [kit.resource :as kres]
+            [kit.result :as r]))
+
+(defn- write-temp-tree! [dir rel-files]
+  (doseq [[rel content] rel-files]
+    (let [full (str dir "/" rel)
+          p    (cpp/std.filesystem.path. full)]
+      (cpp/std.filesystem.create_directories (.parent_path p))
+      (spit full content))))
+
+(deftest slurp-and-read-edn-via-env-dir-test
+  (let [tmp (str "/tmp/kit-resource-test-tree")]
+    (cpp/std.filesystem.remove_all (cpp/std.filesystem.path. tmp))
+    (try
+      (write-temp-tree! tmp
+                        {"demo/config.edn" "{:version 1 :flags [:a :b] :nested {:ok true}}"
+                         "demo/plain.txt"  "hello-resource\n"
+                         "demo/bad.edn"    "{:unterminated [1 2"
+                         "demo/eval.edn"   "{:x #=(+ 1 2)}"})
+      (cpp/setenv "KIT_RESOURCE_DIR" tmp (int 1))
+      (testing "slurp-resource resolves via KIT_RESOURCE_DIR and strips leading slash"
+        (is (= [:ok "hello-resource\n"] (kres/slurp-resource "demo/plain.txt")))
+        (is (= [:ok "hello-resource\n"] (kres/slurp-resource "/demo/plain.txt"))))
+
+      (testing "read-edn and read-edn! parse EDN safely"
+        (is (= [:ok {:version 1 :flags [:a :b] :nested {:ok true}}]
+               (kres/read-edn "demo/config.edn")))
+        (is (= {:version 1 :flags [:a :b] :nested {:ok true}}
+               (kres/read-edn! "demo/config.edn"))))
+
+      (testing "missing resource returns structured :resource-not-found error"
+        (let [res (kres/slurp-resource "demo/does-not-exist.edn")]
+          (is (r/err? res))
+          (is (= :resource-not-found (:code (second res))))))
+
+      (testing "malformed EDN and #= read-eval both return structured :invalid-edn error"
+        (let [bad  (kres/read-edn "demo/bad.edn")
+              eval (kres/read-edn "demo/eval.edn")]
+          (is (r/err? bad))
+          (is (= :invalid-edn (:code (second bad))))
+          (is (r/err? eval))
+          (is (= :invalid-edn (:code (second eval))))))
+      (finally
+        (cpp/unsetenv "KIT_RESOURCE_DIR")
+        (cpp/std.filesystem.remove_all (cpp/std.filesystem.path. tmp))))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.resource-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

@@ -9,14 +9,15 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.4.7"             ; the only version the app states
+ :kit/version "0.4.8"             ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
   {:name "rules-sync" :kind :console :entry cli.sync
    :capabilities #{:net/http}}
   {:name "rules-studio" :kind :gui :entry studio.core
    :capabilities #{:ui/core :ui/plots :ui/nodes}}]
- :source-paths ["src"]}
+  :source-paths ["src"]
+  :resource-paths ["resources"]}  ; optional, default ["resources"]
 ```
 
 - `:kind :console` — entry namespace provides `-main`.
@@ -28,8 +29,11 @@ C++ entry points, and the `ui.*` bridge.
   `:ui/plots` compiles ImPlot, `:ui/nodes` compiles imnodes,
   `:net/http` compiles the non-blocking HTTP/HTTPS client.
   Unrequested capabilities are not compiled or linked.
+- `:resource-paths` — optional vector of directories (default `["resources"]`);
+  any existing files under them are DEFLATE-compressed (`zip -9`) into the APE's
+  `/zip/` virtual filesystem and read portably via `kit.resource` (falling back
+  to `KIT_RESOURCE_DIR` / `resources/` on disk in host-jank).
 - No flags, paths to scripts, or toolchain versions in the manifest.
-  No `:assets` in v1; data files stay plain files read by path.
 
 ## Building
 
@@ -150,11 +154,15 @@ backwards-compatible symlink to `src`).
 
 ## Binary size
 
-Kit 0.3.2+: runtime compiled `-Os` with `-ffunction-sections
--fdata-sections`, linked `-s` (strip at link; post-hoc `strip`
-assimilates/destroys an APE). Fat APE ~18 MB console / ~23 MB GUI,
-down from ~52/57 MB at `-O0`. App/GUI TUs stay `-O0`+sections
-(generated core at `-Os` OOMs); `math.cpp`/`range.cpp` pinned `-O0`.
+Kit 0.3.2+: runtime compiled `-Os` with `-ffunction-sections -fdata-sections`,
+linked `-s` (strip at link; post-hoc `strip` assimilates/destroys an APE).
+Kit 0.4.8+ slim build defaults (20–25% smaller fat APEs with zero feature loss):
+- Generated jank C++ compiles with `-Os -fno-inline` (override via `JANK_APP_OPT`; avoids GCC `-Oz` landing-pad blowup and OOMs on large namespaces).
+- Pure C/C++ UI vendor units (`sokol*`, `imgui*`, `implot*`, `imnodes`, `imsearch`, `imgui-knobs`, `imgui-toggle`, `plot_bridge`, `fs_bridge`) compile with `-Oz -fno-rtti -fno-exceptions` (override via `KIT_UI_OPT`).
+- `implot_items.cpp` compiles with `-DIMPLOT_CUSTOM_NUMERIC_TYPES=(double)` by default (17.5x smaller `implot_items.o`; set `KIT_IMPLOT_ALL_TYPES=1` to restore all 11 numeric templates).
+- Unconditional `-Wl,--gc-sections` on all APE links, `zip -9` for `cacert.pem` and `:resource-paths`.
+- Optional single-arch link via `KIT_ARCH=x86_64` or `KIT_ARCH=aarch64` (default `fat`, producing universal x86_64+aarch64 APEs).
+- Static data tables/fixtures moved out of `.jank` literals into `:resource-paths` `.edn` files are DEFLATE-compressed into `/zip/` and loaded via `kit.resource`.
 
 ## Debug diagnostics (kit 0.3.19)
 
@@ -169,7 +177,7 @@ Controls are descriptors built only by smart constructors (`nav-tab`, `benign`/`
 
 - **`kit.ui-components` (kit 0.4.4):** Completes the `kit.ui-facade` abstraction barrier with minimal shared Dear ImGui descriptor renderers (`nav-tab-bar!`, `render-action!`, `render-toggle!`, `render-selection!`, `render-bounded-numeric!`, `render-text-input!`, `invalid-badge!`) plus the atomic 1-resource `with-list-clipper!` bracket (`{:count :row-height :include-indices}`, defaulting `:row-height` to `text-line-height-with-spacing`) and `table-setup-scroll-freeze!` / `set-scroll-y!` / `set-scroll-here-y!`. Apps using `kit.ui-components` need zero `.ui-facade-allow` exemptions.
 
-## Pure-jank shared libraries (kit 0.4.4)
+## Pure-jank shared libraries (kit 0.4.4+)
 
 All `src/kit/*` namespaces (`lib -> src` compat symlink) sit on `--module-path` automatically and are compiled into an app only when required:
 
@@ -177,6 +185,7 @@ All `src/kit/*` namespaces (`lib -> src` compat symlink) sit on `--module-path` 
   - Monadic fail-fast sequencing: `rmap`, `rmap-err`, `rbind`, `rmap2`, `or-else`, `reither`.
   - Applicative `Validated` accumulation (`TraverseA`, intentionally no `rbind`): `combine-valid`, `validate-all`, `decode-batch`, plus `partition-batch` for partial-recovery feeds.
   - Writer-style non-fatal warnings (`{:value v :warnings [...]}` vector monoid): `with-warnings`, `warn-entry`, `warn`, `merge-warnings`, `wbind`.
+- **`kit.resource` (kit 0.4.8):** Portable resource loader for DEFLATE-compressed APE `/zip/` bundles and host-jank dev/test (`slurp-resource`, `read-edn`, `read-edn!`). Searches `/zip/<rel>` first (transparently decompressed by Cosmopolitan `zipos`), then colon-separated `KIT_RESOURCE_DIR` (automatically set by `lein cosmo build` during out-of-CWD `compile-module`), then `resources/<rel>` and `<rel>` on disk. Safe EDN parsing (`*read-eval* false`) returning structured `kit.result` values (`:resource-not-found`, `:invalid-edn`).
 - **`kit.time`:** Zero-JVM Howard Hinnant UTC calendar math (`epoch-sec->iso-date`, `epoch-sec->iso-utc`, `epoch-sec->iso-utc-us`, `epoch-sec->hms-us`, `iso->epoch-sec`, `iso-date?`) and pure finite number parsing (`finite-num?`, `parse-double-str`).
 - **`kit.transport-sm`:** Pure effect-returning HTTP slot state machine (`initial-state`, `step-transport` for `:dispatch` / `:started` / `:poll-result` / `:clear-errors` / `:shutdown`) handling slot supersede/cancel, ETag `If-None-Match` / `304 Not Modified`, `:optional-404?`, offline `:sample-fn` fallback, secret-scrubbed error diagnostics (`sanitize-req`, `project-error-entries`, `project-error-tooltip`), and `project-connection-badge`.
 - **`kit.net`:** Imperative `:net/http` shell over `net_bridge.hpp` and `kit.transport-sm` using Functional Dependency Injection via a single leading `deps` map (`{:rewrite-url identity :decode-body ... :cache-get ... :cache-put! ... :now-sec ...}`, bound once via `client` or `partial` at the app composition root) and an atomic 1-resource `with-net-release` bracket (`client`, `start-request`, `poll-request`, `fetch-sync`, `dispatch!`, `tick!`, `await-all!`, `clear-errors!`, `shutdown!`, plus pure `decode-poll-code`, `encode-url`, `encode-headers`, `parse-headers`). Zero hardcoded env vars, JSON/EDN parser coupling, or filesystem policy.

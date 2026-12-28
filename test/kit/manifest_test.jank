@@ -12,7 +12,7 @@
 
 (deftest manifest-version-and-capabilities-test
   (testing "kit version and capability-specs consistency"
-    (is (= "0.4.7" manifest/kit-version))
+    (is (= "0.4.8" manifest/kit-version))
     (is (= #{:ui/core :ui/plots :ui/nodes :ui/test-driver}
            manifest/ui-capabilities))
     (is (= #{:net/http :data/json}
@@ -26,15 +26,20 @@
                          :capabilities #{:ui/core :net/https}}
                         {:name "a" :kind :gui :entry "nope"
                          :capabilities #{:ui/bogus}}]}]
-    (testing "valid manifest passes"
-      (is (true? (:valid? (manifest/validate good)))))
+    (testing "valid manifest passes (including explicit :resource-paths)"
+      (is (true? (:valid? (manifest/validate good))))
+      (is (true? (:valid? (manifest/validate (assoc good :resource-paths ["resources"]))))))
+    (testing "invalid :resource-paths is rejected"
+      (is (false? (:valid? (manifest/validate (assoc good :resource-paths "resources")))))
+      (is (false? (:valid? (manifest/validate (assoc good :resource-paths [""]))))))
     (testing "invalid manifest accumulates all errors"
       (let [res (manifest/validate bad)]
         (is (false? (:valid? res)))
         (is (>= (count (:errors res)) 7))))))
 
 (deftest manifest-normalize-and-plan-test
-  (testing "normalize fills default capability sets"
+  (testing "normalize fills default capability sets and :resource-paths"
+    (is (= ["resources"] (:resource-paths (manifest/normalize good))))
     (is (= #{} (-> good manifest/normalize :binaries first :capabilities)))
     (is (= #{:net/http} (-> good manifest/normalize :binaries second :capabilities)))
     (is (= #{:ui/core} (-> good manifest/normalize :binaries (nth 2) :capabilities))))

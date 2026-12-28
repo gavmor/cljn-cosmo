@@ -43,11 +43,13 @@
   (testing "extracts manifest from project.clj :cosmo map"
     (let [m (plan/extract-manifest {:name "my-app"
                                     :source-paths ["src"]
+                                    :resource-paths ["resources"]
                                     :cosmo {:kit-version "0.4.4"
                                             :binaries [{:name "app" :kind :gui :entry 'my-app.core}]}})]
       (is (= "0.4.4" (:kit/version m)))
       (is (= "my-app" (:app/name m)))
-      (is (= ["src"] (:source-paths m))))))
+      (is (= ["src"] (:source-paths m)))
+      (is (= ["resources"] (:resource-paths m))))))
 
 (deftest resolve-plan-test
   (let [good-sha (apply str (repeat 64 "a"))

@@ -23,6 +23,7 @@ jobs:
       SEQUENTIAL: "1"
       JOBS: "2"
       JANK_COSMO_OPT: "-Os"
+      MISE_DISABLE_TOOLS: "leiningen"
     steps:
       - uses: actions/checkout@v4
 
@@ -33,11 +34,20 @@ jobs:
             libstdc++-14-dev gcc-14 g++-14 \
             xvfb libx11-6 libxi6 libxcursor1 libgl1 libxml2
 
-      - name: Install mise + pinned toolchain (cmake, ninja, java, leiningen, cosmocc)
+      - name: Install Leiningen 2.11.2 (GitHub mirror)
+        run: |
+          mkdir -p "$HOME/.lein/self-installs"
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/technomancy/leiningen/2.11.2/bin/lein -o /tmp/lein
+          sudo install -m 0755 /tmp/lein /usr/local/bin/lein
+          curl -fsSL --retry 3 https://github.com/technomancy/leiningen/releases/download/2.11.2/leiningen-2.11.2-standalone.jar \
+            -o "$HOME/.lein/self-installs/leiningen-2.11.2-standalone.jar"
+
+      - name: Install mise + pinned toolchain (cmake, ninja, java, cosmocc)
         uses: jdx/mise-action@v2
         with:
           install: true
           cache: true
+          cache_key_prefix: mise-v1
 
       - name: Test & install lein-cosmo plugin
         working-directory: lein-cosmo

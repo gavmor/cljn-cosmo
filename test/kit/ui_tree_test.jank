@@ -1,0 +1,107 @@
+(ns kit.ui-tree-test
+  (:require [clojure.test :refer [deftest is run-tests testing]]
+            [kit.ui-tree :as tree]))
+
+(deftest hiccup-normalization-test
+  (testing "tagged-node? and split-attrs"
+    (is (true? (tree/tagged-node? [:btn "Save" {:cmd :save}])))
+    (is (false? (tree/tagged-node? [])))
+    (is (false? (tree/tagged-node? ["not-a-tag" 1])))
+    (is (false? (tree/tagged-node? nil)))
+    (is (= [{:width 200} [[:text "Hi"]]]
+           (tree/split-attrs [:row {:width 200} [:text "Hi"]])))
+    (is (= [{} ["Save" {:cmd :save}]]
+           (tree/split-attrs [:btn "Save" {:cmd :save}]))))
+
+  (testing "flatten-nodes drops nil/false and splices nested sequences"
+    (is (= [[:btn "A" :a] "hello" 42 [:btn "B" :b]]
+           (tree/flatten-nodes
+            [nil false
+             [:btn "A" :a]
+             (list nil "hello" [42 false [[:btn "B" :b]]])])))))
+
+(deftest resolve-cmd-and-combinators-test
+  (testing "strict closed tagged-choice command templates"
+    (is (= {:cmd :save}
+           (tree/resolve-cmd [:cmd/static {:cmd :save}] :ignored)))
+    (is (= {:cmd :ui/set :key :theme :value :ibad}
+           (tree/resolve-cmd [:ui/set :theme] :ibad)))
+    (is (= {:cmd :char/faction :faction-id :atreides}
+           (tree/resolve-cmd [:assoc {:cmd :char/faction} :faction-id] :atreides)))
+    (is (= {:cmd :x :nested {:a 7}}
+           (tree/resolve-cmd [:assoc-in {:cmd :x :nested {}} [:nested :a]] 7)))
+    (is (= {:cmd :char :event {:type :char/gm-edit :on? true}}
+           (tree/resolve-cmd [:event :char {:type :char/gm-edit} :on?] true)))
+    (is (= {:cmd :char :event {:type :char/set-asset :idx 0 :asset {:label "Crysknife"}}}
+           (tree/resolve-cmd [:event-in :char {:type :char/set-asset :idx 0 :asset {}}
+                              [:asset :label]]
+                             "Crysknife")))
+    ;; Bare maps are never conflated with templates
+    (is (nil? (tree/resolve-cmd {:cmd :save} :ignored))))
+
+  (testing "custom extra-resolvers and fn fallback"
+    (let [extra {:char (fn [[_ base k] v] {:cmd :char :event (assoc base k v)})}]
+      (is (= {:cmd :char :event {:type :foo :x 9}}
+             (tree/resolve-cmd [:char {:type :foo} :x] 9 extra)))
+      (is (= {:custom 10}
+             (tree/resolve-cmd (fn [v] {:custom (* 2 v)}) 5 extra)))
+      (is (nil? (tree/resolve-cmd nil 5 extra)))))
+
+  (testing "point-free callback combinators"
+    (let [wrap (fn [ev] {:cmd :char :event ev})
+          f1   (tree/cmd-with wrap {:type :char/set-field :field :name} :value)
+          f2   (tree/update-cmd wrap {:type :char/set-asset :idx 1}
+                                :asset {:label "Old" :tangible? false} :tangible?)]
+      (is (= {:cmd :char :event {:type :char/set-field :field :name :value "Paul"}}
+             (f1 "Paul")))
+      (is (= {:cmd :char :event {:type :char/set-asset :idx 1
+                                 :asset {:label "Old" :tangible? true}}}
+             (f2 true))))))
+
+(deftest interpret-headless-tree-test
+  (testing "headless 3-arg (fn [attrs children ctx]) interpretation with first-class ui-facade maps"
+    (let [log      (atom [])
+          record!  (fn [entry] (swap! log conj entry))
+          handlers {:text       (fn [attrs children _ctx]
+                                  (record! [:text (:tone attrs :default) (first children)]))
+                    :descriptor (fn [desc _children ctx]
+                                  (record! [:descriptor (:kind desc) (:id desc)])
+                                  (when (:cmd desc) ((:emit! ctx) (:cmd desc))))
+                    :surface    (fn [surf _children ctx]
+                                  (record! [:surface (count (:controls surf))])
+                                  (tree/interpret-seq ctx (:controls surf)))
+                    :row        (fn [_attrs children ctx]
+                                  (record! :row-start)
+                                  (tree/interpret-seq ctx (tree/flatten-nodes children))
+                                  (record! :row-end))
+                    :unknown    (fn [attrs _children _ctx]
+                                  (record! [:unknown (:tag attrs)]))}
+          emitted  (atom [])
+          ctx      {:emit! #(swap! emitted conj %) :handlers handlers}]
+      (tree/interpret
+       [:row
+        nil
+        false
+        "Greeting"
+        (list {:kind :action :id :go :label "Go" :consequence :benign :cmd {:cmd :go}}
+              {:primary nil :controls [{:kind :display :label "Inside"}]}
+              [:text {:tone :warn} "Careful"]
+              [:bogus 123])
+        7]
+       ctx)
+      (is (= [:row-start
+              [:text :default "Greeting"]
+              [:descriptor :action :go]
+              [:surface 1]
+              [:descriptor :display nil]
+              [:text :warn "Careful"]
+              [:unknown :bogus]
+              [:text :default "7"]
+              :row-end]
+             @log))
+      (is (= [{:cmd :go}] @emitted)))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.ui-tree-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

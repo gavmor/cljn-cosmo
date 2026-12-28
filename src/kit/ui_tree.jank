@@ -1,0 +1,136 @@
+(ns kit.ui-tree
+  "Pure, zero-C++ Hiccup-style UI tree core & strict closed-choice command
+   template resolver (Kit 0.4.10).
+
+   Unified eDSL boundary:
+     - `nil` / `false`                -> no-op
+     - string / number                -> `:text` leaf
+     - map (interactive control)      -> `:surface` (when `:controls` present)
+                                         or `:descriptor` (`kit.ui-facade` map)
+     - vector `[tag & body]` (layout) -> optional `[attrs children]` split +
+                                         dispatch to `(get-in ctx [:handlers tag])`
+     - sequential collection          -> recursive walk in order.")
+
+;; ---------- Hiccup tree normalization ----------
+
+(defn tagged-node?
+  "True when `x` is a tagged UI node vector `[keyword & args]`."
+  [x]
+  (and (vector? x) (pos? (count x)) (keyword? (nth x 0))))
+
+(defn split-attrs
+  "Peels an optional attribute map from a tagged node `[tag & body]` once
+   at the boundary, returning `[attrs children]`."
+  [node]
+  (let [n (count node)]
+    (if (and (> n 1) (map? (nth node 1)))
+      [(nth node 1) (if (> n 2) (subvec node 2) [])]
+      [{} (if (> n 1) (subvec node 1) [])])))
+
+(defn flatten-nodes
+  "Flattens nested non-tagged sequences and drops nils/false, preserving
+   tagged node vectors, `kit.ui-facade` descriptor/surface maps, and bare
+   string/number leaves in order. Used by container renderers like `:row`
+   and `:table`."
+  [xs]
+  (let [step (fn step [acc x]
+               (cond (or (nil? x) (false? x)) acc
+                     (or (tagged-node? x) (map? x) (string? x) (number? x))
+                     (conj acc x)
+                     (sequential? x) (reduce step acc x)
+                     :else acc))]
+    (reduce step [] xs)))
+
+;; ---------- strict closed-choice command templates & combinators ----------
+
+(def default-cmd-resolvers
+  "Closed tagged-choice command templates resolved without per-widget closures:
+     [:cmd/static cmd]             -> cmd (ignores emitted value)
+     [:ui/set k]                   -> {:cmd :ui/set :key k :value v}
+     [:assoc base-cmd k]           -> (assoc base-cmd k v)
+     [:assoc-in base-cmd path]     -> (assoc-in base-cmd path v)
+     [:event cmd-key base-ev k]    -> {:cmd cmd-key :event (assoc base-ev k v)}
+     [:event-in cmd-key base path] -> {:cmd cmd-key :event (assoc-in base path v)}"
+  {:cmd/static (fn [[_ cmd] _v] cmd)
+   :ui/set     (fn [[_ k] v] {:cmd :ui/set :key k :value v})
+   :assoc      (fn [[_ base k] v] (assoc base k v))
+   :assoc-in   (fn [[_ base path] v] (assoc-in base path v))
+   :event      (fn [[_ cmd-key base k] v]
+                 {:cmd cmd-key :event (assoc base k v)})
+   :event-in   (fn [[_ cmd-key base path] v]
+                 {:cmd cmd-key :event (assoc-in base path v)})})
+
+(defn resolve-cmd
+  "Strict command resolver: accepts only a tagged template vector `[tag & args]`
+   or a callback `(fn [v] cmd)`. Unrecognized shapes (including bare maps) return
+   nil rather than conflating static commands with templates. Optional
+   `extra-resolvers` map extends or overrides `default-cmd-resolvers`."
+  ([spec v] (resolve-cmd spec v nil))
+  ([spec v extra-resolvers]
+   (cond
+     (nil? spec) nil
+     (fn? spec)  (spec v)
+     (tagged-node? spec)
+     (let [tag (nth spec 0)
+           f   (or (when extra-resolvers (get extra-resolvers tag))
+                   (get default-cmd-resolvers tag))]
+       (when f (f spec v)))
+     :else nil)))
+
+(defn cmd-with
+  "Point-free callback combinator: returns `(fn [v] (wrap (assoc base k v)))`."
+  [wrap base k]
+  (comp wrap (partial assoc base k)))
+
+(defn update-cmd
+  "Point-free nested callback combinator: returns
+   `(fn [v] (wrap (assoc base path-k (assoc sub-map sub-k v))))`."
+  [wrap base path-k sub-map sub-k]
+  (comp wrap (partial assoc base path-k) (partial assoc sub-map sub-k)))
+
+;; ---------- pure tag-directed tree interpreter ----------
+
+(declare interpret)
+
+(defn interpret-seq
+  "Interprets each element of `xs` in order against `ctx`."
+  [ctx xs]
+  (loop [rem xs]
+    (when (seq rem)
+      (interpret (first rem) ctx)
+      (recur (rest rem)))))
+
+(defn interpret
+  "Pure tag-directed interpreter for unified Hiccup + `kit.ui-facade` trees:
+     - `nil` / `false`                -> no-op
+     - string / number                -> `(:text handlers)` as `(f {} [(str x)] ctx)`
+     - map with `:controls`           -> `(:surface handlers)` as `(f node [] ctx)`
+     - any other map                  -> `(:descriptor handlers)` as `(f node [] ctx)`
+     - tagged vector `[tag & body]`   -> optional `[attrs children]` split,
+                                         `(handler attrs children ctx)` or `:unknown`
+     - any other sequential           -> recursive walk via `interpret-seq`.
+   3-arity `(interpret node ctx handlers)` overrides `(:handlers ctx)`."
+  ([node ctx]
+   (let [handlers (:handlers ctx)]
+     (cond
+       (or (nil? node) (false? node)) nil
+       (or (string? node) (number? node))
+       (when-let [f (get handlers :text)]
+         (f {} [(str node)] ctx))
+       (map? node)
+       (if (contains? node :controls)
+         (when-let [f (get handlers :surface)]
+           (f node [] ctx))
+         (when-let [f (get handlers :descriptor)]
+           (f node [] ctx)))
+       (tagged-node? node)
+       (let [tag              (nth node 0)
+             [attrs children] (split-attrs node)]
+         (if-let [f (get handlers tag)]
+           (f attrs children ctx)
+           (when-let [unk (get handlers :unknown)]
+             (unk {:tag tag :attrs attrs} children ctx))))
+       (sequential? node)
+       (interpret-seq ctx node))))
+  ([node ctx handlers]
+   (interpret node (assoc ctx :handlers handlers))))

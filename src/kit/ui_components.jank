@@ -1,13 +1,31 @@
 (ns kit.ui-components
-  "Kit-owned Dear ImGui renderer for `kit.ui-facade` descriptors plus the
-   atomic 1-resource `with-list-clipper!` bracket (Kit 0.4.4).
-   Completes the `kit.ui-facade` abstraction barrier so downstream apps need
-   zero `.ui-facade-allow` exemptions."
+  "Kit-owned Dear ImGui renderer for `kit.ui-facade` descriptors, the atomic
+   1-resource `with-list-clipper!` bracket (Kit 0.4.4), and the unified
+   layout-only Hiccup `render!` interpreter (Kit 0.4.10).
+
+   Architectural boundary (Stratified Design / Unified eDSL):
+     - `kit.ui-facade` is the SOLE vocabulary for interactive controls
+       (maps `{:kind ...}` and surfaces `{:primary ... :controls [...]}`).
+     - `kit.ui-components/default-handlers` owns ONLY structural layout,
+       stack hygiene, non-interactive display, and first-class `:descriptor` /
+       `:surface` dispatch. No duplicate `:btn`/`:check`/`:combo`/`:slider`
+       dialect exists in the kit.
+     - Downstream apps register domain-specific display/widgets in
+       `(:handlers ctx)` via `(merge ui/default-handlers app-handlers)`."
   (:include "plot_bridge.hpp")
   (:require [clojure.string :as str]
-            [kit.ui-facade :as facade])
+            [kit.ui-facade :as facade]
+            [kit.ui-tree :as tree])
   (:refer-global :rename {ui.badge                         badge
                           ui.tooltip                       tooltip
+                          ui.text                          text
+                          ui.text_colored                  text-colored
+                          ui.text_strikethrough            text-strikethrough
+                          ui.separator                     separator
+                          ui.same_line                     same-line
+                          ui.dummy                         dummy
+                          ui.progress                      progress-bar
+                          ui.set_cursor                    set-cursor
                           ui.button                        button
                           ui.button_width                  button-width
                           ui.button_colored                button-colored
@@ -16,10 +34,19 @@
                           ui.input_text                    input-text
                           ui.combo_search                  combo-search
                           ui.set_next_item_width           set-next-item-width
+                          ui.push_id                       push-id
+                          ui.pop_id                        pop-id
+                          ui.begin_child_bordered          begin-child-bordered
+                          ui.begin_child_plain             begin-child-plain
+                          ui.end_child                     end-child
                           ui.begin_tab_bar                 begin-tab-bar
                           ui.end_tab_bar                   end-tab-bar
                           ui.begin_tab_item                begin-tab-item
                           ui.end_tab_item                  end-tab-item
+                          ui.begin_table_plain             begin-table-plain
+                          ui.table_next_row                table-next-row
+                          ui.table_set_column_index        table-set-column-index
+                          ui.end_table                     end-table
                           ui.begin_disabled                begin-disabled
                           ui.end_disabled                  end-disabled
                           ui.item_hovered_allow_disabled   item-hovered-allow-disabled
@@ -72,7 +99,7 @@
     (tooltip reason))
   nil)
 
-;; ---------- Descriptor Renderers ----------
+;; ---------- Descriptor Renderers (`kit.ui-facade` Sole Interactive Vocabulary) ----------
 
 (defn nav-tab-bar!
   "Renders a vector of `kit.ui-facade/nav-tab` (:mode) descriptors.
@@ -94,10 +121,17 @@
        nil
        tabs))))
 
+(defn- resolve-width [w]
+  (cond
+    (= :fill w) -1.0
+    (= :auto w) nil
+    (number? w) (double w)
+    :else nil))
+
 (defn render-action!
   "Renders a `kit.ui-facade` action descriptor.
    Optional opts:
-     :width         button width (0.0 auto, -1.0 full-width)
+     :width         button width (`:auto`, `:fill`, or positive px; overrides `(:width desc)`)
      :color         [r g b] override (defaults to accent blue for :primary)
      :confirm-atom  atom holding shell state map for 2-step destructive confirmation
      :confirm-key   key in `:confirm-atom` (default `:confirm-armed`)
@@ -107,7 +141,8 @@
           :or   {confirm-key :confirm-armed}}]
    (with-valid-descriptor desc
      (fn [d]
-       (let [destructive? (and confirm-atom (= :destructive (:consequence d)))
+       (let [w            (resolve-width (or width (:width d)))
+             destructive? (and confirm-atom (facade/destructive? d))
              now-ms       (when destructive? (* 1000.0 (elapsed-seconds)))
              armed-state  (when destructive? (get @confirm-atom confirm-key))
              armed?       (and destructive?
@@ -117,13 +152,13 @@
                             (facade/imgui-label d))]
          (if-let [disabled (:disabled-reason d)]
            (with-disabled! disabled
-             #(if width (button-width lbl (double width)) (button lbl)))
+             #(if w (button-width lbl w) (button lbl)))
            (let [rgb      (or color (when (= :primary (:prominence d)) [0.16 0.48 0.74]))
                  clicked? (cond
                             rgb   (let [[r g b] rgb]
-                                    (button-colored lbl (double (or width 0.0))
+                                    (button-colored lbl (double (or w 0.0))
                                                     (double r) (double g) (double b)))
-                            width (button-width lbl (double width))
+                            w     (button-width lbl w)
                             :else (button lbl))]
              (when clicked?
                (if destructive?
@@ -138,10 +173,12 @@
   [desc]
   (with-valid-descriptor desc
     (fn [d]
-      (let [cur (boolean (:on? d))
-            v'  (checkbox (facade/imgui-label d) cur)]
-        (when (not= v' cur)
-          {:cmd (:cmd d) :value v'})))))
+      (let [cur (boolean (:on? d))]
+        (if-let [disabled (:disabled-reason d)]
+          (with-disabled! disabled #(checkbox (facade/imgui-label d) cur))
+          (let [v' (checkbox (facade/imgui-label d) cur)]
+            (when (not= v' cur)
+              {:cmd (:cmd d) :value v'})))))))
 
 (defn render-selection!
   "Renders a `kit.ui-facade/selection` descriptor via searchable combo.
@@ -150,13 +187,16 @@
   ([desc {:keys [width]}]
    (with-valid-descriptor desc
      (fn [d]
-       (when width (set-next-item-width (double width)))
+       (when-let [w (resolve-width (or width (:width d)))]
+         (set-next-item-width w))
        (let [cur (str (:selected d))
-             csv (str/join "," (:options d))
-             v'  (combo-search (facade/imgui-label d) cur csv)]
-         (when (and (not= v' cur)
-                    (contains? (set (:options d)) v'))
-           {:cmd (:cmd d) :value v'}))))))
+             csv (str/join "," (:options d))]
+         (if-let [disabled (:disabled-reason d)]
+           (with-disabled! disabled #(combo-search (facade/imgui-label d) cur csv))
+           (let [v' (combo-search (facade/imgui-label d) cur csv)]
+             (when (and (not= v' cur)
+                        (contains? (set (:options d)) v'))
+               {:cmd (:cmd d) :value v'}))))))))
 
 (defn render-bounded-numeric!
   "Renders a `kit.ui-facade/bounded-numeric` descriptor with clamped slider.
@@ -165,15 +205,22 @@
   ([desc {:keys [width]}]
    (with-valid-descriptor desc
      (fn [d]
-       (when width (set-next-item-width (double width)))
-       (let [cur (double (:value d))
-             raw (slider-double (facade/imgui-label d)
-                                cur
-                                (double (:min d))
-                                (double (:max d)))
-             v'  (double (facade/clamp-bounded d raw))]
-         (when (not= v' cur)
-           {:cmd (:cmd d) :value v'}))))))
+       (when-let [w (resolve-width (or width (:width d)))]
+         (set-next-item-width w))
+       (if (facade/locked? d)
+         (with-disabled! (facade/lock-reason d)
+           #(slider-double (facade/imgui-label d)
+                           (double (:value d))
+                           (double (:min d))
+                           (double (:max d))))
+         (let [cur (double (:value d))
+               raw (slider-double (facade/imgui-label d)
+                                  cur
+                                  (double (:min d))
+                                  (double (:max d)))
+               v'  (double (facade/clamp-bounded d raw))]
+           (when (not= v' cur)
+             {:cmd (:cmd d) :value v'})))))))
 
 (defn render-text-input!
   "Renders a `kit.ui-facade/text-input` descriptor.
@@ -183,9 +230,10 @@
    (with-valid-descriptor desc
      (fn [d]
        (let [lbl (facade/imgui-label d)]
-         (when width (set-next-item-width (double width)))
-         (if (:locked? d)
-           (with-disabled! (:locked-reason d)
+         (when-let [w (resolve-width (or width (:width d)))]
+           (set-next-item-width w))
+         (if (facade/locked? d)
+           (with-disabled! (facade/lock-reason d)
              #(input-text lbl (str (:value d))))
            {:cmd          (:cmd d)
             :value        (input-text lbl (str (:value d)))
@@ -243,3 +291,271 @@
               (recur)))
           (finally
             (end-clipper-raw)))))))
+
+;; ---------- Unified Layout + `kit.ui-facade` Hiccup Interpreter (Kit 0.4.10) ----------
+;; Uniform 3-argument handler contract: `(fn [attrs children ctx] ...)`.
+;; Interactive controls are ALWAYS `kit.ui-facade` maps (`:descriptor`) or
+;; `facade/surface` maps (`:surface`), validated through `check-descriptor` /
+;; `check-surface`. Vectors own layout, stack hygiene, and display only.
+
+(defn render-node!
+  "Renders a single Hiccup node or `kit.ui-facade` map against `ctx`."
+  [ctx node]
+  (tree/interpret node ctx))
+
+(defn render-seq!
+  "Renders a sequence of Hiccup nodes / `kit.ui-facade` maps against `ctx`."
+  [ctx xs]
+  (tree/interpret-seq ctx xs))
+
+(def ^:private default-tone-rgb
+  {:muted  [0.55 0.55 0.55]
+   :dimmed [0.50 0.50 0.50]
+   :accent [0.16 0.48 0.74]
+   :ok     [0.14 0.56 0.44]
+   :warn   [0.85 0.55 0.12]
+   :danger [0.80 0.22 0.20]
+   :strike [0.80 0.22 0.20]})
+
+(defn- render-text-node! [attrs children ctx]
+  (let [s    (or (:text attrs) (apply str children) "")
+        tone (:tone attrs :default)
+        rgb  (or (:color attrs)
+                 (get-in ctx [:theme :tones tone])
+                 (get default-tone-rgb tone))]
+    (cond
+      (= :strike tone)
+      (let [[r g b] (or rgb [0.80 0.22 0.20])]
+        (text-strikethrough (double r) (double g) (double b) s))
+      (and (not= :default tone) rgb)
+      (let [[r g b] rgb]
+        (text-colored (double r) (double g) (double b) s))
+      :else
+      (text s))))
+
+(defn- emit-value-cmd! [ctx cmd-spec value]
+  (when-let [emit! (:emit! ctx)]
+    (let [resolved (tree/resolve-cmd cmd-spec value (:cmd-resolvers ctx))]
+      (emit! (if (some? resolved)
+               resolved
+               {:cmd cmd-spec :value value})))))
+
+(defn- render-facade-action! [d ctx]
+  (let [emit!        (:emit! ctx)
+        confirm-atom (:confirm-atom ctx)
+        confirm-key  (or (:confirm-key ctx) :confirm-armed)]
+    (if confirm-atom
+      (when-let [cmd (render-action! d {:confirm-atom confirm-atom
+                                        :confirm-key  confirm-key})]
+        (when emit! (emit! cmd)))
+      ;; Stateless confirm-armed mode (from ctx map, emitting :ui/set)
+      (if (facade/destructive? d)
+        (let [now-ms (* 1000.0 (elapsed-seconds))
+              cid    (facade/confirm-key (:surface-id ctx :default) (:id d))
+              armed  (:confirm-armed ctx)
+              armed? (facade/confirm-armed? armed cid now-ms)
+              lbl    (if armed?
+                       (str "Confirm: " (:label d) "##" (name (:id d)))
+                       (facade/imgui-label d))]
+          (if-let [disabled (:disabled-reason d)]
+            (with-disabled! disabled #(button lbl))
+            (when (button-colored lbl 0.0 0.80 0.22 0.20)
+              (let [[armed' outcome] (facade/confirm-click armed cid now-ms)]
+                (when emit!
+                  (emit! {:cmd :ui/set :key confirm-key :value armed'})
+                  (when (= :confirmed outcome) (emit! (:cmd d))))))))
+        (when-let [cmd (render-action! d)]
+          (when emit! (emit! cmd)))))))
+
+(def ^:private descriptor-renderers
+  {:action
+   (fn [d ctx] (render-facade-action! d ctx))
+
+   :toggle
+   (fn [d ctx]
+     (when-let [{:keys [cmd value]} (render-toggle! d)]
+       (emit-value-cmd! ctx cmd value)))
+
+   :selection
+   (fn [d ctx]
+     (when-let [{:keys [cmd value]} (render-selection! d {:width (:width ctx)})]
+       (emit-value-cmd! ctx cmd value)))
+
+   :bounded-numeric
+   (fn [d ctx]
+     (when-let [{:keys [cmd value]} (render-bounded-numeric! d {:width (:width ctx)})]
+       (emit-value-cmd! ctx cmd value)))
+
+   :text-input
+   (fn [d ctx]
+     (when-let [{:keys [cmd value deactivated?]} (render-text-input! d {:width (:width ctx)})]
+       (when (and deactivated? (not= value (:value d)))
+         (emit-value-cmd! ctx cmd value))))
+
+   :disclosure
+   (fn [d ctx]
+     (let [lbl (str (if (:open? d) "v " "> ") (facade/imgui-label d))]
+       (when (button lbl)
+         (when-let [emit! (:emit! ctx)]
+           (emit! {:cmd :ui/set :key (:ui-key d) :value (not (:open? d))})))))
+
+   :display
+   (fn [d ctx]
+     (render-text-node! {:tone (or (:tone d) :default)} [(:label d)] ctx))})
+
+(defn render-facade-descriptor!
+  "Validates a `kit.ui-facade` map via `check-descriptor` and renders it
+   through the kit's ImGui widget or `invalid-badge!` on contract failure."
+  [desc _children ctx]
+  (with-valid-descriptor desc
+    (fn [d]
+      (if-let [f (get descriptor-renderers (:kind d))]
+        (f d ctx)
+        (invalid-badge! {:code :ui/unrendered-kind :kind (:kind d)})))))
+
+(defn render-surface!
+  "Validates a `kit.ui-facade/surface` map via `check-surface` and renders
+   its `:primary` slot + `:controls`."
+  [surf _children ctx]
+  (let [errs (facade/check-surface surf)]
+    (if (seq errs)
+      (doseq [e errs] (invalid-badge! e))
+      (do
+        (when-let [p (:primary surf)]
+          (render-facade-descriptor! p [] ctx))
+        (render-seq! ctx (:controls surf))))))
+
+(defn- render-table-node! [attrs children ctx]
+  (let [has-attrs? (seq attrs)
+        id         (if has-attrs? (:id attrs) (nth children 0))
+        cols       (int (if has-attrs? (:cols attrs) (nth children 1)))
+        raw-rows   (if has-attrs? children (subvec children 2))]
+    (when (begin-table-plain id cols)
+      (try
+        (loop [rows (tree/flatten-nodes raw-rows)]
+          (when (seq rows)
+            (let [[_row-attrs cells] (tree/split-attrs (first rows))]
+              (table-next-row)
+              (loop [i 0 rem cells]
+                (when (seq rem)
+                  (let [cell (first rem)]
+                    (if (and (tree/tagged-node? cell) (= :td (nth cell 0)))
+                      (let [[td-attrs td-children] (tree/split-attrs cell)]
+                        (table-set-column-index (int (or (:col td-attrs) i)))
+                        (render-seq! ctx td-children))
+                      (do
+                        (table-set-column-index i)
+                        (render-node! ctx cell))))
+                  (recur (inc i) (rest rem)))))
+            (recur (rest rows))))
+        (finally (end-table))))))
+
+(defn- render-row-node! [_attrs children ctx]
+  (loop [items (tree/flatten-nodes children)]
+    (when (seq items)
+      (render-node! ctx (first items))
+      (when (next items) (same-line))
+      (recur (rest items)))))
+
+(defn- render-id-node! [attrs children ctx]
+  (let [id   (if (contains? attrs :id) (:id attrs) (nth children 0))
+        body (if (contains? attrs :id) children (subvec children 1))]
+    (push-id (str id))
+    (try
+      (render-seq! ctx body)
+      (finally (pop-id)))))
+
+(defn- render-pane-node! [attrs children ctx]
+  (let [{:keys [id x y w h scroll? border?]
+         :or   {w 0.0 h 0.0 scroll? false border? false}} attrs]
+    (when (and x y) (set-cursor (double x) (double y)))
+    (try
+      (when (if border?
+              (begin-child-bordered id (double w) (double h) (boolean scroll?))
+              (begin-child-plain id (double w) (double h) (boolean scroll?)))
+        (render-seq! ctx children))
+      (finally (end-child)))))
+
+(defn- render-seq-node! [_attrs children ctx]
+  (render-seq! ctx children))
+
+(def default-handlers
+  "Minimal, domain-agnostic layout, stack-hygiene, display, and `kit.ui-facade`
+   handlers using the uniform 3-arg signature `(fn [attrs children ctx] ...)`.
+   Interactive controls are NEVER duplicated as custom tags here — drop
+   `kit.ui-facade` descriptor/surface maps directly into any container."
+  {:descriptor   render-facade-descriptor!
+   :surface      render-surface!
+
+   ;; Layout, tables & stack hygiene
+   :fragment     render-seq-node!
+   :<>           render-seq-node!
+   :seq          render-seq-node!
+   :row          render-row-node!
+   :sep          (fn [_ _ _] (separator))
+   :spacer       (fn [attrs children _]
+                   (dummy 1.0 (double (or (:h attrs) (first children) 8.0))))
+   :with-id      render-id-node!
+   :id           render-id-node!
+   :pane         render-pane-node!
+   :with-inset   (fn [attrs children ctx]
+                   (render-pane-node! (assoc attrs :scroll? (boolean (:scroll? attrs)))
+                                      children ctx))
+   :table        render-table-node!
+   :tab-bar      (fn [attrs children ctx]
+                   (let [bar-id  (or (:id attrs) "mode-tabs")
+                         tabs    (or (:tabs attrs) (tree/flatten-nodes children))
+                         sync-id (:sync-id attrs)]
+                     (when-let [id (nav-tab-bar! bar-id tabs sync-id)]
+                       (when-let [emit! (:emit! ctx)]
+                         (emit! {:cmd :view :view id})))))
+
+   ;; Non-interactive display
+   :text         render-text-node!
+   :text-colored (fn [_ children _]
+                   (let [[r g b] (nth children 0)]
+                     (text-colored (double r) (double g) (double b)
+                                   (or (nth children 1) ""))))
+   :badge        (fn [attrs children _]
+                   (let [[r g b] (or (:color attrs) (nth children 0))
+                         lbl     (or (:label attrs) (nth children 1) "")]
+                     (badge (double r) (double g) (double b) lbl)))
+   :tooltip      (fn [attrs children _]
+                   (tooltip (or (:text attrs) (first children) "")))
+   :progress     (fn [attrs children _]
+                   (let [frac (or (:fraction attrs) (nth children 0) 0.0)
+                         lbl  (or (:label attrs) (nth children 1) "")]
+                     (progress-bar (double frac) lbl)))
+   :unknown      (fn [attrs _ _]
+                   (text (str "[Unknown UI tag: " (:tag attrs) "]")))})
+
+(def base-renderers
+  "Alias for `default-handlers`."
+  default-handlers)
+
+(defn render!
+  "Interprets a unified layout + `kit.ui-facade` UI tree against Dear ImGui.
+   Arities:
+     (render! tree ctx)        — Service Handle map `{:emit! ... :handlers ... :confirm-armed ...}`
+                                 (defaults `:handlers` to `default-handlers`)
+     (render! tree emit!)      — Convenience wrapper binding `emit!` with `default-handlers`
+     (render! tree emit! opts) — `opts` may supply `:handlers` or `:extra-renderers`,
+                                 `:extra-cmd-resolvers`, and `:ctx`"
+  ([tree ctx-or-emit]
+   (if (map? ctx-or-emit)
+     (when tree
+       (let [handlers (or (:handlers ctx-or-emit) default-handlers)
+             full-ctx (assoc ctx-or-emit :handlers handlers)]
+         (tree/interpret tree full-ctx)))
+     (render! tree ctx-or-emit {})))
+  ([tree emit! {:keys [handlers extra-renderers extra-cmd-resolvers ctx]}]
+   (when tree
+     (let [merged   (cond
+                      handlers        handlers
+                      extra-renderers (merge default-handlers extra-renderers)
+                      :else           default-handlers)
+           full-ctx (merge {:emit!         emit!
+                            :handlers      merged
+                            :cmd-resolvers extra-cmd-resolvers}
+                           ctx)]
+       (tree/interpret tree full-ctx)))))

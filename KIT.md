@@ -9,7 +9,7 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.4.9"             ; the only version the app states
+ :kit/version "0.4.10"             ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
   {:name "rules-sync" :kind :console :entry cli.sync
@@ -175,7 +175,8 @@ Kit 0.4.8+ slim build defaults (20–25% smaller fat APEs with zero feature loss
 
 Controls are descriptors built only by smart constructors (`nav-tab`, `benign`/`state-changing`/`destructive`/`destructive-modal`, `primary`, `toggle`, `selection`, `text-input`, `bounded-numeric`, `disclosure`, `display`): tabs carry no command, destructive actions are confirm-gated, prominence is a field with a structural one-primary surface slot. `check-descriptor`/`check-surface` return nil or structured errors (never throw) for renderers and observation laws; `simulate-select` never emits a bare destructive command. Renderers bind `:id` via `imgui-label` (`label##id`), pair conditional `End*` (tab bar/item, combo, popup) only when `Begin*` returned true, open/render modal popups at one ID-stack level from the shell root, keep text drafts in shell UI state committing on `item_deactivated_after_edit`, and render disabled reasons inline (hover via `item_hovered_allow_disabled`). The reusable workflow runs `scripts/check-ui-facade.sh` in every app: `TabItemButton` banned everywhere, raw tab widgets only in paths listed in the app's `.ui-facade-allow`, raw descriptor literals banned, pane files in `.ui-facade-panes` free of raw widgets. Allowlists shrink monotonically.
 
-- **`kit.ui-components` (kit 0.4.4, 0.4.9):** Completes the `kit.ui-facade` abstraction barrier with minimal shared Dear ImGui descriptor renderers (`nav-tab-bar!`, `render-action!` — with optional `:confirm-atom` / `:confirm-key` 2-step destructive confirmation in 0.4.9 — `render-toggle!`, `render-selection!`, `render-bounded-numeric!`, `render-text-input!`, `invalid-badge!`) plus the atomic 1-resource `with-list-clipper!` bracket (`{:count :row-height :include-indices}`, defaulting `:row-height` to `text-line-height-with-spacing`) and `table-setup-scroll-freeze!` / `set-scroll-y!` / `set-scroll-here-y!`. Apps using `kit.ui-components` need zero `.ui-facade-allow` exemptions.
+- **`kit.ui-tree` (kit 0.4.10):** Pure, zero-C++ Hiccup tree normalization (`tagged-node?`, `split-attrs`, `flatten-nodes`), declarative command templates (`resolve-cmd`, `default-cmd-resolvers`, `cmd-with`, `update-cmd`), and tag-directed tree interpreter (`interpret`, `interpret-seq`) routing maps directly to `:surface` / `:descriptor` so `kit.ui-facade` remains the sole interactive control vocabulary.
+- **`kit.ui-components` (kit 0.4.4, 0.4.9, 0.4.10):** Completes the `kit.ui-facade` abstraction barrier with shared Dear ImGui descriptor renderers (`nav-tab-bar!`, `render-action!`, `render-toggle!`, `render-selection!`, `render-bounded-numeric!`, `render-text-input!`, `invalid-badge!`), the unified layout + first-class `kit.ui-facade` Hiccup interpreter (`render!`, `default-handlers`, `render-facade-descriptor!`, `render-surface!`, `render-node!`, `render-seq!` in 0.4.10), plus the atomic 1-resource `with-list-clipper!` bracket (`{:count :row-height :include-indices}`) and `table-setup-scroll-freeze!` / `set-scroll-y!` / `set-scroll-here-y!`. Apps using `kit.ui-components` need zero `.ui-facade-allow` exemptions.
 
 ## Pure-jank shared libraries (kit 0.4.4+)
 

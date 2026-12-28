@@ -2,52 +2,129 @@
   (:require [clojure.test :refer [deftest is run-tests testing]]
             [kit.ui-facade :as facade]))
 
+(deftest control-specs-meta-laws-test
+  (testing "Algebraic meta-law: :required, :optional, and :forbidden are pairwise disjoint for every kind"
+    (doseq [[kind {:keys [required optional forbidden simulate]}] facade/control-specs]
+      (is (set? required) (str kind " :required must be a set"))
+      (is (set? optional) (str kind " :optional must be a set"))
+      (is (set? forbidden) (str kind " :forbidden must be a set"))
+      (is (fn? simulate) (str kind " must declare a :simulate handler"))
+      (is (empty? (filter optional required))
+          (str kind " :required and :optional overlap"))
+      (is (empty? (filter forbidden required))
+          (str kind " :required and :forbidden overlap"))
+      (is (empty? (filter forbidden optional))
+          (str kind " :optional and :forbidden overlap")))))
+
 (deftest descriptor-and-surface-invariants-test
   (let [tab (facade/nav-tab :delve "Delve" true)]
     (testing "nav-tab descriptor and forbidden keys"
       (is (nil? (facade/check-descriptor tab)))
+      (is (= [:valid tab] (facade/validate-descriptor tab)))
       (is (= :ui/forbidden-keys
              (get-in (facade/check-descriptor (assoc tab :cmd {:x 1}))
                      [:errors 0 :code]))))
 
-    (testing "imgui-label binding and destructive confirmation"
+    (testing "action* preserves unknown option keys so validation catches typos"
+      (let [typo (facade/benign :save "Save" {:cmd :save} {:prominance :quiet})]
+        (is (= :ui/unknown-keys
+               (get-in (facade/check-descriptor typo) [:errors 0 :code])))))
+
+    (testing "imgui-label binding and destructive confirmation (legacy & sum-type)"
       (is (= "Remove##remove-2"
              (facade/imgui-label (facade/destructive :remove-2 "Remove" {}))))
       (is (= {:confirm-required :arm-relabel :cmd {:x 1}}
              (facade/simulate-select
-              (facade/destructive :rm "Remove" {:x 1}) nil))))
+              (facade/destructive :rm "Remove" {:x 1}) nil)))
+      (let [sum-d (facade/action :wipe "Wipe" [:destructive :modal] {:cmd :wipe})]
+        (is (nil? (facade/check-descriptor sum-d)))
+        (is (true? (facade/destructive? sum-d)))
+        (is (= :modal (facade/confirm-mode sum-d)))
+        (is (= {:confirm-required :modal :cmd {:cmd :wipe}}
+               (facade/simulate-select sum-d nil)))))
 
-    (testing "surface primary slot discipline"
-      (is (= [:ui/primary-in-controls]
-             (mapv :code
-                   (facade/check-surface
-                    (facade/surface nil
-                                    [(facade/primary :a "A" :benign {})])))))
-      (is (= []
-             (facade/check-surface
-              (facade/surface
-               (facade/primary :go "Go" :state-changing {})
-               [(facade/benign :save "Save" {})])))))))
+    (testing "surface primary slot discipline and uniform validate-surface"
+      (let [bad-s  (facade/surface nil [(facade/primary :a "A" :benign {})])
+            good-s (facade/surface (facade/primary :go "Go" :state-changing {})
+                                   [(facade/benign :save "Save" {})])
+            dup-s  (facade/surface nil [(facade/benign :dup "One" {})
+                                        (facade/benign :dup "Two" {})])]
+        (is (= [:ui/primary-in-controls]
+               (mapv :code (facade/check-surface bad-s))))
+        (is (facade/invalid? (facade/validate-surface bad-s)))
+        (is (= [] (facade/check-surface good-s)))
+        (is (= [:valid good-s] (facade/validate-surface good-s)))
+        (is (= [:ui/duplicate-control-id]
+               (mapv :code (facade/check-surface dup-s))))))
 
-(deftest input-and-confirm-laws-test
-  (testing "bounded numeric clamping"
+    (testing "Applicative combine-validated accumulates all errors"
+      (let [v1 (facade/validate-descriptor (assoc tab :cmd :bad))
+            v2 (facade/validate-descriptor {:kind :nope})
+            combined (facade/combine-validated vector v1 v2)]
+        (is (facade/invalid? combined))
+        (is (= 2 (count (second combined))))))))
+
+(deftest input-totality-and-confirm-laws-test
+  (testing "bounded numeric clamping and totality on malformed inputs"
     (is (= {:cmd {} :value 8}
            (facade/simulate-select
-            (facade/bounded-numeric :s "S" 6 4 8 {}) 99))))
+            (facade/bounded-numeric :s "S" 6 4 8 {}) 99)))
+    (is (nil? (facade/clamp-bounded {:min nil :max 8} 5)))
+    (is (nil? (facade/clamp-bounded {:min 10 :max 4} 5)))
+    (is (nil? (facade/clamp-bounded nil 5)))
+    (is (nil? (facade/simulate-select {:kind :bounded-numeric :min nil :max 8 :value 5} 6)))
+    (is (nil? (facade/simulate-select nil :anything))))
 
-  (testing "text-input draft and commit semantics"
-    (let [inp (facade/text-input :n "Name" "a" {})]
+  (testing "text-input draft, lock sum-type, and 3-arity + 4-arity commit semantics"
+    (let [inp    (facade/text-input :n "Name" "a" {})
+          locked (assoc (facade/text-input :n "Name" "a" {}) :lock-reason "Sealed")]
+      (is (nil? (facade/check-descriptor locked)))
+      (is (true? (facade/locked? locked)))
+      (is (= "Sealed" (facade/lock-reason locked)))
+      (is (nil? (facade/simulate-select locked "b")))
+      (is (nil? (facade/text-commit locked "b" :committed)))
+      ;; 3-arity sum-type event tag
+      (is (nil? (facade/text-commit inp "b" :editing)))
+      (is (= {:cmd {} :value "b"} (facade/text-commit inp "b" :committed)))
+      (is (nil? (facade/text-commit inp "b" :escaped)))
+      ;; 4-arity backwards-compatible delegation
       (is (nil? (facade/text-commit inp "b" false false)))
       (is (= {:cmd {} :value "b"} (facade/text-commit inp "b" true false)))
       (is (nil? (facade/text-commit inp "b" true true)))
       (is (= "draft" (facade/text-draft-value inp {:n "draft"})))))
 
-  (testing "confirm scoping across surfaces"
+  (testing "uniform :disabled-reason and :width invariants across interactive kinds"
+    (let [tog-dis (assoc (facade/toggle :t "Flag" false {:cmd :t})
+                         :disabled-reason "Locked" :width :auto)
+          sel-dis (assoc (facade/selection :s "Pick" ["A" "B"] "A" {:cmd :s})
+                         :disabled-reason "Read-only" :width 220.0)
+          inp-dis (assoc (facade/text-input :i "Name" "Paul" {:cmd :i})
+                         :disabled-reason "Sealed" :width :fill)
+          bad-w   (assoc (facade/benign :b "Go" {:cmd :go}) :width -10)
+          blank-r (assoc (facade/toggle :t "Flag" false {:cmd :t}) :disabled-reason "   ")]
+      (is (nil? (facade/check-descriptor tog-dis)))
+      (is (nil? (facade/check-descriptor sel-dis)))
+      (is (nil? (facade/check-descriptor inp-dis)))
+      (is (nil? (facade/simulate-select tog-dis true)))
+      (is (nil? (facade/simulate-select sel-dis "B")))
+      (is (nil? (facade/simulate-select inp-dis "Leto")))
+      (is (= :ui/invalid-width
+             (get-in (facade/check-descriptor bad-w) [:errors 0 :code])))
+      (is (= :ui/silent-lock
+             (get-in (facade/check-descriptor blank-r) [:errors 0 :code])))))
+
+  (testing "confirm-click state-machine laws (isolation, window, expiry, replacement)"
     (is (= [:header :rm] (facade/confirm-key :header :rm)))
-    (let [[armed o1] (facade/confirm-click nil [:h :rm] 0)
-          [_ o2] (facade/confirm-click armed [:h :rm] 1000)
-          [_ o3] (facade/confirm-click armed [:other :rm] 1000)]
-      (is (= [:armed :confirmed :armed] [o1 o2 o3])))))
+    (let [[a1 o1] (facade/confirm-click nil [:h :rm] 0)
+          [a2 o2] (facade/confirm-click a1 [:h :rm] 1000)
+          [a3 o3] (facade/confirm-click a1 [:other :rm] 1000)
+          [a4 o4] (facade/confirm-click a1 [:h :rm] (+ 1 facade/confirm-window-ms))]
+      (is (= [:armed :confirmed :armed :armed] [o1 o2 o3 o4]))
+      (is (nil? a2))
+      (is (= [:other :rm] (:id a3)))
+      (is (true? (facade/confirm-armed? a1 [:h :rm] facade/confirm-window-ms)))
+      (is (false? (facade/confirm-armed? a1 [:h :rm] (+ 1 facade/confirm-window-ms))))
+      (is (true? (facade/confirm-armed? a4 [:h :rm] (+ 1000 facade/confirm-window-ms)))))))
 
 (defn -main [& _]
   (let [{:keys [fail error]} (run-tests 'kit.ui-facade-test)]

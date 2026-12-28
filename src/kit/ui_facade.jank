@@ -1,28 +1,103 @@
 (ns kit.ui-facade
-  "Typed ImGui facade (kit 0.3.22; extracted from depthcrawl-manager design-language/RFC):
-   descriptors are plain data; one data-directed control-specs
-   table declares every kind's contract; check-descriptor /
-   check-surface return nil or structured errors -- nothing
-   throws in constructors or renderers, so a bad descriptor
-   degrades to a warning badge instead of crashing the frame.
-   Pure data + pure confirm state machine; rendering lives in
-   the app rendering layer, confirm state in the app shell.
-   defrecord/defprotocol do not resolve in pinned jank
-   (CI-verified 2026-12-21), so descriptors are tagged maps
-   built only by these smart constructors; checking happens
-   only at the external boundary (renderers, observation
-   laws), never inside constructors or per frame internally.")
+  "Typed ImGui facade (kit 0.3.22; refined 0.4.10):
+   descriptors are plain data; one data-directed `control-specs`
+   table declares every kind's contract AND `:simulate` handler
+   (zero `case` dispatch); `validate-descriptor` / `validate-surface`
+   return uniform Applicative `[:valid x]` / `[:invalid errs]` values
+   alongside backwards-compatible `check-descriptor` / `check-surface`.
+   Supports sum-type encodings (`:lock-reason`, `[:destructive mode]`,
+   3-arity `text-commit` event tags) while remaining backwards-compatible
+   with legacy boolean-paired descriptors."
+  (:require [clojure.string :as str]))
 
 (def closed-consequences #{:benign :state-changing :destructive})
 (def closed-prominences #{:primary :standard :quiet})
 (def closed-confirm-modes #{:arm-relabel :modal})
+(def closed-text-events #{:editing :committed :escaped})
+
+;; ---------- sum-type accessors (accept both sum-type & legacy shapes) ----------
+
+(defn destructive?
+  "True when `:consequence` is `:destructive` or `[:destructive mode]`."
+  [desc]
+  (let [c (:consequence desc)]
+    (or (= :destructive c)
+        (and (vector? c) (= 2 (count c)) (= :destructive (nth c 0))))))
+
+(defn valid-consequence?
+  "True when `:consequence` is in `closed-consequences` or a valid
+   `[:destructive :arm-relabel | :modal]` tagged sum variant."
+  [c]
+  (or (contains? closed-consequences c)
+      (and (vector? c)
+           (= 2 (count c))
+           (= :destructive (nth c 0))
+           (contains? closed-confirm-modes (nth c 1)))))
+
+(defn confirm-mode
+  "Extracts the confirmation mode (`:arm-relabel` or `:modal`) for a
+   destructive action descriptor, supporting both `[:destructive mode]`
+   and legacy `{:consequence :destructive :confirm mode}`."
+  [desc]
+  (when (destructive? desc)
+    (let [c (:consequence desc)]
+      (if (vector? c)
+        (nth c 1)
+        (or (:confirm desc) :arm-relabel)))))
+
+(defn lock-reason
+  "Returns the non-empty disabled/lock reason string when a descriptor is
+   disabled or locked (via `:disabled-reason`, `:lock-reason`, or legacy
+   `:locked?` + `:locked-reason`), else nil."
+  [desc]
+  (or (:disabled-reason desc)
+      (:lock-reason desc)
+      (when (:locked? desc) (:locked-reason desc))))
+
+(defn locked?
+  "True when a descriptor is disabled/locked via `:disabled-reason`,
+   `:lock-reason`, or legacy `:locked?`."
+  [desc]
+  (boolean (or (some? (:disabled-reason desc))
+               (some? (:lock-reason desc))
+               (:locked? desc))))
+
+(defn clamp-bounded
+  "Total clamping helper: returns nil when bounds or `next-val` are
+   non-numeric or `:min > :max`."
+  [desc next-val]
+  (when (map? desc)
+    (let [lo (:min desc) hi (:max desc)]
+      (when (and (number? lo) (number? hi) (number? next-val) (<= lo hi))
+        (max lo (min hi next-val))))))
+
+(defn- non-blank-or-nil? [s]
+  (or (nil? s) (and (string? s) (not (str/blank? s)))))
+
+(defn- valid-lock-invariant? [d]
+  (and (or (not (:locked? d))
+           (and (string? (:locked-reason d))
+                (not (str/blank? (:locked-reason d)))))
+       (non-blank-or-nil? (:lock-reason d))
+       (non-blank-or-nil? (:disabled-reason d))))
+
+(defn valid-width?
+  "Valid layout width hint: nil, `:auto`, `:fill`, or a positive number."
+  [w]
+  (or (nil? w)
+      (= :auto w)
+      (= :fill w)
+      (and (number? w) (pos? w))))
+
+(def ^:private width-invariant
+  [{:code :ui/invalid-width
+    :msg ":width must be :auto, :fill, or a positive number"}
+   (fn [d] (valid-width? (:width d)))])
 
 ;; ---------- data-directed control specs ----------
-;; Adding a kind = adding one entry. :required/:optional/
-;; :forbidden are key sets; :invariants are [error pred] pairs.
-;; Orthogonality: prominence is a field on :action, not a kind;
-;; text entry splits from bounded numeric; disclosure carries
-;; an explicit :ui-key so panes need no ad-hoc atoms.
+;; Adding a kind = adding one entry (schema + invariants + :simulate).
+;; Meta-law (tested in kit.ui-facade-test): :required, :optional, and
+;; :forbidden are pairwise disjoint for every kind.
 
 (def control-specs
   {:mode
@@ -32,94 +107,157 @@
                  :prominence :confirm}
     :invariants [[{:code :ui/bad-active-flag
                    :msg ":active? must be boolean"}
-                  (fn [d] (boolean? (:active? d)))]]}
+                  (fn [d] (boolean? (:active? d)))]]
+    :simulate (fn [_ _] nil)}
+
    :action
    {:required #{:kind :id :label :consequence :cmd}
     :optional #{:prominence :price :disabled-reason
-                :teach-key :confirm :micro-label}
+                :teach-key :confirm :micro-label :width}
     :forbidden #{:active? :on? :selected :open? :ui-key}
     :invariants
     [[{:code :ui/unknown-consequence
        :msg "Unknown :consequence class"}
-      (fn [d] (contains? closed-consequences
-                         (:consequence d)))]
+      (fn [d] (valid-consequence? (:consequence d)))]
      [{:code :ui/unknown-prominence
        :msg "Unknown :prominence"}
-      (fn [d] (contains? closed-prominences
-                         (:prominence d :standard)))]
+      (fn [d] (contains? closed-prominences (:prominence d :standard)))]
      [{:code :ui/destructive-primary
        :msg "Destructive actions cannot be :primary"}
-      (fn [d] (not (and (= :destructive (:consequence d))
-                        (= :primary (:prominence d)))))]
+      (fn [d] (not (and (destructive? d) (= :primary (:prominence d)))))]
      [{:code :ui/bad-confirm-mode
        :msg "Only :destructive actions take :confirm, :arm-relabel or :modal"}
       (fn [d] (or (nil? (:confirm d))
                   (and (= :destructive (:consequence d))
-                       (contains? closed-confirm-modes
-                                  (:confirm d)))))]]}
+                       (contains? closed-confirm-modes (:confirm d)))))]
+     width-invariant]
+    :simulate
+    (fn [desc _next-val]
+      (cond (:disabled-reason desc) nil
+            (destructive? desc) {:confirm-required (confirm-mode desc)
+                                 :cmd (:cmd desc)}
+            :else (:cmd desc)))}
+
    :toggle
    {:required #{:kind :id :label :on? :cmd}
-    :optional #{:teach-key}
+    :optional #{:teach-key :disabled-reason :width}
     :forbidden #{:price :consequence :active? :selected
                  :prominence :confirm}
     :invariants [[{:code :ui/bad-on-flag
                    :msg ":on? must be boolean"}
-                  (fn [d] (boolean? (:on? d)))]]}
+                  (fn [d] (boolean? (:on? d)))]
+                 [{:code :ui/silent-lock
+                   :msg ":disabled-reason must be a non-blank string"}
+                  (fn [d] (non-blank-or-nil? (:disabled-reason d)))]
+                 width-invariant]
+    :simulate
+    (fn [desc next-val]
+      (when (and (not (:disabled-reason desc))
+                 (not= (boolean next-val) (boolean (:on? desc))))
+        (:cmd desc)))}
+
    :selection
    {:required #{:kind :id :label :options :selected :cmd}
-    :optional #{:teach-key}
+    :optional #{:teach-key :disabled-reason :width}
     :forbidden #{:price :consequence :active? :on?
                  :prominence :confirm}
     :invariants
     [[{:code :ui/invalid-selection
        :msg ":selected must be in :options"}
-      (fn [d] (contains? (set (:options d))
-                         (:selected d)))]]}
+      (fn [d] (and (sequential? (:options d))
+                   (contains? (set (:options d)) (:selected d))))]
+     [{:code :ui/silent-lock
+       :msg ":disabled-reason must be a non-blank string"}
+      (fn [d] (non-blank-or-nil? (:disabled-reason d)))]
+     width-invariant]
+    :simulate
+    (fn [desc next-val]
+      (when (and (not (:disabled-reason desc))
+                 (sequential? (:options desc))
+                 (contains? (set (:options desc)) next-val)
+                 (not= next-val (:selected desc)))
+        (:cmd desc)))}
+
    :text-input
    {:required #{:kind :id :label :value :cmd}
-    :optional #{:locked? :locked-reason :teach-key}
+    :optional #{:locked? :locked-reason :lock-reason :disabled-reason
+                :teach-key :width}
     :forbidden #{:price :consequence :min :max :prominence}
     :invariants
     [[{:code :ui/silent-lock
-       :msg ":locked? requires :locked-reason"}
-      (fn [d] (or (not (:locked? d))
-                  (string? (:locked-reason d))))]]}
+       :msg "Disabled/locked input requires non-blank reason string"}
+      valid-lock-invariant?]
+     width-invariant]
+    :simulate
+    (fn [desc next-val]
+      (when (and (not (locked? desc))
+                 (not= next-val (:value desc)))
+        {:cmd (:cmd desc) :value next-val}))}
+
    :bounded-numeric
    {:required #{:kind :id :label :value :min :max :cmd}
-    :optional #{:step :continuous? :locked? :locked-reason
-                :teach-key}
+    :optional #{:step :continuous? :locked? :locked-reason :lock-reason
+                :disabled-reason :teach-key :width}
     :forbidden #{:price :consequence :prominence}
     :invariants
     [[{:code :ui/invalid-bounds
        :msg ":value must satisfy min <= value <= max"}
-      (fn [d] (and (number? (:value d))
+      (fn [d] (and (number? (:min d)) (number? (:max d)) (number? (:value d))
                    (<= (:min d) (:value d) (:max d))))]
      [{:code :ui/invalid-range
        :msg ":min must be < :max; :step must be positive"}
-      (fn [d] (and (< (:min d) (:max d))
+      (fn [d] (and (number? (:min d)) (number? (:max d))
+                   (< (:min d) (:max d))
                    (or (nil? (:step d))
-                       (pos? (:step d)))))]
+                       (and (number? (:step d)) (pos? (:step d))))))]
      [{:code :ui/silent-lock
-       :msg ":locked? requires :locked-reason"}
-      (fn [d] (or (not (:locked? d))
-                  (string? (:locked-reason d))))]]}
+       :msg "Disabled/locked numeric requires non-blank reason string"}
+      valid-lock-invariant?]
+     width-invariant]
+    :simulate
+    (fn [desc next-val]
+      (when-not (locked? desc)
+        (when-let [v (clamp-bounded desc next-val)]
+          (when (not= v (:value desc))
+            {:cmd (:cmd desc) :value v}))))}
+
    :disclosure
    {:required #{:kind :id :label :open? :ui-key}
     :optional #{:teach-key}
     :forbidden #{:cmd :consequence :price :prominence}
     :invariants [[{:code :ui/bad-open-flag
                    :msg ":open? must be boolean"}
-                  (fn [d] (boolean? (:open? d)))]]}
+                  (fn [d] (boolean? (:open? d)))]]
+    :simulate (fn [_ _] nil)}
+
    :display
    {:required #{:kind :label}
     :optional #{:id :tone}
     :forbidden #{:cmd :consequence :price :prominence}
-    :invariants []}})
+    :invariants []
+    :simulate (fn [_ _] nil)}})
+
+;; ---------- Applicative Validated combinators + boundary checks ----------
+
+(defn valid? [v] (= :valid (first v)))
+(defn invalid? [v] (= :invalid (first v)))
+
+(defn combine-validated
+  "Semigroup combination for Applicative Validated values `[:valid x]` /
+   `[:invalid [err ...]]`: accumulates all errors or applies `f` to valid values."
+  [f & vs]
+  (let [errs (reduce (fn [acc v]
+                       (if (invalid? v) (into acc (second v)) acc))
+                     []
+                     vs)]
+    (if (seq errs)
+      [:invalid errs]
+      [:valid (apply f (map second vs))])))
 
 (defn check-descriptor
-  "nil when desc satisfies control-specs, else a structured
-   error map. Never throws: observation-law tests fail hard
-   on non-nil; renderers degrade to a warning badge."
+  "nil when `desc` satisfies `control-specs`, else a structured error map.
+   Never throws: observation-law tests fail hard on non-nil; renderers
+   degrade to a warning badge."
   [desc]
   (if-not (map? desc)
     {:code :ui/not-a-map :descriptor desc}
@@ -127,150 +265,159 @@
           spec (get control-specs kind)]
       (if-not spec
         {:code :ui/unknown-kind :kind kind :descriptor desc}
-        (let [allowed (into (:required spec) (:optional spec))
-              missing (vec (remove (fn [k] (contains? desc k))
-                                   (:required spec)))
-              forbidden (vec (filter (fn [k] (contains? desc k))
-                                     (:forbidden spec)))
-              unknown (vec (remove (fn [k]
-                                     (contains? allowed k))
-                                   (keys desc)))
-              inv-errs (vec (keep (fn [[err pred]]
-                                    (when-not (pred desc) err))
-                                  (:invariants spec)))
-              errors (cond-> []
-                       (seq missing)
-                       (conj {:code :ui/missing-keys
-                              :keys missing})
-                       (seq forbidden)
-                       (conj {:code :ui/forbidden-keys
-                              :keys forbidden})
-                       (seq unknown)
-                       (conj {:code :ui/unknown-keys
-                              :keys unknown})
-                       (seq inv-errs) (into inv-errs))]
+        (let [allowed   (into (:required spec) (:optional spec))
+              missing   (vec (remove #(contains? desc %) (:required spec)))
+              forbidden (vec (filter #(contains? desc %) (:forbidden spec)))
+              unknown   (vec (remove #(contains? allowed %) (keys desc)))
+              inv-errs  (vec (keep (fn [[err pred]]
+                                     (when-not (pred desc) err))
+                                   (:invariants spec)))
+              errors    (cond-> []
+                          (seq missing)   (conj {:code :ui/missing-keys :keys missing})
+                          (seq forbidden) (conj {:code :ui/forbidden-keys :keys forbidden})
+                          (seq unknown)   (conj {:code :ui/unknown-keys :keys unknown})
+                          (seq inv-errs)  (into inv-errs))]
           (when (seq errors)
             {:code :ui/invalid-descriptor :kind kind
              :errors errors :descriptor desc}))))))
 
+(defn validate-descriptor
+  "Uniform Applicative Validated boundary: returns `[:valid desc]` or
+   `[:invalid [err-map]]`."
+  [desc]
+  (if-let [err (check-descriptor desc)]
+    [:invalid [err]]
+    [:valid desc]))
+
 (defn surface
-  "Structural primary slot: a surface has exactly one
-   :primary slot (nil or one action) plus :controls, so
-   two primaries are unrepresentable by construction --
-   Law 6 is shape, not a count check. Fixed arity."
+  "Structural primary slot: a surface has exactly one `:primary` slot
+   (nil or one action) plus `:controls`, so two primaries are
+   unrepresentable by construction."
   [primary controls]
   {:primary primary :controls (vec controls)})
 
-(defn check-surface
-  "Boundary check only: renderers and observation laws call
-   this; constructors never do. Accepts a surface map
-   (structural primary slot) or a bare descriptor vector
-   (legacy surfaces, counted). Empty vector = valid."
+(defn surface-controls
+  "Normalizes a surface map `{:primary :controls}` or bare descriptor
+   vector into a single flat vector of all descriptors."
   [surface-or-descs]
   (if (map? surface-or-descs)
-    (let [primary (:primary surface-or-descs)
-          controls (:controls surface-or-descs [])
-          errs (vec (keep check-descriptor
-                          (cond-> controls
-                            primary (conj primary))))]
-      (cond-> errs
-        (and primary
-             (not (and (= :action (:kind primary))
-                       (= :primary
-                          (:prominence primary)))))
-        (conj {:code :ui/primary-slot-not-primary
-               :descriptor primary})
-        (some (fn [d] (and (= :action (:kind d))
-                           (not (contains?
-                                 #{:standard :quiet}
-                                 (:prominence d :standard)))))
-              controls)
-        (conj {:code :ui/primary-in-controls})
-        (not= (count (keep :id (cond-> controls
-                                 primary (conj primary))))
-              (count (distinct
-                      (keep :id (cond-> controls
-                                  primary (conj primary))))))
-        (conj {:code :ui/duplicate-control-id})))
-    (let [descs surface-or-descs
-          item-errs (vec (keep check-descriptor descs))
-          primaries (count
-                     (filter (fn [d]
-                               (and (= :action (:kind d))
-                                    (= :primary
-                                       (:prominence d))))
-                             descs))]
-      (cond-> item-errs
-        (> primaries 1)
-        (conj {:code :ui/multiple-primaries
-               :count primaries})
-        (not= (count (keep :id descs))
-              (count (distinct (keep :id descs))))
-        (conj {:code :ui/duplicate-control-id})))))
+    (let [primary  (:primary surface-or-descs)
+          controls (vec (:controls surface-or-descs []))]
+      (cond-> controls primary (conj primary)))
+    (vec surface-or-descs)))
+
+(defn- unique-id-errors [descs]
+  (let [ids (keep :id descs)]
+    (if (not= (count ids) (count (distinct ids)))
+      [{:code :ui/duplicate-control-id}]
+      [])))
+
+(defn check-surface
+  "Boundary check only: renderers and observation laws call this;
+   constructors never do. Accepts a surface map (structural primary slot)
+   or a bare descriptor vector (legacy surfaces, counted). Empty vector = valid."
+  [surface-or-descs]
+  (let [all-descs (surface-controls surface-or-descs)
+        item-errs (vec (keep check-descriptor all-descs))
+        id-errs   (unique-id-errors all-descs)
+        slot-errs
+        (if (map? surface-or-descs)
+          (let [primary  (:primary surface-or-descs)
+                controls (:controls surface-or-descs [])]
+            (cond-> []
+              (and primary
+                   (not (and (= :action (:kind primary))
+                             (= :primary (:prominence primary)))))
+              (conj {:code :ui/primary-slot-not-primary :descriptor primary})
+
+              (some (fn [d] (and (= :action (:kind d))
+                                 (not (contains? #{:standard :quiet}
+                                                 (:prominence d :standard)))))
+                    controls)
+              (conj {:code :ui/primary-in-controls})))
+          (let [primaries (count (filter (fn [d]
+                                           (and (= :action (:kind d))
+                                                (= :primary (:prominence d))))
+                                         all-descs))]
+            (cond-> []
+              (> primaries 1)
+              (conj {:code :ui/multiple-primaries :count primaries}))))]
+    (-> item-errs (into slot-errs) (into id-errs))))
+
+(defn validate-surface
+  "Uniform Applicative Validated boundary over a surface or descriptor
+   vector: returns `[:valid surface-or-descs]` or `[:invalid errs]`."
+  [surface-or-descs]
+  (let [errs (check-surface surface-or-descs)]
+    (if (seq errs)
+      [:invalid errs]
+      [:valid surface-or-descs])))
 
 (defn valid-descriptors
-  "The subset renderers may draw; invalid ones become a
-   warning badge (see components/invalid-badge!), never a
-   thrown frame and never a puzzling live control."
+  "The subset renderers may draw; invalid ones become a warning badge,
+   never a thrown frame and never a puzzling live control."
   [descs]
-  (vec (filter (fn [d] (nil? (check-descriptor d))) descs)))
+  (vec (filter #(nil? (check-descriptor %)) descs)))
 
-;; ---------- constructors (never throw) ----------
-;; Constructors admit only their kind's fields; a wrong
-;; consequence/prominence/confirm is data check-descriptor
-;; reports, not an exception. Raw {:kind ...} literals
-;; outside this namespace are grep-banned.
+;; ---------- constructors (never throw; preserve unknown opts for validation) ----------
 
 (defn nav-tab
-  "Navigation descriptor: a mode, never an action. There is
-   no cmd parameter to pass."
+  "Navigation descriptor: a mode, never an action. There is no cmd parameter."
   [id label active?]
-  {:kind :mode :id id :label label
-   :active? (boolean active?)})
+  {:kind :mode :id id :label label :active? (boolean active?)})
 
 (defn- action*
   ([id label consequence cmd]
    (action* id label consequence cmd {}))
   ([id label consequence cmd opts]
+   ;; Merge opts verbatim (no silent select-keys stripping) so typos
+   ;; surface as :ui/unknown-keys at check-descriptor / validate-descriptor.
    (merge {:kind :action :id id :label label
            :consequence consequence :cmd cmd}
-          (select-keys opts [:prominence :price
-                             :disabled-reason :teach-key
-                             :confirm :micro-label]))))
+          opts)))
 
-(defn action [id label consequence cmd]
-  (action* id label consequence cmd))
-(defn benign [id label cmd] (action* id label :benign cmd))
-(defn state-changing [id label cmd]
-  (action* id label :state-changing cmd))
+(defn action
+  ([id label consequence cmd] (action* id label consequence cmd))
+  ([id label consequence cmd opts] (action* id label consequence cmd opts)))
+
+(defn benign
+  ([id label cmd] (action* id label :benign cmd))
+  ([id label cmd opts] (action* id label :benign cmd opts)))
+
+(defn state-changing
+  ([id label cmd] (action* id label :state-changing cmd))
+  ([id label cmd opts] (action* id label :state-changing cmd opts)))
+
 (defn state-changing-micro [id label cmd micro-label]
-  (action* id label :state-changing cmd
-           {:micro-label micro-label}))
+  (action* id label :state-changing cmd {:micro-label micro-label}))
+
 (defn destructive
-  "Confirm-gated, arm-and-relabel gravity. Fixed arity;
-   campaign-wiping gravity is destructive-modal."
-  [id label cmd]
-  (action* id label :destructive cmd
-           {:confirm :arm-relabel}))
-(defn destructive-modal [id label cmd]
-  (action* id label :destructive cmd {:confirm :modal}))
+  "Confirm-gated, arm-and-relabel gravity. Accepts optional trailing opts."
+  ([id label cmd] (action* id label :destructive cmd {:confirm :arm-relabel}))
+  ([id label cmd opts]
+   (action* id label :destructive cmd (merge {:confirm :arm-relabel} opts))))
+
+(defn destructive-modal
+  ([id label cmd] (action* id label :destructive cmd {:confirm :modal}))
+  ([id label cmd opts]
+   (action* id label :destructive cmd (merge {:confirm :modal} opts))))
+
 (defn destructive-modal-micro [id label cmd micro-label]
-  (action* id label :destructive cmd
-           {:confirm :modal :micro-label micro-label}))
+  (action* id label :destructive cmd {:confirm :modal :micro-label micro-label}))
+
 (defn disabled-action
   [id label consequence cmd disabled-reason]
-  (action* id label consequence cmd
-           {:disabled-reason disabled-reason}))
+  (action* id label consequence cmd {:disabled-reason disabled-reason}))
 
 (defn primary
-  "The one loud next action: an :action with
-   :prominence :primary, not a separate kind."
-  [id label consequence cmd]
-  (action* id label consequence cmd {:prominence :primary}))
+  "The one loud next action: an :action with :prominence :primary."
+  ([id label consequence cmd]
+   (action* id label consequence cmd {:prominence :primary}))
+  ([id label consequence cmd opts]
+   (action* id label consequence cmd (merge opts {:prominence :primary}))))
 
 (defn toggle [id label on? cmd]
-  {:kind :toggle :id id :label label
-   :on? (boolean on?) :cmd cmd})
+  {:kind :toggle :id id :label label :on? (boolean on?) :cmd cmd})
 
 (defn selection [id label options selected cmd]
   {:kind :selection :id id :label label
@@ -278,8 +425,7 @@
 
 (defn text-input
   ([id label value cmd]
-   {:kind :text-input :id id :label label
-    :value value :cmd cmd})
+   {:kind :text-input :id id :label label :value value :cmd cmd})
   ([id label value cmd locked-reason]
    (merge (text-input id label value cmd)
           {:locked? true :locked-reason locked-reason})))
@@ -289,91 +435,48 @@
    {:kind :bounded-numeric :id id :label label
     :value value :min min-v :max max-v :cmd cmd})
   ([id label value min-v max-v cmd step]
-   (merge (bounded-numeric id label value min-v max-v cmd)
-          {:step step})))
+   (merge (bounded-numeric id label value min-v max-v cmd) {:step step})))
 
 (defn disclosure
-  "Show/hide detail; :ui-key names the shell state slot, so
-   panes hold no ad-hoc atoms. No domain cmd exists."
+  "Show/hide detail; :ui-key names the shell state slot."
   [id label open? ui-key]
   {:kind :disclosure :id id :label label
    :open? (boolean open?) :ui-key ui-key})
 
 (defn display
   ([label] {:kind :display :label label})
-  ([id label tone]
-   {:kind :display :id id :label label :tone tone}))
+  ([id label tone] {:kind :display :id id :label label :tone tone}))
 
-;; ---------- simulation (observation laws 6-7) ----------
-;; Pure: what selecting this control would emit. Destructive
-;; actions NEVER simulate to a bare cmd -- one unconfirmed
-;; click yields a confirmation intent, mirroring danger-btn!.
-
-(defn clamp-bounded [desc next-val]
-  (max (:min desc) (min (:max desc) next-val)))
+;; ---------- data-directed simulation (zero `case`, total) ----------
 
 (defn simulate-select
-  "cmd that selecting desc with next-val would emit, nil for
-   no-op-on-current / disabled / display / disclosure, or
-   {:confirm-required mode :cmd cmd} for destructive."
+  "Pure & total: returns what selecting `desc` with `next-val` would emit,
+   nil for no-op / disabled / locked / display / disclosure / malformed, or
+   `{:confirm-required mode :cmd cmd}` for destructive actions."
   [desc next-val]
-  (case (:kind desc)
-    :action (cond (:disabled-reason desc) nil
-                  (= :destructive (:consequence desc))
-                  {:confirm-required
-                   (or (:confirm desc) :arm-relabel)
-                   :cmd (:cmd desc)}
-                  :else (:cmd desc))
-    :toggle (when (not= (boolean next-val) (:on? desc))
-              (:cmd desc))
-    :selection (when (and (contains? (set (:options desc))
-                                     next-val)
-                          (not= next-val (:selected desc)))
-                 (:cmd desc))
-    :bounded-numeric (let [v (clamp-bounded desc next-val)]
-                       (when (not= v (:value desc))
-                         {:cmd (:cmd desc) :value v}))
-    :text-input (when (and (not (:locked? desc))
-                           (not= next-val (:value desc)))
-                  {:cmd (:cmd desc) :value next-val})
-    nil))
+  (when (map? desc)
+    (when-let [sim (get-in control-specs [(:kind desc) :simulate])]
+      (sim desc next-val))))
 
 ;; ---------- destructive confirm state machine ----------
-;; Pure: armed is nil or {:id k :expires-at-ms ms} (shell
-;; app-state owns it; components only render). now-ms is
-;; passed explicitly -- no wall clock in the facade.
 
 (def confirm-window-ms 5000)
 
 (defn confirm-click
-  "Returns [armed' outcome], outcome :armed or :confirmed.
-   Only :confirmed may emit the command. Arming a different
-   id replaces; expiry re-arms."
+  "Pure State transition: returns `[armed' outcome]` (`:armed` or `:confirmed`).
+   Only `:confirmed` may emit the command. Arming a different id replaces;
+   expiry re-arms."
   [armed id now-ms]
   (if (and armed (= id (:id armed))
            (<= now-ms (:expires-at-ms armed)))
     [nil :confirmed]
-    [{:id id :expires-at-ms (+ now-ms confirm-window-ms)}
-     :armed]))
+    [{:id id :expires-at-ms (+ now-ms confirm-window-ms)} :armed]))
 
 (defn confirm-armed? [armed id now-ms]
   (boolean (and armed (= id (:id armed))
                 (<= now-ms (:expires-at-ms armed)))))
 
-
 ;; ---------- Dear ImGui boundary helpers ----------
-;; Corrections folded in at extraction: renderers bind :id
-;; into the label (label##id) so repeated visible labels do
-;; not collide in ImGui's ID stack and test-driver hooks can
-;; recover the visible label by stripping the suffix. Tabs
-;; carry no domain cmd: the renderer returns/emits the
-;; clicked tab :id as a UI-only mode switch, maps :active?
-;; to SetSelected only on transition, and pairs EndTabBar/
-;; EndTabItem ONLY when Begin returned true (conditional
-;; bracket; Begin/BeginChild are the unconditional pair).
-;; Modal confirm state lives in app-state and the shell root
-;; overlay opens/renders the popup at one ID-stack level --
-;; never OpenPopup inside a button PushID scope.
 
 (defn imgui-label
   "label##id for ImGui: visible label + stable ID seed."
@@ -383,29 +486,30 @@
     (:label desc)))
 
 (defn confirm-key
-  "Armed-confirm identity scoped by surface, so arming on
-   one pane cannot confirm a same-id action on another.
-   Shells also clear :confirm-armed on navigation."
+  "Armed-confirm identity scoped by surface."
   [surface-id action-id]
   [surface-id action-id])
 
 (defn text-draft-value
-  "Ephemeral draft wins while editing; domain value seeds
-   only when no draft exists. Drafts live in shell UI state
-   ([:ui :drafts id]), never in domain state per keystroke."
+  "Ephemeral draft wins while editing; domain value seeds only when no draft exists."
   [desc drafts]
   (let [d (get drafts (:id desc))]
     (if (some? d) d (:value desc))))
 
 (defn text-commit
-  "Pure commit decision for :text-input: emit cmd+value only
-   on deactivated-after-edit (Enter or blur) with a changed,
-   unlocked draft; Escape drops the draft (nil, no cmd)."
-  [desc draft deactivated-after-edit? escaped?]
-  (cond escaped? nil
-        (and deactivated-after-edit?
-             (not (:locked? desc))
-             (some? draft)
-             (not= draft (:value desc)))
-        {:cmd (:cmd desc) :value draft}
-        :else nil))
+  "Pure commit decision for `:text-input`:
+   - 3-arity (sum-type event tag): `event` is `:editing`, `:committed`, or `:escaped`
+     so the illegal `deactivated? && escaped?` state is unrepresentable.
+   - 4-arity (legacy compatibility): maps `(deactivated-after-edit?, escaped?)`
+     into the 3-arity event tag."
+  ([desc draft event]
+   (when (and (= :committed event)
+              (not (locked? desc))
+              (some? draft)
+              (not= draft (:value desc)))
+     {:cmd (:cmd desc) :value draft}))
+  ([desc draft deactivated-after-edit? escaped?]
+   (text-commit desc draft
+                (cond escaped?                :escaped
+                      deactivated-after-edit? :committed
+                      :else                   :editing))))

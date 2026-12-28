@@ -1,0 +1,46 @@
+(ns kit.rng-test
+  (:require [clojure.test :refer [deftest is run-tests testing]]
+            [kit.rng :as rng]))
+
+(deftest lcg-determinism-and-bounds-test
+  (testing "lcg-step is deterministic and matches glibc constants"
+    (is (= 12345 (rng/lcg-step 0)))
+    (is (= (rng/lcg-step 42) (rng/lcg-step 42)))
+    (let [[u s1] (rng/next-unit 42)]
+      (is (<= 0.0 u))
+      (is (< u 1.0))
+      (is (= s1 (rng/lcg-step 42))))))
+
+(deftest generator-combinators-test
+  (testing "gen-int stays within [lo hi] and is deterministic"
+    (let [[v1 s1] (rng/run-gen (rng/gen-int 1 20) 1337)
+          [v2 s2] (rng/run-gen (rng/gen-int 1 20) 1337)]
+      (is (= v1 v2))
+      (is (= s1 s2))
+      (is (<= 1 v1 20))))
+
+  (testing "gen-one-of handles empty and non-empty collections"
+    (is (= [nil 7] (rng/run-gen (rng/gen-one-of []) 7)))
+    (let [[x _] (rng/run-gen (rng/gen-one-of [:a :b :c]) 99)]
+      (is (contains? #{:a :b :c} x))))
+
+  (testing "gen-shuffle is a deterministic permutation"
+    (let [xs [1 2 3 4 5 6 7 8]
+          [p1 _] (rng/run-gen (rng/gen-shuffle xs) 42)
+          [p2 _] (rng/run-gen (rng/gen-shuffle xs) 42)]
+      (is (= p1 p2))
+      (is (= (set xs) (set p1)))
+      (is (= (count xs) (count p1)))))
+
+  (testing "gen-sequence threads state across generators"
+    (let [[vals _] (rng/run-gen (rng/gen-sequence [(rng/gen-int 1 6)
+                                                   (rng/gen-int 1 6)
+                                                   (rng/gen-int 1 6)])
+                                123)]
+      (is (= 3 (count vals)))
+      (is (every? #(<= 1 % 6) vals)))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.rng-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

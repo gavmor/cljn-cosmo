@@ -16,7 +16,7 @@ Write `app.edn` in your app repo:
 
 ```edn
 {:app/name "my-app"
- :kit/version "0.4.8"            ; the only version you state
+ :kit/version "0.4.9"            ; the only version you state
  :binaries
  [{:name "my-app" :kind :console :entry cli.core}
   {:name "my-studio" :kind :gui :entry studio.core
@@ -80,7 +80,7 @@ caller. No build machinery.
 
 ## Status
 
-Kit **v0.4.8** (slim APE build defaults — `-Os -fno-inline`, `-Oz -fno-rtti -fno-exceptions` UI vendor builds, `-DIMPLOT_CUSTOM_NUMERIC_TYPES=(double)`, unconditional `-Wl,--gc-sections`, `KIT_ARCH=x86_64|aarch64|fat` — plus `:resource-paths` DEFLATE `/zip/` bundling and `kit.resource`; v0.4.7: prebuilt emit prefers bundled host jank over mise env; v0.4.6: facade gate scans the app, not kit src; v0.4.5: fixes `:ui/test-driver` clean GUI build; v0.4.4: pure-jank libraries `kit.result`, `kit.time`, `kit.ui-components`, `kit.transport-sm`, `kit.net`; v0.4.3: `ImGuiListClipper` LIFO stack FFI — see KIT.md). CI-verified on Linux/macOS/Windows for rules-as-data, bom-propagator, depthcrawl-manager, and plumbline; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
+Kit **v0.4.9** (adds pure-jank `kit.edn`, `kit.color`, `kit.rng`, and confirm-armed destructive action support in `kit.ui-components/render-action!`; v0.4.8: slim APE build defaults — `-Os -fno-inline`, `-Oz -fno-rtti -fno-exceptions` UI vendor builds, `-DIMPLOT_CUSTOM_NUMERIC_TYPES=(double)`, unconditional `-Wl,--gc-sections`, `KIT_ARCH=x86_64|aarch64|fat` — plus `:resource-paths` DEFLATE `/zip/` bundling and `kit.resource`; v0.4.7: prebuilt emit prefers bundled host jank over mise env; v0.4.6: facade gate scans the app, not kit src; v0.4.5: fixes `:ui/test-driver` clean GUI build; v0.4.4: pure-jank libraries `kit.result`, `kit.time`, `kit.ui-components`, `kit.transport-sm`, `kit.net`; v0.4.3: `ImGuiListClipper` LIFO stack FFI — see KIT.md). CI-verified on Linux/macOS/Windows for rules-as-data, bom-propagator, depthcrawl-manager, and plumbline; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
 commit (upstream has no versioned releases yet; alpha, beta
 upcoming). Cosmopolitan 5.1.0 — macOS users need a current APE
 loader for its `cosmo_dlopen`.

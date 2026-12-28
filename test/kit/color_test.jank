@@ -1,0 +1,39 @@
+(ns kit.color-test
+  (:require [clojure.test :refer [deftest is run-tests testing]]
+            [kit.color :as col]))
+
+(defn- approx= [a b eps]
+  (let [d (- (double a) (double b))]
+    (<= (if (neg? d) (- d) d) eps)))
+
+(deftest hsv-rgb-roundtrip-and-contrast-test
+  (testing "hsv->rgb and rgb->hsv roundtrip"
+    (let [rgb (col/hsv->rgb 210.0 0.6 0.8)
+          [h s v] (col/rgb->hsv rgb)]
+      (is (approx= 210.0 h 1e-4))
+      (is (approx= 0.6 s 1e-4))
+      (is (approx= 0.8 v 1e-4))))
+
+  (testing "WCAG luminance and contrast ratio bounds"
+    (is (approx= 0.0 (col/luminance [0.0 0.0 0.0]) 1e-6))
+    (is (approx= 1.0 (col/luminance [1.0 1.0 1.0]) 1e-6))
+    (is (approx= 21.0 (col/contrast [1.0 1.0 1.0] [0.0 0.0 0.0]) 1e-3)))
+
+  (testing "ensure-contrast lifts dim text above floor"
+    (let [bg  [0.10 0.12 0.18]
+          fg  [0.25 0.28 0.35]
+          out (col/ensure-contrast fg bg 4.5)]
+      (is (>= (col/contrast out bg) 4.5))))
+
+  (testing "value-floor, invert-neutral, mix, and imgui-col"
+    (let [[_ _ v] (col/rgb->hsv (col/value-floor [0.2 0.2 0.3] 0.55))]
+      (is (approx= 0.55 v 1e-4)))
+    (is (approx= 0.8 (first (col/invert-neutral [0.2 0.2 0.2])) 1e-4))
+    (is (= [0.8 0.1 0.1] (col/invert-neutral [0.8 0.1 0.1])))
+    (is (= [0.5 0.5 0.5] (col/mix [0.0 0.0 0.0] [1.0 1.0 1.0] 0.5)))
+    (is (= 35 (:tab-selected col/imgui-col)))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.color-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

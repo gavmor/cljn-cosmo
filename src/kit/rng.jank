@@ -1,0 +1,86 @@
+(ns kit.rng
+  "Pure, deterministic seed-threaded LCG and State[RNG, A] generator combinators.
+   Zero hidden global state, zero JVM/C++ deps; safe for host-jank and APE builds.")
+
+(defn lcg-step
+  "One deterministic 31-bit glibc LCG step: seed -> next-seed in [0, 2^31)."
+  [seed]
+  (mod (+ (* 1103515245 (long seed)) 12345) 2147483648))
+
+(defn next-unit
+  "Advances `seed` and returns `[u next-seed]` with `u` in [0.0, 1.0)."
+  [seed]
+  (let [s' (lcg-step seed)]
+    [(/ (double s') 2147483648.0) s']))
+
+;; ---------- State[S, A] Combinators ----------
+
+(defn state-unit
+  "Lifts pure value `v` into State[S, A]: (fn [s] [v s])."
+  [v]
+  (fn [s] [v s]))
+
+(defn state-map
+  "Maps `f` over the result of stateful computation `ma`."
+  [ma f]
+  (fn [s]
+    (let [[v s'] (ma s)]
+      [(f v) s'])))
+
+(defn state-flat-map
+  "Sequences stateful computation `ma` into `(f v)`."
+  [ma f]
+  (fn [s]
+    (let [[v s'] (ma s)]
+      ((f v) s'))))
+
+;; ---------- Generator Combinators (State[RNG, A]) ----------
+
+(defn run-gen
+  "Executes generator `gen` against initial `seed`, returning `[value next-seed]`."
+  [gen seed]
+  (gen seed))
+
+(def gen-unit state-unit)
+
+(defn gen-map [f gen]
+  (state-map gen f))
+
+(def gen-flat-map state-flat-map)
+
+(defn gen-int
+  "Deterministic integer generator over inclusive range `[lo hi]`."
+  [lo hi]
+  (fn [seed]
+    (let [seed' (lcg-step seed)]
+      [(+ lo (mod seed' (inc (- hi lo)))) seed'])))
+
+(defn gen-one-of
+  "Selects one element uniformly from `coll` (returns nil on empty coll)."
+  [coll]
+  (let [v (vec coll)]
+    (if (empty? v)
+      (gen-unit nil)
+      (gen-map (fn [i] (nth v i))
+               (gen-int 0 (dec (count v)))))))
+
+(defn gen-shuffle
+  "Deterministic Fisher-Yates shuffle as a State[RNG, vec] generator."
+  [coll]
+  (fn [seed]
+    (loop [xs (vec coll) i (dec (count coll)) s seed]
+      (if (<= i 0)
+        [xs s]
+        (let [[j s'] ((gen-int 0 i) s)]
+          (recur (assoc xs i (nth xs j) j (nth xs i))
+                 (dec i) s'))))))
+
+(defn gen-sequence
+  "Traverses a sequence of generators into a generator producing a vector."
+  [gens]
+  (reduce (fn [acc gen]
+            (gen-flat-map acc
+                          (fn [xs]
+                            (gen-map (fn [x] (conj xs x)) gen))))
+          (gen-unit [])
+          gens))

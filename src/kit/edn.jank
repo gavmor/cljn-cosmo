@@ -1,0 +1,102 @@
+(ns kit.edn
+  "Safe EDN string & file I/O for ClojureNative (jank) and Cosmopolitan APEs.
+   Always disables `*read-eval*` and catches `jank::error_ref`, `std::exception`,
+   and `jank::runtime::object_ref` into structured `kit.result` values."
+  (:include "filesystem")
+  (:require [clojure.string :as str]
+            [kit.result :as r]))
+
+(defn read-str
+  "Safely parses an EDN string with `*read-eval*` disabled.
+   Returns `[:ok val]` or `[:err {:code :invalid-edn :field :edn :msg ...}]`."
+  [s]
+  (try
+    (r/ok (binding [*read-eval* false]
+            (read-string s)))
+    (catch cpp/jank.error_ref _
+      (r/err :invalid-edn :edn "Failed to parse EDN string"))
+    (catch cpp/std.exception _
+      (r/err :invalid-edn :edn "Failed to parse EDN string"))
+    (catch cpp/jank.runtime.object_ref _
+      (r/err :invalid-edn :edn "Failed to parse EDN string"))))
+
+(defn read-str!
+  "Safely parses an EDN string with `*read-eval*` disabled; throws `ex-info` on failure."
+  [s]
+  (let [res (read-str s)]
+    (if (r/ok? res)
+      (second res)
+      (throw (ex-info (or (:msg (second res)) "Failed to parse EDN string")
+                      {:error (second res)})))))
+
+(defn read-file
+  "Reads and safely parses an EDN file from disk.
+   Returns `[:ok val]` or `[:err {:code :io-error|:invalid-edn ...}]`."
+  [path]
+  (let [txt-res (try
+                  (r/ok (slurp path))
+                  (catch cpp/std.exception _
+                    (r/err :io-error :file (str "Failed to read file: " path)))
+                  (catch cpp/jank.runtime.object_ref _
+                    (r/err :io-error :file (str "Failed to read file: " path))))]
+    (r/rbind txt-res
+             (fn [txt]
+               (r/rmap-err (read-str txt)
+                           #(assoc % :msg (str "Failed to parse EDN file: " path)))))))
+
+(defn read-file!
+  "Reads and safely parses an EDN file; throws `ex-info` if unreadable or invalid."
+  [path]
+  (let [res (read-file path)]
+    (if (r/ok? res)
+      (second res)
+      (throw (ex-info (or (:msg (second res)) (str "EDN file error: " path))
+                      {:path path :error (second res)})))))
+
+(defn read-lines
+  "Reads non-blank newline-delimited EDN records from `path`.
+   Returns `[:ok [val ...]]` or `[:err {:code :io-error|:invalid-edn ...}]`."
+  [path]
+  (let [txt-res (try
+                  (r/ok (slurp path))
+                  (catch cpp/std.exception _
+                    (r/err :io-error :file (str "Failed to read file: " path)))
+                  (catch cpp/jank.runtime.object_ref _
+                    (r/err :io-error :file (str "Failed to read file: " path))))]
+    (r/rbind txt-res
+             (fn [txt]
+               (let [lines (remove str/blank? (str/split-lines txt))]
+                 (r/validate-all read-str lines))))))
+
+(defn read-lines-or-empty
+  "Reads newline-delimited EDN records from `path`, returning `[]` when missing or unreadable."
+  [path]
+  (r/reither (read-lines path) (constantly []) identity))
+
+(defn write-file!
+  "Serializes `value` as EDN to `path`, creating parent directories when needed.
+   Returns `[:ok path]` or `[:err {:code :io-error ...}]`."
+  [path value]
+  (try
+    (let [p      (cpp/std.filesystem.path. (str path))
+          parent (.parent_path p)]
+      (when-not (str/blank? (str (.generic_string parent)))
+        (cpp/std.filesystem.create_directories parent))
+      (spit path (pr-str value))
+      (r/ok path))
+    (catch cpp/std.exception _
+      (r/err :io-error :file (str "Failed to write EDN file: " path)))
+    (catch cpp/jank.runtime.object_ref _
+      (r/err :io-error :file (str "Failed to write EDN file: " path)))))
+
+(defn append-line!
+  "Appends `value` as a single EDN line to `path`.
+   Returns `[:ok path]` or `[:err {:code :io-error ...}]`."
+  [path value]
+  (try
+    (spit path (str (pr-str value) "\n") :append true)
+    (r/ok path)
+    (catch cpp/std.exception _
+      (r/err :io-error :file (str "Failed to append EDN line: " path)))
+    (catch cpp/jank.runtime.object_ref _
+      (r/err :io-error :file (str "Failed to append EDN line: " path)))))

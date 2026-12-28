@@ -182,21 +182,31 @@
 
 (defn render-selection!
   "Renders a `kit.ui-facade/selection` descriptor via searchable combo.
-   Returns `{:cmd ... :value str}` when a valid new option is picked, else nil."
+   Supports optional pure-data `:labels {opt-val \"Display Label\"}` map
+   (declarative Profunctor dimap) so domain values stay typed while displaying
+   human labels. Returns `{:cmd ... :value opt-val}` on change, else nil."
   ([desc] (render-selection! desc {}))
   ([desc {:keys [width]}]
    (with-valid-descriptor desc
      (fn [d]
        (when-let [w (resolve-width (or width (:width d)))]
          (set-next-item-width w))
-       (let [cur (str (:selected d))
-             csv (str/join "," (:options d))]
+       (let [labels-map (:labels d)
+             label-of   (fn [opt]
+                          (if labels-map
+                            (get labels-map opt (if (nil? opt) "None" (str opt)))
+                            (str opt)))
+             cur-opt    (:selected d)
+             cur-lbl    (label-of cur-opt)
+             opts       (:options d)
+             csv        (str/join "," (map label-of opts))]
          (if-let [disabled (:disabled-reason d)]
-           (with-disabled! disabled #(combo-search (facade/imgui-label d) cur csv))
-           (let [v' (combo-search (facade/imgui-label d) cur csv)]
-             (when (and (not= v' cur)
-                        (contains? (set (:options d)) v'))
-               {:cmd (:cmd d) :value v'}))))))))
+           (with-disabled! disabled #(combo-search (facade/imgui-label d) cur-lbl csv))
+           (let [chosen-lbl (combo-search (facade/imgui-label d) cur-lbl csv)]
+             (when (not= chosen-lbl cur-lbl)
+               (let [matched (first (filter #(= chosen-lbl (label-of %)) opts))]
+                 (when (contains? (set opts) matched)
+                   {:cmd (:cmd d) :value matched}))))))))))
 
 (defn render-bounded-numeric!
   "Renders a `kit.ui-facade/bounded-numeric` descriptor with clamped slider.
@@ -341,31 +351,34 @@
                {:cmd cmd-spec :value value})))))
 
 (defn- render-facade-action! [d ctx]
-  (let [emit!        (:emit! ctx)
-        confirm-atom (:confirm-atom ctx)
-        confirm-key  (or (:confirm-key ctx) :confirm-armed)]
-    (if confirm-atom
-      (when-let [cmd (render-action! d {:confirm-atom confirm-atom
-                                        :confirm-key  confirm-key})]
-        (when emit! (emit! cmd)))
-      ;; Stateless confirm-armed mode (from ctx map, emitting :ui/set)
-      (if (facade/destructive? d)
-        (let [now-ms (* 1000.0 (elapsed-seconds))
-              cid    (facade/confirm-key (:surface-id ctx :default) (:id d))
-              armed  (:confirm-armed ctx)
-              armed? (facade/confirm-armed? armed cid now-ms)
-              lbl    (if armed?
-                       (str "Confirm: " (:label d) "##" (name (:id d)))
-                       (facade/imgui-label d))]
-          (if-let [disabled (:disabled-reason d)]
-            (with-disabled! disabled #(button lbl))
-            (when (button-colored lbl 0.0 0.80 0.22 0.20)
-              (let [[armed' outcome] (facade/confirm-click armed cid now-ms)]
-                (when emit!
-                  (emit! {:cmd :ui/set :key confirm-key :value armed'})
-                  (when (= :confirmed outcome) (emit! (:cmd d))))))))
-        (when-let [cmd (render-action! d)]
-          (when emit! (emit! cmd)))))))
+  (if-let [styled (when-let [s (:style d)]
+                    (get-in ctx [:action-styles s]))]
+    (styled d ctx)
+    (let [emit!        (:emit! ctx)
+          confirm-atom (:confirm-atom ctx)
+          confirm-key  (or (:confirm-key ctx) :confirm-armed)]
+      (if confirm-atom
+        (when-let [cmd (render-action! d {:confirm-atom confirm-atom
+                                          :confirm-key  confirm-key})]
+          (when emit! (emit! cmd)))
+        ;; Stateless confirm-armed mode (from ctx map, emitting :ui/set)
+        (if (facade/destructive? d)
+          (let [now-ms (* 1000.0 (elapsed-seconds))
+                cid    (facade/confirm-key (:surface-id ctx :default) (:id d))
+                armed  (:confirm-armed ctx)
+                armed? (facade/confirm-armed? armed cid now-ms)
+                lbl    (if armed?
+                         (str "Confirm: " (:label d) "##" (name (:id d)))
+                         (facade/imgui-label d))]
+            (if-let [disabled (:disabled-reason d)]
+              (with-disabled! disabled #(button lbl))
+              (when (button-colored lbl 0.0 0.80 0.22 0.20)
+                (let [[armed' outcome] (facade/confirm-click armed cid now-ms)]
+                  (when emit!
+                    (emit! {:cmd :ui/set :key confirm-key :value armed'})
+                    (when (= :confirmed outcome) (emit! (:cmd d))))))))
+          (when-let [cmd (render-action! d)]
+            (when emit! (emit! cmd))))))))
 
 (def ^:private descriptor-renderers
   {:action

@@ -18,12 +18,23 @@
   [x]
   (and (vector? x) (pos? (count x)) (keyword? (nth x 0))))
 
+(defn facade-map?
+  "True when `x` is a `kit.ui-facade` descriptor (`:kind`) or surface (`:controls`)."
+  [x]
+  (and (map? x)
+       (or (contains? x :kind)
+           (contains? x :controls))))
+
 (defn split-attrs
-  "Peels an optional attribute map from a tagged node `[tag & body]` once
-   at the boundary, returning `[attrs children]`."
+  "Peels an optional layout attribute map from a tagged node `[tag & body]`
+   once at the boundary, returning `[attrs children]`. Never mistakes a
+   `kit.ui-facade` descriptor (`:kind`) or surface (`:controls`) map for
+   node attributes."
   [node]
   (let [n (count node)]
-    (if (and (> n 1) (map? (nth node 1)))
+    (if (and (> n 1)
+             (map? (nth node 1))
+             (not (facade-map? (nth node 1))))
       [(nth node 1) (if (> n 2) (subvec node 2) [])]
       [{} (if (> n 1) (subvec node 1) [])])))
 
@@ -134,3 +145,67 @@
        (interpret-seq ctx node))))
   ([node ctx handlers]
    (interpret node (assoc ctx :handlers handlers))))
+
+;; ---------- pure catamorphism (F-algebra fold) for headless analysis ----------
+
+(defn fold-tree
+  "True catamorphism over a unified Hiccup + `kit.ui-facade` tree.
+   `alg` is a non-recursive F-algebra map of pure functions:
+     :empty      (fn [] acc)                    ; nil / false
+     :leaf       (fn [x] acc)                   ; string / number
+     :descriptor (fn [desc] acc)                ; kit.ui-facade descriptor map
+     :surface    (fn [surf] acc)                ; kit.ui-facade/surface map
+     :node       (fn [tag attrs child-accs] acc) ; tagged vector [tag & body]
+     :seq        (fn [child-accs] acc)          ; sequential collection
+   Missing algebra keys default to nil."
+  [alg node]
+  (cond
+    (or (nil? node) (false? node))
+    (when-let [f (:empty alg)] (f))
+
+    (or (string? node) (number? node))
+    (when-let [f (:leaf alg)] (f node))
+
+    (map? node)
+    (if (contains? node :controls)
+      (when-let [f (:surface alg)] (f node))
+      (when-let [f (:descriptor alg)] (f node)))
+
+    (tagged-node? node)
+    (let [tag              (nth node 0)
+          [attrs children] (split-attrs node)
+          child-accs       (mapv (fn [c] (fold-tree alg c)) children)]
+      (when-let [f (:node alg)] (f tag attrs child-accs)))
+
+    (sequential? node)
+    (let [child-accs (mapv (fn [c] (fold-tree alg c)) node)]
+      (when-let [f (:seq alg)] (f child-accs)))
+
+    :else nil))
+
+(defn collect-descriptors
+  "Collects every `kit.ui-facade` descriptor map in `tree` (including those
+   inside `:primary` and `:controls` of embedded surfaces) in pre-order."
+  [tree]
+  (let [concat-all (fn [xs] (reduce into [] xs))]
+    (fold-tree {:empty      (fn [] [])
+                :leaf       (fn [_] [])
+                :descriptor (fn [d] [d])
+                :surface    (fn [s]
+                              (cond-> (vec (:controls s []))
+                                (:primary s) (conj (:primary s))))
+                :node       (fn [_ _ child-accs] (concat-all child-accs))
+                :seq        concat-all}
+               tree)))
+
+(defn collect-surfaces
+  "Collects every `kit.ui-facade/surface` map in `tree` in pre-order."
+  [tree]
+  (let [concat-all (fn [xs] (reduce into [] xs))]
+    (fold-tree {:empty      (fn [] [])
+                :leaf       (fn [_] [])
+                :descriptor (fn [_] [])
+                :surface    (fn [s] [s])
+                :node       (fn [_ _ child-accs] (concat-all child-accs))
+                :seq        concat-all}
+               tree)))

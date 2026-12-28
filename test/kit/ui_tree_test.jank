@@ -101,6 +101,33 @@
              @log))
       (is (= [{:cmd :go}] @emitted)))))
 
+(deftest fold-tree-catamorphism-test
+  (testing "fold-tree F-algebra counts nodes and collects descriptors/surfaces without custom walkers"
+    (let [d1   {:kind :action :id :a :label "A" :consequence :benign :cmd :a}
+          d2   {:kind :display :label "B"}
+          d3   {:kind :action :id :p :label "Go" :consequence :state-changing
+                :prominence :primary :cmd :go}
+          surf {:primary d3 :controls [d2]}
+          tree [:pane {:id "root"}
+                nil
+                false
+                "Title"
+                [:row d1 (list surf [:sep])]]
+          descs (tree/collect-descriptors tree)
+          surfs (tree/collect-surfaces tree)
+          node-count (tree/fold-tree
+                      {:empty      (fn [] 0)
+                       :leaf       (fn [_] 1)
+                       :descriptor (fn [_] 1)
+                       :surface    (fn [_] 1)
+                       :node       (fn [_ _ cs] (reduce + 1 cs))
+                       :seq        (fn [cs] (reduce + 0 cs))}
+                      tree)]
+      (is (= [{} [d1]] (tree/split-attrs [:row d1])))
+      (is (= [d1 d2 d3] descs))
+      (is (= [surf] surfs))
+      (is (= 6 node-count)))))
+
 (defn -main [& _]
   (let [{:keys [fail error]} (run-tests 'kit.ui-tree-test)]
     (when (pos? (+ (or fail 0) (or error 0)))

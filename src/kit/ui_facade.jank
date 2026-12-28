@@ -113,7 +113,7 @@
    :action
    {:required #{:kind :id :label :consequence :cmd}
     :optional #{:prominence :price :disabled-reason
-                :teach-key :confirm :micro-label :width}
+                :teach-key :confirm :micro-label :width :style}
     :forbidden #{:active? :on? :selected :open? :ui-key}
     :invariants
     [[{:code :ui/unknown-consequence
@@ -130,6 +130,9 @@
       (fn [d] (or (nil? (:confirm d))
                   (and (= :destructive (:consequence d))
                        (contains? closed-confirm-modes (:confirm d)))))]
+     [{:code :ui/invalid-style
+       :msg ":style must be a keyword when present"}
+      (fn [d] (or (nil? (:style d)) (keyword? (:style d))))]
      width-invariant]
     :simulate
     (fn [desc _next-val]
@@ -158,7 +161,7 @@
 
    :selection
    {:required #{:kind :id :label :options :selected :cmd}
-    :optional #{:teach-key :disabled-reason :width}
+    :optional #{:teach-key :disabled-reason :width :labels}
     :forbidden #{:price :consequence :active? :on?
                  :prominence :confirm}
     :invariants
@@ -166,6 +169,11 @@
        :msg ":selected must be in :options"}
       (fn [d] (and (sequential? (:options d))
                    (contains? (set (:options d)) (:selected d))))]
+     [{:code :ui/invalid-labels
+       :msg ":labels must be a map of option -> string label"}
+      (fn [d] (or (nil? (:labels d))
+                  (and (map? (:labels d))
+                       (every? string? (vals (:labels d))))))]
      [{:code :ui/silent-lock
        :msg ":disabled-reason must be a non-blank string"}
       (fn [d] (non-blank-or-nil? (:disabled-reason d)))]

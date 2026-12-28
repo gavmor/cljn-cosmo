@@ -111,7 +111,19 @@
       (is (= :ui/invalid-width
              (get-in (facade/check-descriptor bad-w) [:errors 0 :code])))
       (is (= :ui/silent-lock
-             (get-in (facade/check-descriptor blank-r) [:errors 0 :code])))))
+             (get-in (facade/check-descriptor blank-r) [:errors 0 :code]))))
+
+    (let [sel-lbl (assoc (facade/selection :f "Faction" [:atreides :harkonnen] :atreides {:cmd :f})
+                         :labels {:atreides "House Atreides" :harkonnen "House Harkonnen"})
+          bad-lbl (assoc sel-lbl :labels {:atreides 123})
+          styled  (facade/benign :esc "RUN CONFLICT" {:cmd :run} {:style :escalation})
+          bad-sty (facade/benign :esc "RUN CONFLICT" {:cmd :run} {:style "not-kw"})]
+      (is (nil? (facade/check-descriptor sel-lbl)))
+      (is (= :ui/invalid-labels
+             (get-in (facade/check-descriptor bad-lbl) [:errors 0 :code])))
+      (is (nil? (facade/check-descriptor styled)))
+      (is (= :ui/invalid-style
+             (get-in (facade/check-descriptor bad-sty) [:errors 0 :code])))))
 
   (testing "confirm-click state-machine laws (isolation, window, expiry, replacement)"
     (is (= [:header :rm] (facade/confirm-key :header :rm)))

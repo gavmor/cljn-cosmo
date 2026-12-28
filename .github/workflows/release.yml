@@ -265,12 +265,12 @@ jobs:
 
           Fat APE (x86_64 + aarch64). Linux verified in CI (GUI under
           Xvfb, 60 frames); Windows compiled in; macOS GUI is a stub."
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" portable-app.com jank-implot.com \
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" portable-app.com jank-implot.com \
               kit-dist/cljn-cosmo-kit-*.tar.gz kit-dist/kit-release.json \
               SHA256SUMS --clobber
           else
-            gh release create "$tag" portable-app.com jank-implot.com \
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" portable-app.com jank-implot.com \
               kit-dist/cljn-cosmo-kit-*.tar.gz kit-dist/kit-release.json \
               SHA256SUMS --title "$tag" --notes "$notes" --target "$GITHUB_SHA"
           fi

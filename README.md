@@ -59,7 +59,7 @@ Full contract: [KIT.md](KIT.md).
 - [depthcrawl-manager](https://github.com/gavmor/depthcrawl-manager) —
   TTRPG GM desktop tool: setting-agnostic pure engine, runtime-loaded
   EDN datasets, character creation, conflict resolution.
-- [sparcero-workbench](https://github.com/gavmor/sparcero-workbench) —
+- [plumbline](https://github.com/gavmor/plumbline) —
   CLI + Dear ImGui/ImPlot desktop workbench for Sparcero EU/UK
   MiFID II, US IEX, FX, and ISIN APIs.
 
@@ -80,7 +80,7 @@ caller. No build machinery.
 
 ## Status
 
-Kit **v0.4.8** (slim APE build defaults — `-Os -fno-inline`, `-Oz -fno-rtti -fno-exceptions` UI vendor builds, `-DIMPLOT_CUSTOM_NUMERIC_TYPES=(double)`, unconditional `-Wl,--gc-sections`, `KIT_ARCH=x86_64|aarch64|fat` — plus `:resource-paths` DEFLATE `/zip/` bundling and `kit.resource`; v0.4.7: prebuilt emit prefers bundled host jank over mise env; v0.4.6: facade gate scans the app, not kit src; v0.4.5: fixes `:ui/test-driver` clean GUI build; v0.4.4: pure-jank libraries `kit.result`, `kit.time`, `kit.ui-components`, `kit.transport-sm`, `kit.net`; v0.4.3: `ImGuiListClipper` LIFO stack FFI — see KIT.md). CI-verified on Linux/macOS/Windows for rules-as-data, bom-propagator, depthcrawl-manager, and sparcero-workbench; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
+Kit **v0.4.8** (slim APE build defaults — `-Os -fno-inline`, `-Oz -fno-rtti -fno-exceptions` UI vendor builds, `-DIMPLOT_CUSTOM_NUMERIC_TYPES=(double)`, unconditional `-Wl,--gc-sections`, `KIT_ARCH=x86_64|aarch64|fat` — plus `:resource-paths` DEFLATE `/zip/` bundling and `kit.resource`; v0.4.7: prebuilt emit prefers bundled host jank over mise env; v0.4.6: facade gate scans the app, not kit src; v0.4.5: fixes `:ui/test-driver` clean GUI build; v0.4.4: pure-jank libraries `kit.result`, `kit.time`, `kit.ui-components`, `kit.transport-sm`, `kit.net`; v0.4.3: `ImGuiListClipper` LIFO stack FFI — see KIT.md). CI-verified on Linux/macOS/Windows for rules-as-data, bom-propagator, depthcrawl-manager, and plumbline; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
 commit (upstream has no versioned releases yet; alpha, beta
 upcoming). Cosmopolitan 5.1.0 — macOS users need a current APE
 loader for its `cosmo_dlopen`.

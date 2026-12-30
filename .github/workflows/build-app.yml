@@ -135,7 +135,7 @@ jobs:
         run: |
           mkdir -p "$GITHUB_WORKSPACE/kit/target/tmp"
           find "$GITHUB_WORKSPACE/app/target" -name '*.o' \
-            ! -name 'gen_*' ! -name 'gui_main_*' ! -name 'plot_bridge_*' ! -name 'kit_test_driver*' \
+            ! -name 'gen_*' ! -name 'gui_main_*' ! -name 'plot_bridge_*' ! -name 'kit_test_driver*' ! -name 'imgui_te_bridge*' \
             -exec touch {} + 2>/dev/null || true
           args=(cosmo build "$GITHUB_WORKSPACE/app")
           if [[ "${{ inputs.source-build }}" == "true" ]]; then

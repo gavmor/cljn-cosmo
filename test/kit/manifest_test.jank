@@ -12,8 +12,8 @@
 
 (deftest manifest-version-and-capabilities-test
   (testing "kit version and capability-specs consistency"
-    (is (= "0.5.5" manifest/kit-version))
-    (is (= #{:ui/core :ui/plots :ui/nodes :ui/test-driver :ui/file-dialog}
+    (is (= "0.5.6" manifest/kit-version))
+    (is (= #{:ui/core :ui/plots :ui/nodes :ui/test-driver :ui/imgui-test-engine :ui/file-dialog}
            manifest/ui-capabilities))
     (is (= #{:net/http :data/json :media/image}
            manifest/shared-capabilities))

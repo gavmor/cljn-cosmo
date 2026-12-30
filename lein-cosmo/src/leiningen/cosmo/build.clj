@@ -384,23 +384,38 @@
         ui-opt (ui-opt-flags)
         load-fn (load-fn-name entry-ns)
         td? (has-cap? capabilities "ui/test-driver")
-        td-suffix (if td? "_td" "")
+        te? (has-cap? capabilities "ui/imgui-test-engine")
+        _ (when (and td? te?)
+            (throw (ex-info "Capabilities :ui/test-driver and :ui/imgui-test-engine are mutually exclusive (both implement IMGUI_ENABLE_TEST_ENGINE hooks)."
+                            {:code :kit/conflicting-capabilities})))
+        imgui-te? (or td? te?)
+        td-suffix (cond td? "_td" te? "_te" :else "")
+        te-defs (if te?
+                  ["-DKIT_UI_IMGUI_TEST_ENGINE"
+                   "-DIMGUI_ENABLE_TEST_ENGINE"
+                   "-DIMGUI_TEST_ENGINE_ENABLE_COROUTINE_STDTHREAD_IMPL=1"
+                   "-DIMGUI_TEST_ENGINE_ENABLE_CAPTURE=1"
+                   "-DIMGUI_STB_NAMESPACE=ImGuiTeStb"]
+                  [])
         cap-defs (cond-> []
                    (has-cap? capabilities "ui/plots") (conj "-DKIT_UI_PLOTS")
                    (has-cap? capabilities "ui/nodes") (conj "-DKIT_UI_NODES")
                    td? (into ["-DKIT_UI_TEST_DRIVER" "-DIMGUI_ENABLE_TEST_ENGINE"])
+                   te? (into te-defs)
                    (has-cap? capabilities "ui/file-dialog") (conj "-DKIT_UI_FILE_DIALOG")
                    (has-cap? capabilities "net/http") (conj "-DKIT_NET_HTTP")
                    (has-cap? capabilities "data/json") (conj "-DKIT_DATA_JSON")
-               (has-cap? capabilities "media/image") (conj "-DKIT_MEDIA_IMAGE"))
-        imgui-test-defs (if td? ["-DIMGUI_ENABLE_TEST_ENGINE"] [])
+                   (has-cap? capabilities "media/image") (conj "-DKIT_MEDIA_IMAGE"))
+        imgui-test-defs (if imgui-te? ["-DIMGUI_ENABLE_TEST_ENGINE"] [])
         implot-type-defs (if (seq (System/getenv "KIT_IMPLOT_ALL_TYPES"))
                            []
                            ["-DIMPLOT_CUSTOM_NUMERIC_TYPES=(double)"])
-        gui-includes (conj (mapv #(str "-I" (.getAbsolutePath (io/file gui %)))
-                                 ["sokol" "imgui" "implot" "imnodes" "imsearch" "imgui-knobs" "imgui-toggle" "imgui-file-dialog"])
-                           (str "-I" (.getAbsolutePath (io/file kit "cpp")))
-                           (str "-I" (.getAbsolutePath gen)))
+        gui-includes (cond-> (conj (mapv #(str "-I" (.getAbsolutePath (io/file gui %)))
+                                         ["sokol" "imgui" "implot" "imnodes" "imsearch" "imgui-knobs" "imgui-toggle" "imgui-file-dialog"])
+                                   (str "-I" (.getAbsolutePath (io/file kit "cpp")))
+                                   (str "-I" (.getAbsolutePath gen)))
+                       te? (conj (str "-I" (.getAbsolutePath (io/file gui "imgui-test-engine")))
+                                 (str "-I" (.getAbsolutePath (io/file gui "imgui-test-engine/imgui_test_engine")))))
         jank-includes (jank-include-flags kit cr)
         sokol-flags [(str "-I" (.getAbsolutePath (io/file gui "sokol")))
                      (str "-I" (.getAbsolutePath (io/file gui "imgui")))]
@@ -447,6 +462,24 @@
                             (concat gui-includes imgui-test-defs))]]
         (compile-tu! cxx false bdir ui-opt src obj extra [] false)
         (add-obj! obj)))
+    ;; Opt-in Dear ImGui Test Engine (ocornut/imgui_test_engine v1.91.5)
+    (when te?
+      (when-not (.isFile (io/file gui "imgui-test-engine/imgui_test_engine/imgui_te_engine.cpp"))
+        (fetch/fetch-test-engine! kit))
+      (let [te-srcs ["imgui-test-engine/imgui_test_engine/imgui_capture_tool.cpp"
+                     "imgui-test-engine/imgui_test_engine/imgui_te_context.cpp"
+                     "imgui-test-engine/imgui_test_engine/imgui_te_coroutine.cpp"
+                     "imgui-test-engine/imgui_test_engine/imgui_te_engine.cpp"
+                     "imgui-test-engine/imgui_test_engine/imgui_te_exporters.cpp"
+                     "imgui-test-engine/imgui_test_engine/imgui_te_perftool.cpp"
+                     "imgui-test-engine/imgui_test_engine/imgui_te_ui.cpp"
+                     "imgui-test-engine/imgui_test_engine/imgui_te_utils.cpp"]]
+        (doseq [rel te-srcs
+                :let [src (io/file gui rel)
+                      base (str/replace (.getName src) #"\.cpp$" "")
+                      obj (io/file bdir (str base ".o"))]]
+          (compile-tu! cxx false bdir ui-opt src obj (into gui-includes te-defs) [] false)
+          (add-obj! obj))))
     ;; Bridge + GUI main + shims
     (let [cap-slug (str/replace (str/join "_" capabilities) #"[,/]" "_")
           pb-obj (io/file bdir (str "plot_bridge_" cap-slug ".o"))
@@ -456,7 +489,7 @@
       (compile-tu! cxx false bdir ui-opt (io/file kit "cpp/plot_bridge.cpp") pb-obj
                    (into gui-includes cap-defs)
                    [(io/file kit "cpp/plot_bridge.hpp") (io/file kit "cpp/kit_test_driver.hpp")
-                    (io/file kit "cpp/window_activity.hpp")]
+                    (io/file kit "cpp/imgui_te_bridge.hpp") (io/file kit "cpp/window_activity.hpp")]
                    false)
       (add-obj! pb-obj)
       (when td?
@@ -467,14 +500,21 @@
                        [(io/file kit "cpp/kit_test_driver.hpp") (io/file kit "cpp/plot_bridge.hpp")
                         (io/file kit "cpp/window_activity.hpp")])
           (add-obj! td-obj)))
+      (when te?
+        (let [te-obj (io/file bdir "imgui_te_bridge.o")]
+          (compile-tu! cxx false bdir ui-opt (io/file kit "cpp/imgui_te_bridge.cpp") te-obj
+                       (into gui-includes cap-defs)
+                       [(io/file kit "cpp/imgui_te_bridge.hpp") (io/file kit "cpp/window_activity.hpp")]
+                       false)
+          (add-obj! te-obj)))
       (compile-tu! cxx false bdir opt (io/file kit "cpp/gui_main.cpp") gm-obj
                    (concat gui-includes jank-includes app-jank-defs cap-defs
                            [(str "-DJANK_GUI_ENTRY_NS=\"" entry-ns "\"")
                             (str "-DJANK_GUI_ENTRY_LOAD_FN=" load-fn)
                             "-include" (.getAbsolutePath (io/file kit "cpp/cosmo_shim.hpp"))])
                    [(io/file kit "cpp/plot_bridge.hpp") (io/file kit "cpp/kit_test_driver.hpp")
-                    (io/file kit "cpp/gui_bridge.hpp") (io/file kit "cpp/window_activity.hpp")
-                    (io/file gen "modules.inc")])
+                    (io/file kit "cpp/imgui_te_bridge.hpp") (io/file kit "cpp/gui_bridge.hpp")
+                    (io/file kit "cpp/window_activity.hpp") (io/file gen "modules.inc")])
       (add-obj! gm-obj)
       (compile-tu! cxx false bdir opt (io/file kit "cpp/open_memstream.cpp") om-obj
                    (concat jank-includes app-jank-defs ["-include" (.getAbsolutePath (io/file kit "cpp/cosmo_shim.hpp"))]) [])

@@ -1,0 +1,133 @@
+(ns kit.imgui-te
+  "Host-jank RPC client for Dear ImGui Test Engine (:ui/imgui-test-engine).
+   Drives a compiled cljn-cosmo GUI APE running with --test-engine over
+   line-delimited EDN stdio, executing real ocornut/imgui_test_engine
+   ImGuiTestContext operations on the engine's C++ coroutine thread.
+
+   Every primitive returns a tagged Result vector:
+     [:ok data]  |  [:err {:code kw :msg str}]
+
+   Works identically against both backends:
+     - :null (default): renderless --null-backend (fast, zero display/GPU)
+     - :xvfb: full OpenGL under xvfb-run + ImGuiCaptureContext PNG screenshots."
+  (:include "kit_test_driver_proc.hpp")
+  (:require [clojure.string :as str])
+  (:refer-global :rename {kit.test_proc.spawn      proc-spawn
+                          kit.test_proc.rpc        proc-rpc
+                          kit.test_proc.close_proc proc-close}))
+
+(defonce ^:private active-handle (atom nil))
+
+(defn- parse-edn-reply [s]
+  (try
+    (binding [*read-eval* false]
+      (let [v (read-string s)]
+        (if (and (vector? v) (contains? #{:ok :err} (first v)))
+          v
+          [:err {:code :protocol-error :msg (str "Unexpected test-engine reply: " s)}])))
+    (catch cpp/std.exception e
+      [:err {:code :protocol-error :msg (str "Failed to parse test-engine EDN: " s)}])))
+
+(defn- shell-quote [s]
+  (str "'" (str/replace (str s) "'" "'\"'\"'") "'"))
+
+(defn connect-process!
+  "Starts an external GUI APE built with :ui/imgui-test-engine in --test-engine
+   mode and attaches the active RPC session.
+   Options:
+     :binary   path to compiled GUI APE
+     :backend  :null (default) | :xvfb
+     :env      optional map of env var strings
+     :args     optional extra CLI args vector"
+  [{:keys [binary backend env args]
+    :or   {backend :null env {} args []}}]
+  (when @active-handle
+    (try (proc-close @active-handle) (catch cpp/std.exception _ nil))
+    (reset! active-handle nil))
+  (let [env' (cond-> (into {} env)
+               (= backend :null) (assoc "KIT_GUI_NULL" "1")
+               true              (assoc "KIT_TEST_ENGINE" "1"))
+        env-str (str/join " " (map (fn [[k v]] (str k "=" (shell-quote v))) env'))
+        cmd-args (concat [binary "--test-engine"]
+                         (when (= backend :null) ["--null-backend"])
+                         args)
+        bin-cmd (str/join " " (map shell-quote cmd-args))
+        full-cmd (if (= backend :xvfb)
+                   (str env-str " xvfb-run -a -s \"-screen 0 1280x800x24\" " bin-cmd)
+                   (str env-str " " bin-cmd))
+        hid (proc-spawn full-cmd)]
+    (if (pos? hid)
+      (do
+        (reset! active-handle hid)
+        [:ok {:handle hid :backend backend}])
+      [:err {:code :spawn-failed :msg (str "Failed to start test engine: " full-cmd)}])))
+
+(defn disconnect-process!
+  "Cleanly shuts down the active --test-engine subprocess."
+  ([] (disconnect-process! @active-handle))
+  ([hid]
+   (when (and hid (pos? hid))
+     (try (proc-rpc hid "[:quit]") (catch cpp/std.exception _ nil))
+     (let [rc (proc-close hid)]
+       (when (= hid @active-handle)
+         (reset! active-handle nil))
+       [:ok {:exit-code rc}]))))
+
+(defn- send-cmd! [cmd-vec]
+  (if-let [hid @active-handle]
+    (parse-edn-reply (proc-rpc hid (pr-str cmd-vec)))
+    [:err {:code :not-connected :msg "No active test-engine session; call connect-process! first"}]))
+
+;; ---------- ImGuiTestContext Primitives ----------
+
+(defn set-ref! [path] (send-cmd! [:set-ref (str path)]))
+(defn step! [n] (send-cmd! [:step (long n)]))
+(defn yield! [n] (send-cmd! [:yield (long n)]))
+(defn window-focus! [window] (send-cmd! [:window-focus (str window)]))
+(defn window-move! [window x y] (send-cmd! [:window-move (str window) (double x) (double y)]))
+(defn window-resize! [window w h] (send-cmd! [:window-resize (str window) (double w) (double h)]))
+
+(defn click! [path] (send-cmd! [:click (str path)]))
+(defn double-click! [path] (send-cmd! [:double-click (str path)]))
+(defn check! [path] (send-cmd! [:check (str path)]))
+(defn uncheck! [path] (send-cmd! [:uncheck (str path)]))
+(defn open! [path] (send-cmd! [:open (str path)]))
+(defn close! [path] (send-cmd! [:close (str path)]))
+(defn combo-click! [path] (send-cmd! [:combo-click (str path)]))
+(defn combo-select!
+  "Opens the combo at `combo-path` (works even inside child windows or with ##id)
+   and selects `option-label` from the focused combo popup (auto-scrolling if needed)."
+  [combo-path option-label]
+  (send-cmd! [:combo-select (str combo-path) (str option-label)]))
+(defn menu-click! [path] (send-cmd! [:menu-click (str path)]))
+(defn menu-check! [path] (send-cmd! [:menu-check (str path)]))
+(defn drag! [path dx dy] (send-cmd! [:drag (str path) (double dx) (double dy)]))
+(defn wheel!
+  "Scrolls mouse wheel vertically by `delta-y` over `path` (or viewport center if nil/\"\")."
+  [path delta-y]
+  (send-cmd! [:wheel (if (nil? path) "" (str path)) (double delta-y)]))
+(defn scroll-to-y! [window y] (send-cmd! [:scroll-to-y (str window) (double y)]))
+(defn scroll-to-item! [path] (send-cmd! [:scroll-to-item (str path)]))
+(defn key! [chord] (send-cmd! [:key (str chord)]))
+
+(defn input!
+  "Sets an input/slider/drag widget value using ImGuiTestContext::ItemInputValue.
+   Accepts either a string or a number."
+  [path val]
+  (send-cmd! [:input (str path) (if (number? val) (double val) (str val))]))
+
+(defn read-value
+  "Reads a numeric slider/drag/input value via ImGuiTestContext::ItemSelectAndReadValue."
+  [path]
+  (send-cmd! [:read-value (str path)]))
+
+(defn exists? [path] (send-cmd! [:exists (str path)]))
+(defn item-info [path] (send-cmd! [:item-info (str path)]))
+
+(defn gather-items
+  ([] (send-cmd! [:gather-items]))
+  ([path] (send-cmd! [:gather-items (str path)])))
+
+(defn visible-texts [] (send-cmd! [:visible-texts]))
+(defn screenshot! [path] (send-cmd! [:screenshot (str path)]))
+(defn screenshot-window! [window path] (send-cmd! [:screenshot-window (str window) (str path)]))

@@ -1,0 +1,96 @@
+(ns kit.imgui-te-smoke
+  "End-to-end prototype test driving a compiled cljn-cosmo GUI APE
+   (examples/app/core.jank built with :ui/imgui-test-engine) through
+   ocornut/imgui_test_engine (v1.91.5) via kit.imgui-te."
+  (:include "cstdlib")
+  (:require [clojure.string :as str]
+            [kit.imgui-te :as te]))
+
+(defn- getenv-str [k]
+  (let [p (cpp/std.getenv (str k))]
+    (when-not (nil? p)
+      (let [s (str p)]
+        (when-not (str/blank? s) s)))))
+
+(defn- ok! [res label]
+  (if (= :ok (first res))
+    (second res)
+    (throw (ex-info (str "FAIL [" label "]: " (pr-str res)) {:res res}))))
+
+(defn- run-suite! [bin backend shot-path]
+  (println (str "=== Running imgui_test_engine suite (" (name backend) ") against " bin " ==="))
+  (ok! (te/connect-process! {:binary bin :backend backend}) "connect")
+  (try
+    (ok! (te/set-ref! "jank + ImGui + ImPlot") "set-ref")
+
+    ;; 1. Gather items via ImGuiTestContext::GatherItems
+    (let [items (ok! (te/gather-items) "gather-items")
+          labels (set (map :label items))]
+      (println "  gathered items:" (count items) (sort (remove str/blank? labels)))
+      (when-not (contains? labels "colored button")
+        (throw (ex-info "Expected 'colored button' in GatherItems" {:labels labels})))
+      (when-not (contains? labels "amplitude")
+        (throw (ex-info "Expected 'amplitude' slider in GatherItems" {:labels labels}))))
+
+    ;; 2. Verify ItemInfo + ItemExists
+    (let [ex (ok! (te/exists? "colored button") "exists?")
+          info (ok! (te/item-info "colored button") "item-info")]
+      (when-not (:exists ex)
+        (throw (ex-info "Expected colored button to exist" {:ex ex})))
+      (println "  item-info colored button:" (select-keys info [:label :x :y :w :h])))
+
+    ;; 3. Click button via ImGuiTestContext::ItemClick
+    (ok! (te/click! "colored button") "click colored button")
+
+    ;; 4. Set double slider values via ItemInputValue (Ctrl+Click -> type -> Enter)
+    ;;    and read them back via ItemSelectAndReadValue!
+    (ok! (te/input! "amplitude" 1.75) "input amplitude=1.75")
+    (ok! (te/input! "frequency" 3.25) "input frequency=3.25")
+    (let [amp (ok! (te/read-value "amplitude") "read amplitude")
+          freq (ok! (te/read-value "frequency") "read frequency")]
+      (println "  read-back slider values:" amp freq)
+      (let [abs-diff (fn [a b] (let [d (- a b)] (if (< d 0.0) (- d) d)))]
+        (when (> (abs-diff (:value amp) 1.75) 0.02)
+          (throw (ex-info "Amplitude mismatch after ItemInputValue" {:got amp})))
+        (when (> (abs-diff (:value freq) 3.25) 0.02)
+          (throw (ex-info "Frequency mismatch after ItemInputValue" {:got freq})))))
+
+    ;; 5. Scroll virtualized 50,000-row ImGuiListClipper table deterministically with ScrollToY
+    (let [texts0 (mapv :label (ok! (te/visible-texts) "visible-texts before scroll"))]
+      (when-not (some #(= % "row 0") texts0)
+        (throw (ex-info "Expected 'row 0' visible before scroll" {:texts texts0})))
+      (ok! (te/scroll-to-y! "clipper-smoke" 2000.0) "scroll-to-y clipper-smoke")
+      (ok! (te/step! 2) "settle after scroll")
+      (let [texts1 (mapv :label (ok! (te/visible-texts) "visible-texts after scroll"))
+            rows (filterv #(str/starts-with? % "row ") texts1)]
+        (println "  clipper rows after ScrollToY(2000):" (take 5 rows))
+        (when (some #(= % "row 0") rows)
+          (throw (ex-info "Expected 'row 0' to be clipped out after ScrollToY" {:rows rows})))
+        (when (empty? rows)
+          (throw (ex-info "Expected scrolled rows to be visible" {:texts texts1})))))
+
+    ;; 6. Verify structured error recovery on missing item (session stays alive)
+    (let [miss (te/click! "DoesNotExist##missing")]
+      (when-not (= :err (first miss))
+        (throw (ex-info "Expected :err clicking missing item" {:miss miss})))
+      (println "  missing-item error recovered cleanly:" (get-in miss [1 :code]))
+      ;; Confirm session still works after an error!
+      (ok! (te/click! "colored button") "click after error recovery"))
+
+    ;; 7. Screenshot capture (returns :null-backend on :null, writes PNG on :xvfb)
+    (when shot-path
+      (let [res (te/screenshot-window! "jank + ImGui + ImPlot" shot-path)]
+        (if (= backend :xvfb)
+          (println "  captured window PNG:" (ok! res "screenshot-window"))
+          (when-not (= :null-backend (get-in res [1 :code]))
+            (throw (ex-info "Expected :null-backend error on null screenshot" {:res res}))))))
+
+    (println (str "PASS (" (name backend) ")"))
+    (finally
+      (te/disconnect-process!))))
+
+(defn -main [& _args]
+  (let [bin (or (getenv-str "KIT_TE_BIN") "./target/jank-implot-te.com")
+        bk  (keyword (or (getenv-str "KIT_TE_BACKEND") "null"))
+        shot (getenv-str "KIT_TE_SHOT")]
+    (run-suite! bin bk shot)))

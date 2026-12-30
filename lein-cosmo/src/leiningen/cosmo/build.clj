@@ -514,11 +514,13 @@
       (let [fd-obj (io/file bdir (str "imgui_file_dialog" td-suffix ".o"))
             fb-obj (io/file bdir (str "file_dialog_bridge" td-suffix ".o"))]
         ;; ImGuiFileDialog needs exceptions (regex filter catch) and a
-        ;; platform macro: compile-tu! passes -U__linux__, so re-define it
-        ;; (later -D wins) to select its POSIX dirent backend under cosmo.
+        ;; platform macro for its POSIX dirent backend: cosmo libc++
+        ;; __config #undefs __linux__ (verified 0.5.2 CI failure), and
+        ;; __FreeBSD__/__APPLE__ break libc++ locale headers, so use
+        ;; __OpenBSD__ -- IGFD's unix branch, libc++-tolerated, both arches.
         (compile-tu! cxx false bdir ui-opt
                      (io/file gui "imgui-file-dialog/ImGuiFileDialog.cpp") fd-obj
-                     (conj (into gui-includes imgui-test-defs) "-D__linux__=1")
+                     (conj (into gui-includes imgui-test-defs) "-D__OpenBSD__=1")
                      [] true)
         (add-obj! fd-obj)
         (compile-tu! cxx false bdir ui-opt

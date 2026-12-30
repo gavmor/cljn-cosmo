@@ -27,6 +27,9 @@
 #ifdef KIT_UI_PLOTS
 #include "implot.h"
 #endif
+#ifdef KIT_UI_IMWINDOW
+#include "imwindow_bridge.hpp"
+#endif
 #ifdef KIT_UI_TEST_DRIVER
 #include "kit_test_driver.hpp"
 #include <cosmo.h>
@@ -227,6 +230,9 @@ int run_null_backend_loop()
     std::printf("gui-null: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
   }
 
+#ifdef KIT_UI_IMWINDOW
+  imw::shutdown();
+#endif
   ImSearch::DestroyContext();
 #ifdef KIT_UI_NODES
   ImNodes::DestroyContext();
@@ -614,6 +620,9 @@ void cleanup_cb()
   {
     std::printf("gui: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
   }
+#ifdef KIT_UI_IMWINDOW
+  imw::shutdown();
+#endif
   ImSearch::DestroyContext();
 #ifdef KIT_UI_NODES
   ImNodes::DestroyContext();

@@ -1,0 +1,70 @@
+(ns kit.imwindow-logic-test
+  (:require [clojure.test :refer [deftest is run-tests testing]]
+            [kit.imwindow-logic :as logic]))
+
+(deftest enum-mapping-test
+  (testing "dock orientation keyword/int normalization"
+    (is (= 0 (logic/orientation->int :center)))
+    (is (= 1 (logic/orientation->int :top)))
+    (is (= 2 (logic/orientation->int :left)))
+    (is (= 3 (logic/orientation->int :right)))
+    (is (= 4 (logic/orientation->int :bottom)))
+    (is (= 0 (logic/orientation->int :unknown)))
+    (is (= 3 (logic/orientation->int 3)))
+    (is (= 0 (logic/orientation->int 99))))
+  (testing "window mode, toolbar side, tab color mode, and tab preset mappings"
+    (is (= 0 (logic/window-mode->int :normal)))
+    (is (= 1 (logic/window-mode->int :alone)))
+    (is (= 2 (logic/window-mode->int :placeholder)))
+    (is (= 0 (logic/toolbar-side->int :top)))
+    (is (= 1 (logic/toolbar-side->int :left)))
+    (is (= :title (logic/int->tab-color-mode (logic/tab-color-mode->int :title))))
+    (is (= :background (logic/int->tab-color-mode (logic/tab-color-mode->int :background))))
+    (is (= :custom (logic/int->tab-color-mode (logic/tab-color-mode->int :custom))))
+    (is (= 1 (logic/tab-preset->int :chrome)))
+    (is (= 2 (logic/tab-preset->int :square)))))
+
+(deftest config-normalization-and-presets-test
+  (testing "ratio and config clamping"
+    (is (= 0.05 (logic/clamp-ratio -1.0)))
+    (is (= 0.95 (logic/clamp-ratio 2.0)))
+    (is (= 0.5 (logic/clamp-ratio nil)))
+    (let [cfg (logic/normalize-config {:tab-color-mode :bogus
+                                       :separator-size 0
+                                       :drag-margin-ratio 5.0
+                                       :tab-overlap -10.0})]
+      (is (= :background (:tab-color-mode cfg)))
+      (is (= 1 (:separator-size cfg)))
+      (is (= 1.0 (:drag-margin-ratio cfg)))
+      (is (= 0.0 (:tab-overlap cfg)))))
+  (testing "apply-preset-to-config updates geometry fields"
+    (let [chrome (logic/apply-preset-to-config logic/default-config :chrome)
+          square (logic/apply-preset-to-config logic/default-config :square)]
+      (is (true? (:show-tab-shadows? chrome)))
+      (is (= 15.0 (:tab-slop-width chrome)))
+      (is (false? (:show-tab-shadows? square)))
+      (is (= 0.0 (:tab-slop-width square))))))
+
+(deftest slot-registry-and-layout-validation-test
+  (testing "slot-id-for assigns stable increasing IDs"
+    (let [[r1 id1] (logic/slot-id-for {:next-id 1 :key->id {} :id->key {}} :canvas)
+          [r2 id2] (logic/slot-id-for r1 :inspector)
+          [r3 id1b] (logic/slot-id-for r2 :canvas)]
+      (is (= 1 id1))
+      (is (= 2 id2))
+      (is (= 1 id1b))
+      (is (= :inspector (get-in r3 [:id->key 2])))))
+  (testing "validate-layout-spec accepts well-formed DAGs and catches errors"
+    (is (true? (:valid? (logic/validate-layout-spec
+                          [{:key :main :title "Main" :dock :center}
+                           {:key :side :title "Side" :dock-with :main :dock :left :ratio 0.25}]))))
+    (let [bad (logic/validate-layout-spec
+                [{:key :a :title "" :dock :bogus :dock-with :missing}
+                 {:key :a :title "Dup" :dock :center}])]
+      (is (false? (:valid? bad)))
+      (is (>= (count (:errors bad)) 4)))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'kit.imwindow-logic-test)]
+    (when (pos? (+ (or fail 0) (or error 0)))
+      (cpp/std.exit 1))))

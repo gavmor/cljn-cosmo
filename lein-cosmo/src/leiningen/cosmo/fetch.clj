@@ -31,7 +31,8 @@
     ["imsearch" "https://github.com/GuusKemperman/imsearch" "135611511230f58e2a85eef1a21c88be305dd892"]
     ["imgui-knobs" "https://github.com/altschuler/imgui-knobs" "6b4b5923129c1e8fa4cd30f8c59439643d44f22f"]
     ["imgui-toggle" "https://github.com/cmdwtf/imgui_toggle" "7c8898099a7ed84946dcaefd910e2ef983494fa1"]
-   ["imgui-file-dialog" "https://github.com/aiekick/ImGuiFileDialog" "ee77f190861193a995435c388682f1512f6fd29a"]]
+    ["imgui-file-dialog" "https://github.com/aiekick/ImGuiFileDialog" "ee77f190861193a995435c388682f1512f6fd29a"]
+    ["imwindow" "https://github.com/gavmor/ImWindow" "4af3ec111e08831f5b558a77038a4d175ad6a778"]]
    :net
    {:mbedtls-ver "3.6.8"
     :httplib {:url "https://raw.githubusercontent.com/yhirose/cpp-httplib/v0.72.0/httplib.h"

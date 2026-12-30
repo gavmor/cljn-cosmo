@@ -449,6 +449,7 @@ std::string execute_rpc_cmd(ImGuiTestContext *ctx, ParsedCmd const &cmd, bool &q
     else if (op == "menu-click") ctx->MenuClick(ref);
     else if (op == "menu-check") ctx->MenuCheck(ref);
     if (auto err = consume_te_error(ctx); !err.empty()) return err;
+    ctx->Yield(1);
     std::string out = "[:ok {:op :";
     out += op;
     out += " :path ";
@@ -487,6 +488,7 @@ std::string execute_rpc_cmd(ImGuiTestContext *ctx, ParsedCmd const &cmd, bool &q
       consume_te_error(ctx);
       return err;
     }
+    ctx->Yield(1);
     std::string out = "[:ok {:combo ";
     emit_escaped_str(out, combo_path);
     out += " :option ";
@@ -510,6 +512,7 @@ std::string execute_rpc_cmd(ImGuiTestContext *ctx, ParsedCmd const &cmd, bool &q
       return edn_err("invalid-command", "[:input \"path\" \"str-or-number\"] requires a path and string or numeric value");
     }
     if (auto err = consume_te_error(ctx); !err.empty()) return err;
+    ctx->Yield(1);
     std::string out = "[:ok {:input ";
     emit_escaped_str(out, cmd.str_args[0]);
     out += "}]";
@@ -537,6 +540,7 @@ std::string execute_rpc_cmd(ImGuiTestContext *ctx, ParsedCmd const &cmd, bool &q
     ctx->ItemDragWithDelta(cmd.str_args[0].c_str(),
                            ImVec2(static_cast<float>(cmd.num_args[0]), static_cast<float>(cmd.num_args[1])));
     if (auto err = consume_te_error(ctx); !err.empty()) return err;
+    ctx->Yield(1);
     return "[:ok {:dragged true}]";
   }
   if (op == "wheel")
@@ -555,16 +559,30 @@ std::string execute_rpc_cmd(ImGuiTestContext *ctx, ParsedCmd const &cmd, bool &q
     }
     ctx->MouseWheelY(static_cast<float>(cmd.num_args[0]));
     if (auto err = consume_te_error(ctx); !err.empty()) return err;
+    ctx->Yield(1);
     return "[:ok {:wheeled true}]";
   }
   if (op == "scroll-to-y")
   {
     if (cmd.str_args.size() != 1 || cmd.num_args.size() != 1)
       return edn_err("invalid-command", "[:scroll-to-y \"window\" y] requires 1 string and 1 numeric argument");
-    ImGuiTestItemInfo wi = ctx->WindowInfo(cmd.str_args[0].c_str(), ImGuiTestOpFlags_NoError);
-    ImGuiTestRef target = wi.Window ? ImGuiTestRef(wi.Window->ID) : ImGuiTestRef(cmd.str_args[0].c_str());
+    ImGuiTestRef target;
+    if (cmd.str_args[0].empty())
+    {
+      target = ctx->GetRef();
+    }
+    else if (ImGuiWindow *top = ImGui::FindWindowByName(cmd.str_args[0].c_str()))
+    {
+      target = ImGuiTestRef(top->ID);
+    }
+    else
+    {
+      ImGuiTestItemInfo wi = ctx->WindowInfo(cmd.str_args[0].c_str(), ImGuiTestOpFlags_NoError);
+      target = wi.Window ? ImGuiTestRef(wi.Window->ID) : ImGuiTestRef(cmd.str_args[0].c_str());
+    }
     ctx->ScrollToY(target, static_cast<float>(cmd.num_args[0]));
     if (auto err = consume_te_error(ctx); !err.empty()) return err;
+    ctx->Yield(1);
     return "[:ok {:scrolled true}]";
   }
   if (op == "scroll-to-item")
@@ -573,6 +591,7 @@ std::string execute_rpc_cmd(ImGuiTestContext *ctx, ParsedCmd const &cmd, bool &q
       return edn_err("invalid-command", "[:scroll-to-item \"path\"] requires 1 string argument");
     ctx->ScrollToItemY(cmd.str_args[0].c_str());
     if (auto err = consume_te_error(ctx); !err.empty()) return err;
+    ctx->Yield(1);
     return "[:ok {:scrolled true}]";
   }
   if (op == "key")
@@ -585,6 +604,7 @@ std::string execute_rpc_cmd(ImGuiTestContext *ctx, ParsedCmd const &cmd, bool &q
     ui::note_input_activity();
     ctx->KeyPress(kc);
     if (auto err = consume_te_error(ctx); !err.empty()) return err;
+    ctx->Yield(1);
     std::string out = "[:ok {:key ";
     emit_escaped_str(out, cmd.str_args[0]);
     out += "}]";

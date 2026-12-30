@@ -1469,6 +1469,12 @@ void image(long handle, double w, double h, std::string const &label)
   record_text_widget(label, "image", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
 #endif
 }
+#else
+void image(long, double w, double h, std::string const &label)
+{
+  note_ui_call("image", label);
+  ImGui::Dummy(ImVec2(static_cast<float>(w), static_cast<float>(h)));
+}
 #endif
 
 } // namespace ui

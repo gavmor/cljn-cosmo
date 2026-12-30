@@ -32,31 +32,33 @@
 (defn has-retired-keys?
   "True when `desc` is a map containing any retired legacy key
    (`:locked?`, `:locked-reason`, `:lock-reason`, `:confirm`) or bare
-   `:consequence :destructive`."
+   `:consequence :destructive`. O(1) with zero allocations."
   [desc]
   (and (map? desc)
        (or (= :destructive (:consequence desc))
-           (boolean (some #(contains? desc %) retired-descriptor-keys)))))
+           (contains? desc :locked?)
+           (contains? desc :locked-reason)
+           (contains? desc :lock-reason)
+           (contains? desc :confirm))))
 
 (defn assert-no-retired-keys!
   "Fails loudly with `ex-info` (`:code :ui/retired-legacy-keys`) if `desc`
    contains any retired legacy key (`:locked?`, `:locked-reason`,
    `:lock-reason`, `:confirm`) or bare `:consequence :destructive`.
-   Returns `desc` unchanged when clean."
+   Returns `desc` unchanged when clean (O(1), zero allocations on valid path)."
   [desc]
-  (when (map? desc)
+  (when (has-retired-keys? desc)
     (let [bad-keys  (retired-keys-in desc)
           bare-dest (= :destructive (:consequence desc))]
-      (when (or (seq bad-keys) bare-dest)
-        (throw (ex-info
-                (str "Retired ui-facade descriptor keys/values are not allowed"
-                     (when (seq bad-keys) (str " (keys: " bad-keys ")"))
-                     (when bare-dest
-                       " (:consequence :destructive must be [:destructive :arm-relabel | :modal])"))
-                {:code              :ui/retired-legacy-keys
-                 :keys              bad-keys
-                 :bare-destructive? bare-dest
-                 :descriptor        desc})))))
+      (throw (ex-info
+              (str "Retired ui-facade descriptor keys/values are not allowed"
+                   (when (seq bad-keys) (str " (keys: " bad-keys ")"))
+                   (when bare-dest
+                     " (:consequence :destructive must be [:destructive :arm-relabel | :modal])"))
+              {:code              :ui/retired-legacy-keys
+               :keys              bad-keys
+               :bare-destructive? bare-dest
+               :descriptor        desc}))))
   desc)
 
 ;; ---------- sum-type accessors ----------
@@ -315,6 +317,24 @@
   (if-let [err (check-descriptor desc)]
     [:invalid [err]]
     [:valid desc]))
+
+(defn guard-descriptor-render
+  "Render-path boundary gate for `kit.ui-components`:
+   - When `validate?` is truthy: runs full `check-descriptor`, degrading to
+     `(on-invalid err)` on error or calling `(render-fn desc)` when valid.
+   - When `validate?` is falsy (default 60 Hz path): runs O(1) zero-allocation
+     `assert-no-retired-keys!` so hand-built literal maps carrying retired v0.4
+     keys (`:locked?`, `:locked-reason`, `:lock-reason`, `:confirm`, or bare
+     `:consequence :destructive`) fail loudly instead of rendering enabled or
+     unconfirmed, then calls `(render-fn desc)`."
+  [desc validate? on-invalid render-fn]
+  (if validate?
+    (if-let [err (check-descriptor desc)]
+      (on-invalid err)
+      (render-fn desc))
+    (do
+      (assert-no-retired-keys! desc)
+      (render-fn desc))))
 
 (defn surface
   "Structural primary slot: a surface has exactly one `:primary` slot

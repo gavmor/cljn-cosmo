@@ -11,7 +11,7 @@
 (def pins
   {:clojurenative
    {:repo "https://github.com/clojurenative/clojurenative.git"
-    :rev "1341afcda5fd97815d4f0ee6c17a46f4b10536b5"
+    :rev "046a4a0cdb4563c480b637bd56388d1627440bee"
     :submodules ["compiler+runtime/third-party/bdwgc"
                  "compiler+runtime/third-party/folly"
                  "compiler+runtime/third-party/immer"

@@ -40,7 +40,11 @@ void file_dialog_open(std::string const &key, std::string const &title,
                       std::string const &initial_path, bool save)
 {
   IGFD::FileDialogConfig config;
+  // DisableCreateDirectoryButton: IGFD's unix create-dir shells out
+  // via std::system("mkdir -p \"...\"") -- quoting hazard, and no
+  // mkdir -p semantics on a Windows host under Cosmopolitan.
   config.flags = ImGuiFileDialogFlags_Modal |
+                 ImGuiFileDialogFlags_DisableCreateDirectoryButton |
                  ImGuiFileDialogFlags_CaseInsensitiveExtentionFiltering |
                  (save ? ImGuiFileDialogFlags_ConfirmOverwrite
                        : ImGuiFileDialogFlags_ReadOnlyFileNameField);

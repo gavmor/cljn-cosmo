@@ -30,18 +30,52 @@
         (is (= :ui/unknown-keys
                (get-in (facade/check-descriptor typo) [:errors 0 :code])))))
 
-    (testing "imgui-label binding and destructive confirmation (legacy & sum-type)"
-      (is (= "Remove##remove-2"
-             (facade/imgui-label (facade/destructive :remove-2 "Remove" {}))))
-      (is (= {:confirm-required :arm-relabel :cmd {:x 1}}
-             (facade/simulate-select
-              (facade/destructive :rm "Remove" {:x 1}) nil)))
-      (let [sum-d (facade/action :wipe "Wipe" [:destructive :modal] {:cmd :wipe})]
+    (testing "imgui-label binding and destructive tagged sum-type enforcement"
+      (let [arm-d   (facade/destructive :remove-2 "Remove" {:x 1})
+            modal-d (facade/destructive-modal :wipe "Wipe" {:cmd :wipe})
+            micro-d (facade/destructive-modal-micro :purge "Purge" {:cmd :purge} "irreversible")
+            dis-d   (facade/disabled-action :del "Delete" [:destructive :modal] {:cmd :del} "Protected")
+            sum-d   (facade/action :wipe2 "Wipe" [:destructive :modal] {:cmd :wipe})]
+        (is (= "Remove##remove-2" (facade/imgui-label arm-d)))
+        (is (= [:destructive :arm-relabel] (:consequence arm-d)))
+        (is (not (contains? arm-d :confirm)))
+        (is (nil? (facade/check-descriptor arm-d)))
+        (is (= {:confirm-required :arm-relabel :cmd {:x 1}}
+               (facade/simulate-select arm-d nil)))
+        (is (= [:destructive :modal] (:consequence modal-d)))
+        (is (not (contains? modal-d :confirm)))
+        (is (nil? (facade/check-descriptor modal-d)))
+        (is (nil? (facade/check-descriptor micro-d)))
+        (is (= [:destructive :modal] (:consequence micro-d)))
+        (is (nil? (facade/check-descriptor dis-d)))
+        (is (nil? (facade/simulate-select dis-d nil)))
         (is (nil? (facade/check-descriptor sum-d)))
         (is (true? (facade/destructive? sum-d)))
         (is (= :modal (facade/confirm-mode sum-d)))
         (is (= {:confirm-required :modal :cmd {:cmd :wipe}}
                (facade/simulate-select sum-d nil)))))
+
+    (testing "rejection of bare :destructive, unknown confirm modes, and legacy :confirm key"
+      (let [bare-d    (facade/action :rm "Remove" :destructive {:cmd :rm})
+            legacy-c  (facade/action :rm "Remove" :destructive {:cmd :rm} {:confirm :modal})
+            extra-c   (facade/destructive :rm "Remove" {:cmd :rm} {:confirm :arm-relabel})
+            bad-mode  (facade/action :rm "Remove" [:destructive :bogus] {:cmd :rm})
+            prim-dest (facade/primary :nuke "Nuke" [:destructive :arm-relabel] {:cmd :nuke})]
+        (is (false? (facade/destructive? bare-d)))
+        (is (nil? (facade/confirm-mode bare-d)))
+        (is (nil? (facade/simulate-select bare-d nil)))
+        (is (= [:ui/unknown-consequence]
+               (mapv :code (:errors (facade/check-descriptor bare-d)))))
+        (is (= #{:ui/unknown-keys :ui/unknown-consequence}
+               (set (map :code (:errors (facade/check-descriptor legacy-c))))))
+        (is (= [:ui/unknown-keys]
+               (mapv :code (:errors (facade/check-descriptor extra-c)))))
+        (is (= [:confirm]
+               (get-in (facade/check-descriptor extra-c) [:errors 0 :keys])))
+        (is (= [:ui/unknown-consequence]
+               (mapv :code (:errors (facade/check-descriptor bad-mode)))))
+        (is (= [:ui/destructive-primary]
+               (mapv :code (:errors (facade/check-descriptor prim-dest)))))))
 
     (testing "surface primary slot discipline and uniform validate-surface"
       (let [bad-s  (facade/surface nil [(facade/primary :a "A" :benign {})])
@@ -75,43 +109,79 @@
     (is (nil? (facade/simulate-select {:kind :bounded-numeric :min nil :max 8 :value 5} 6)))
     (is (nil? (facade/simulate-select nil :anything))))
 
-  (testing "text-input draft, lock sum-type, and 3-arity + 4-arity commit semantics"
+  (testing "text-input draft, :disabled-reason lock, and 3-arity event-tag commit semantics"
     (let [inp    (facade/text-input :n "Name" "a" {})
-          locked (assoc (facade/text-input :n "Name" "a" {}) :lock-reason "Sealed")]
+          locked (facade/text-input :n "Name" "a" {} "Sealed")]
+      (is (= "Sealed" (:disabled-reason locked)))
+      (is (not (contains? locked :locked?)))
+      (is (not (contains? locked :locked-reason)))
       (is (nil? (facade/check-descriptor locked)))
       (is (true? (facade/locked? locked)))
       (is (= "Sealed" (facade/lock-reason locked)))
       (is (nil? (facade/simulate-select locked "b")))
       (is (nil? (facade/text-commit locked "b" :committed)))
-      ;; 3-arity sum-type event tag
+      ;; 3-arity sum-type event tag (:editing | :committed | :escaped)
       (is (nil? (facade/text-commit inp "b" :editing)))
       (is (= {:cmd {} :value "b"} (facade/text-commit inp "b" :committed)))
       (is (nil? (facade/text-commit inp "b" :escaped)))
-      ;; 4-arity backwards-compatible delegation
-      (is (nil? (facade/text-commit inp "b" false false)))
-      (is (= {:cmd {} :value "b"} (facade/text-commit inp "b" true false)))
-      (is (nil? (facade/text-commit inp "b" true true)))
+      (is (nil? (facade/text-commit inp "a" :committed)))
       (is (= "draft" (facade/text-draft-value inp {:n "draft"})))))
 
-  (testing "uniform :disabled-reason and :width invariants across interactive kinds"
-    (let [tog-dis (assoc (facade/toggle :t "Flag" false {:cmd :t})
+  (testing "rejection of legacy :locked?, :locked-reason, and :lock-reason keys"
+    (let [inp-base (facade/text-input :n "Name" "a" {})
+          num-base (facade/bounded-numeric :s "S" 6 4 8 {})
+          leg-bool (assoc inp-base :locked? true :locked-reason "Old")
+          leg-key  (assoc inp-base :lock-reason "Old")
+          num-leg  (assoc num-base :locked? true :locked-reason "Old")
+          num-key  (assoc num-base :lock-reason "Old")]
+      (is (false? (facade/locked? leg-bool)))
+      (is (nil? (facade/lock-reason leg-bool)))
+      (is (false? (facade/locked? leg-key)))
+      (is (nil? (facade/lock-reason leg-key)))
+      (is (= :ui/unknown-keys
+             (get-in (facade/check-descriptor leg-bool) [:errors 0 :code])))
+      (is (= :ui/unknown-keys
+             (get-in (facade/check-descriptor leg-key) [:errors 0 :code])))
+      (is (= :ui/unknown-keys
+             (get-in (facade/check-descriptor num-leg) [:errors 0 :code])))
+      (is (= :ui/unknown-keys
+             (get-in (facade/check-descriptor num-key) [:errors 0 :code])))))
+
+  (testing "uniform :disabled-reason and :width invariants across all 5 interactive kinds"
+    (let [act-dis (facade/disabled-action :a "Act" :benign {:cmd :a} "Unavailable")
+          tog-dis (assoc (facade/toggle :t "Flag" false {:cmd :t})
                          :disabled-reason "Locked" :width :auto)
           sel-dis (assoc (facade/selection :s "Pick" ["A" "B"] "A" {:cmd :s})
                          :disabled-reason "Read-only" :width 220.0)
           inp-dis (assoc (facade/text-input :i "Name" "Paul" {:cmd :i})
                          :disabled-reason "Sealed" :width :fill)
+          num-dis (assoc (facade/bounded-numeric :n "Num" 5 0 10 {:cmd :n})
+                         :disabled-reason "Fixed" :width 180.0)
           bad-w   (assoc (facade/benign :b "Go" {:cmd :go}) :width -10)
-          blank-r (assoc (facade/toggle :t "Flag" false {:cmd :t}) :disabled-reason "   ")]
+          blank-a (facade/disabled-action :a "Act" :benign {:cmd :a} "   ")
+          blank-t (assoc (facade/toggle :t "Flag" false {:cmd :t}) :disabled-reason "   ")
+          blank-i (facade/text-input :i "Name" "Paul" {:cmd :i} "")
+          blank-n (assoc (facade/bounded-numeric :n "Num" 5 0 10 {:cmd :n}) :disabled-reason " ")]
+      (is (nil? (facade/check-descriptor act-dis)))
       (is (nil? (facade/check-descriptor tog-dis)))
       (is (nil? (facade/check-descriptor sel-dis)))
       (is (nil? (facade/check-descriptor inp-dis)))
+      (is (nil? (facade/check-descriptor num-dis)))
+      (is (nil? (facade/simulate-select act-dis nil)))
       (is (nil? (facade/simulate-select tog-dis true)))
       (is (nil? (facade/simulate-select sel-dis "B")))
       (is (nil? (facade/simulate-select inp-dis "Leto")))
+      (is (nil? (facade/simulate-select num-dis 8)))
       (is (= :ui/invalid-width
              (get-in (facade/check-descriptor bad-w) [:errors 0 :code])))
       (is (= :ui/silent-lock
-             (get-in (facade/check-descriptor blank-r) [:errors 0 :code]))))
+             (get-in (facade/check-descriptor blank-a) [:errors 0 :code])))
+      (is (= :ui/silent-lock
+             (get-in (facade/check-descriptor blank-t) [:errors 0 :code])))
+      (is (= :ui/silent-lock
+             (get-in (facade/check-descriptor blank-i) [:errors 0 :code])))
+      (is (= :ui/silent-lock
+             (get-in (facade/check-descriptor blank-n) [:errors 0 :code]))))
 
     (let [sel-lbl (assoc (facade/selection :f "Faction" [:atreides :harkonnen] :atreides {:cmd :f})
                          :labels {:atreides "House Atreides" :harkonnen "House Harkonnen"})

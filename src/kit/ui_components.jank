@@ -65,6 +65,23 @@
 
 ;; ---------- Shared Boundary HOFs & Brackets ----------
 
+(defonce validate-frames?
+  (atom false))
+
+(defn set-validate-frames!
+  "Enables or disables per-frame descriptor/surface validation (default `false`
+   so 60Hz release frames pay zero runtime validation overhead). Per-call
+   `(:validate? ctx)` overrides this flag when non-nil."
+  [on?]
+  (reset! validate-frames? (boolean on?)))
+
+(defn- should-validate?
+  [ctx]
+  (let [override (when (map? ctx) (:validate? ctx))]
+    (if (some? override)
+      (boolean override)
+      @validate-frames?)))
+
 (defn invalid-badge!
   "Renders a non-crashing diagnostic badge when a descriptor fails facade checks."
   [err]
@@ -73,11 +90,18 @@
   nil)
 
 (defn- with-valid-descriptor
-  "Validates `desc` once at the boundary; renders `invalid-badge!` on error or calls `render-fn`."
-  [desc render-fn]
-  (if-let [err (facade/check-descriptor desc)]
-    (invalid-badge! err)
-    (render-fn desc)))
+  "When frame validation is enabled (`(:validate? ctx)` or `@validate-frames?`),
+   validates `desc` at the boundary and degrades invalid descriptors to
+   `invalid-badge!`. Otherwise calls `(render-fn desc)` directly with zero
+   validation overhead."
+  ([desc render-fn]
+   (with-valid-descriptor desc nil render-fn))
+  ([desc ctx render-fn]
+   (if (should-validate? ctx)
+     (if-let [err (facade/check-descriptor desc)]
+       (invalid-badge! err)
+       (render-fn desc))
+     (render-fn desc))))
 
 (defn- with-conditional-scope!
   "Conditional Dear ImGui Bracket: pairs `end-fn` in `finally` only when `open?` is truthy."
@@ -104,22 +128,24 @@
 (defn nav-tab-bar!
   "Renders a vector of `kit.ui-facade/nav-tab` (:mode) descriptors.
    Returns the clicked tab `:id` on transition (never a domain `:cmd`), or nil."
-  [bar-id tabs sync-id]
-  (with-conditional-scope! (begin-tab-bar bar-id) #(end-tab-bar) nil
-    (fn []
-      (reduce
-       (fn [switched d]
-         (or (with-valid-descriptor d
-               (fn [{:keys [id active?] :as valid}]
-                 (with-conditional-scope!
-                   (begin-tab-item (facade/imgui-label valid) (= sync-id id))
-                   #(end-tab-item)
-                   switched
-                   (fn []
-                     (if (and (nil? sync-id) (not active?)) id switched)))))
-             switched))
-       nil
-       tabs))))
+  ([bar-id tabs sync-id]
+   (nav-tab-bar! bar-id tabs sync-id nil))
+  ([bar-id tabs sync-id ctx]
+   (with-conditional-scope! (begin-tab-bar bar-id) #(end-tab-bar) nil
+     (fn []
+       (reduce
+        (fn [switched d]
+          (or (with-valid-descriptor d ctx
+                (fn [{:keys [id active?] :as valid}]
+                  (with-conditional-scope!
+                    (begin-tab-item (facade/imgui-label valid) (= sync-id id))
+                    #(end-tab-item)
+                    switched
+                    (fn []
+                      (if (and (nil? sync-id) (not active?)) id switched)))))
+              switched))
+        nil
+        tabs)))))
 
 (defn- resolve-width [w]
   (cond
@@ -135,11 +161,13 @@
      :color         [r g b] override (defaults to accent blue for :primary)
      :confirm-atom  atom holding shell state map for 2-step destructive confirmation
      :confirm-key   key in `:confirm-atom` (default `:confirm-armed`)
-   Returns `(:cmd desc)` when clicked (and confirmed if `:destructive` with `:confirm-atom`), else nil."
+     :validate?     optional per-call validation override
+   Returns `(:cmd desc)` when clicked (and confirmed if destructive with `:confirm-atom`), else nil."
   ([desc] (render-action! desc {}))
   ([desc {:keys [width color confirm-atom confirm-key]
-          :or   {confirm-key :confirm-armed}}]
-   (with-valid-descriptor desc
+          :or   {confirm-key :confirm-armed}
+          :as   opts}]
+   (with-valid-descriptor desc opts
      (fn [d]
        (let [w            (resolve-width (or width (:width d)))
              destructive? (and confirm-atom (facade/destructive? d))
@@ -170,15 +198,16 @@
 (defn render-toggle!
   "Renders a `kit.ui-facade/toggle` descriptor.
    Returns `{:cmd ... :value bool}` on change, else nil."
-  [desc]
-  (with-valid-descriptor desc
-    (fn [d]
-      (let [cur (boolean (:on? d))]
-        (if-let [disabled (:disabled-reason d)]
-          (with-disabled! disabled #(checkbox (facade/imgui-label d) cur))
-          (let [v' (checkbox (facade/imgui-label d) cur)]
-            (when (not= v' cur)
-              {:cmd (:cmd d) :value v'})))))))
+  ([desc] (render-toggle! desc {}))
+  ([desc opts]
+   (with-valid-descriptor desc opts
+     (fn [d]
+       (let [cur (boolean (:on? d))]
+         (if-let [disabled (:disabled-reason d)]
+           (with-disabled! disabled #(checkbox (facade/imgui-label d) cur))
+           (let [v' (checkbox (facade/imgui-label d) cur)]
+             (when (not= v' cur)
+               {:cmd (:cmd d) :value v'}))))))))
 
 (defn render-selection!
   "Renders a `kit.ui-facade/selection` descriptor via searchable combo.
@@ -186,8 +215,8 @@
    (declarative Profunctor dimap) so domain values stay typed while displaying
    human labels. Returns `{:cmd ... :value opt-val}` on change, else nil."
   ([desc] (render-selection! desc {}))
-  ([desc {:keys [width]}]
-   (with-valid-descriptor desc
+  ([desc {:keys [width] :as opts}]
+   (with-valid-descriptor desc opts
      (fn [d]
        (when-let [w (resolve-width (or width (:width d)))]
          (set-next-item-width w))
@@ -212,13 +241,13 @@
   "Renders a `kit.ui-facade/bounded-numeric` descriptor with clamped slider.
    Returns `{:cmd ... :value double}` on change, else nil."
   ([desc] (render-bounded-numeric! desc {}))
-  ([desc {:keys [width]}]
-   (with-valid-descriptor desc
+  ([desc {:keys [width] :as opts}]
+   (with-valid-descriptor desc opts
      (fn [d]
        (when-let [w (resolve-width (or width (:width d)))]
          (set-next-item-width w))
-       (if (facade/locked? d)
-         (with-disabled! (facade/lock-reason d)
+       (if-let [disabled (:disabled-reason d)]
+         (with-disabled! disabled
            #(slider-double (facade/imgui-label d)
                            (double (:value d))
                            (double (:min d))
@@ -236,14 +265,14 @@
   "Renders a `kit.ui-facade/text-input` descriptor.
    Returns `{:cmd ... :value str :deactivated? bool}` when unlocked, else nil."
   ([desc] (render-text-input! desc {}))
-  ([desc {:keys [width]}]
-   (with-valid-descriptor desc
+  ([desc {:keys [width] :as opts}]
+   (with-valid-descriptor desc opts
      (fn [d]
        (let [lbl (facade/imgui-label d)]
          (when-let [w (resolve-width (or width (:width d)))]
            (set-next-item-width w))
-         (if (facade/locked? d)
-           (with-disabled! (facade/lock-reason d)
+         (if-let [disabled (:disabled-reason d)]
+           (with-disabled! disabled
              #(input-text lbl (str (:value d))))
            {:cmd          (:cmd d)
             :value        (input-text lbl (str (:value d)))
@@ -348,7 +377,7 @@
 
 (defn- emit-value-cmd! [ctx cmd-spec value]
   (when-let [emit! (:emit! ctx)]
-    (let [resolved (tree/resolve-cmd cmd-spec value (:cmd-resolvers ctx))]
+    (let [resolved (tree/resolve-cmd cmd-spec value)]
       (emit! (if (some? resolved)
                resolved
                {:cmd cmd-spec :value value})))))
@@ -375,7 +404,8 @@
           confirm-key  (or (:confirm-key ctx) :confirm-armed)]
       (if confirm-atom
         (when-let [cmd (render-action! d {:confirm-atom confirm-atom
-                                          :confirm-key  confirm-key})]
+                                          :confirm-key  confirm-key
+                                          :validate?    false})]
           (when emit! (emit! cmd)))
         ;; Stateless confirm-armed mode (from ctx map, emitting :ui/set)
         (if (facade/destructive? d)
@@ -393,7 +423,7 @@
                   (when emit!
                     (emit! {:cmd :ui/set :key confirm-key :value armed'})
                     (when (= :confirmed outcome) (emit! (:cmd d))))))))
-          (when-let [cmd (render-action! d)]
+          (when-let [cmd (render-action! d {:validate? false})]
             (when emit! (emit! cmd))))))))
 
 (def ^:private descriptor-renderers
@@ -402,22 +432,22 @@
 
    :toggle
    (fn [d ctx]
-     (when-let [{:keys [cmd value]} (render-toggle! d)]
+     (when-let [{:keys [cmd value]} (render-toggle! d {:validate? false})]
        (emit-value-cmd! ctx cmd value)))
 
    :selection
    (fn [d ctx]
-     (when-let [{:keys [cmd value]} (render-selection! d {:width (:width ctx)})]
+     (when-let [{:keys [cmd value]} (render-selection! d {:width (:width ctx) :validate? false})]
        (emit-value-cmd! ctx cmd value)))
 
    :bounded-numeric
    (fn [d ctx]
-     (when-let [{:keys [cmd value]} (render-bounded-numeric! d {:width (:width ctx)})]
+     (when-let [{:keys [cmd value]} (render-bounded-numeric! d {:width (:width ctx) :validate? false})]
        (emit-value-cmd! ctx cmd value)))
 
    :text-input
    (fn [d ctx]
-     (when-let [{:keys [cmd value deactivated?]} (render-text-input! d {:width (:width ctx)})]
+     (when-let [{:keys [cmd value deactivated?]} (render-text-input! d {:width (:width ctx) :validate? false})]
        (when (and deactivated? (not= value (:value d)))
          (emit-value-cmd! ctx cmd value))))
 
@@ -433,20 +463,23 @@
      (render-text-node! {:tone (or (:tone d) :default)} [(:label d)] ctx))})
 
 (defn render-facade-descriptor!
-  "Validates a `kit.ui-facade` map via `check-descriptor` and renders it
-   through the kit's ImGui widget or `invalid-badge!` on contract failure."
+  "Renders a `kit.ui-facade` descriptor map through the kit's ImGui widget.
+   When frame validation is enabled (`(:validate? ctx)` or `@validate-frames?`),
+   validates via `check-descriptor` and degrades to `invalid-badge!` on error."
   [desc _children ctx]
-  (with-valid-descriptor desc
+  (with-valid-descriptor desc ctx
     (fn [d]
       (if-let [f (get descriptor-renderers (:kind d))]
         (f d ctx)
         (invalid-badge! {:code :ui/unrendered-kind :kind (:kind d)})))))
 
 (defn render-surface!
-  "Validates a `kit.ui-facade/surface` map via `check-surface` and renders
-   its `:primary` slot + `:controls`."
+  "Renders a `kit.ui-facade/surface` map's `:primary` slot + `:controls`.
+   When frame validation is enabled (`(:validate? ctx)` or `@validate-frames?`),
+   validates via `check-surface` and degrades to `invalid-badge!` on error."
   [surf _children ctx]
-  (let [errs (facade/check-surface surf)]
+  (let [errs (when (should-validate? ctx)
+               (facade/check-surface surf))]
     (if (seq errs)
       (loop [rem errs]
         (when (seq rem)
@@ -538,7 +571,7 @@
                    (let [bar-id  (or (:id attrs) "mode-tabs")
                          tabs    (or (:tabs attrs) (tree/flatten-nodes children))
                          sync-id (:sync-id attrs)]
-                     (when-let [id (nav-tab-bar! bar-id tabs sync-id)]
+                     (when-let [id (nav-tab-bar! bar-id tabs sync-id ctx)]
                        (when-let [emit! (:emit! ctx)]
                          (emit! {:cmd :view :view id})))))
 
@@ -568,11 +601,10 @@
 (defn render!
   "Interprets a unified layout + `kit.ui-facade` UI tree against Dear ImGui.
    Arities:
-     (render! tree ctx)        — Service Handle map `{:emit! ... :handlers ... :confirm-armed ...}`
+     (render! tree ctx)        — Service Handle map `{:emit! ... :handlers ... :confirm-armed ... :validate? ...}`
                                  (defaults `:handlers` to `default-handlers`)
      (render! tree emit!)      — Convenience wrapper binding `emit!` with `default-handlers`
-     (render! tree emit! opts) — `opts` may supply `:handlers` or `:extra-renderers`,
-                                 `:extra-cmd-resolvers`, and `:ctx`"
+     (render! tree emit! opts) — `opts` may supply `:handlers` or `:extra-renderers` and `:ctx`"
   ([tree ctx-or-emit]
    (if (map? ctx-or-emit)
      (when tree
@@ -580,14 +612,13 @@
              full-ctx (assoc ctx-or-emit :handlers handlers)]
          (tree/interpret tree full-ctx)))
      (render! tree ctx-or-emit {})))
-  ([tree emit! {:keys [handlers extra-renderers extra-cmd-resolvers ctx]}]
+  ([tree emit! {:keys [handlers extra-renderers ctx]}]
    (when tree
      (let [merged   (cond
                       handlers        handlers
                       extra-renderers (merge default-handlers extra-renderers)
                       :else           default-handlers)
-           full-ctx (merge {:emit!         emit!
-                            :handlers      merged
-                            :cmd-resolvers extra-cmd-resolvers}
+           full-ctx (merge {:emit!    emit!
+                            :handlers merged}
                            ctx)]
        (tree/interpret tree full-ctx)))))

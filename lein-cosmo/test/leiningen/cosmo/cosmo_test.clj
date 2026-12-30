@@ -246,15 +246,18 @@
           (spit (io/file src "legacy_pane.jank")
                 (str "(ns studio.legacy-pane)\n"
                      "(defn draw! [xs] (doseq [x xs] (ui.text (str x))))\n"))
-          ;; Path 1 pure view: mentions banned forms only in docstring/comments -> must PASS
+          ;; Path 1 pure view: mentions banned forms only in docstring/comments,
+          ;; and uses closures + for/doseq/case -> must PASS
           (spit (io/file src "views.jank")
                 (str "(ns studio.views\n"
-                     "  \"Pure Path 1 view: zero plot_bridge.hpp / (:include ...) / ui.text,\n"
-                     "   zero (for ...) / (case ...) / (doseq ...), zero :cmd (fn [v] v).\"\n"
+                     "  \"Pure Path 1 view: zero plot_bridge.hpp / (:include ...) / ui.text.\"\n"
                      "  (:require [kit.ui-facade :as facade]))\n"
                      ";; (:include \"plot_bridge.hpp\") (ui.button \"nope\")\n"
                      "(defn view-main [s]\n"
-                     "  [:row (facade/benign :go \"Go\" [:ui/set :go])\n"
+                     "  (doseq [x (:log s)] x)\n"
+                     "  [:row (facade/benign :go \"Go\" {:cmd (fn [v] v) :on-change #(inc %)})\n"
+                     "        (case (:mode s) :a \"A\" \"B\")\n"
+                     "        (vec (for [p (:pts s)] [:text (str p)]))\n"
                      "        [:app/plot {:pts (:pts s)}]])\n"))
           (spit (io/file tmp ".ui-facade-panes") "# Path 2 pane\nsrc/studio/legacy_pane.jank\n")
           (spit (io/file tmp ".ui-facade-views") "# Path 1 pure view\nsrc/studio/views.jank\n")
@@ -269,23 +272,24 @@
             (is (false? (:ok? res)))
             (is (= #{:raw-widget-in-pane} (set (map :rule (:violations res))))))
 
-          ;; Restore Path 2 pane, then inject all 4 Path 1 violations into views.jank
+          ;; Restore Path 2 pane, then inject architectural violations alongside
+          ;; allowed closures and for/doseq/case into views.jank
           (spit (io/file src "legacy_pane.jank")
                 "(ns studio.legacy-pane)\n(defn draw! [] (ui.text \"ok\"))\n")
           (spit (io/file src "views.jank")
                 (str "(ns studio.views\n"
                      "  (:include \"plot_bridge.hpp\"))\n"
-                     "(defn bad [xs]\n"
+                     "(defn bad [xs k]\n"
                      "  (ui.text \"oops\")\n"
                      "  (for [x xs] x)\n"
-                     "  {:cmd (fn [v] v)})\n"))
+                     "  (doseq [x xs] x)\n"
+                     "  (case k :a 1 2)\n"
+                     "  {:kind :action :cmd (fn [v] v) :on-change #(inc %)})\n"))
           (let [res (ui-facade/check-dir tmp "src")
                 rules (set (map :rule (:violations res)))]
             (is (false? (:ok? res)))
-            (is (contains? rules :native-interop-in-view))
-            (is (contains? rules :raw-ui-in-view))
-            (is (contains? rules :bloat-macro-in-view))
-            (is (contains? rules :cmd-closure-in-view))))
+            (is (= #{:native-interop-in-view :raw-ui-in-view :raw-descriptor-literal}
+                   rules))))
         (finally
           (cache/delete-recursively! tmp))))))
 

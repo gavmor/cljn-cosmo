@@ -7,7 +7,9 @@
 #include "imsearch.h"
 #ifdef KIT_MEDIA_IMAGE
 #include "image_bridge.hpp"
+#include "sokol_app.h" // must precede sokol_imgui.h
 #include "sokol_gfx.h"
+#include "util/sokol_imgui.h" // simgui_make_image / simgui_imtextureid
 #endif
 #include "imgui-knobs.h"
 #include "imgui_toggle.h"
@@ -1444,13 +1446,18 @@ void image(long handle, double w, double h, std::string const &label)
 #endif
     return;
   }
-  struct Tex { sg_image img{}; unsigned long long gen = 0; int w = 0, h = 0; };
+  // sokol_imgui does not take a raw sg_image id as ImTextureID: it
+  // encodes an image+sampler pair in a simgui_image_t, converted via
+  // simgui_imtextureid(). Casting sg_image.id directly rendered every
+  // ui.image white (invalid handle -> fallback texture).
+  struct Tex { sg_image img{}; simgui_image_t sim{}; unsigned long long gen = 0; int w = 0, h = 0; };
   static std::map<long, Tex> textures;
   Tex &tex = textures[handle];
   int iw = static_cast<int>(image::width(handle));
   int ih = static_cast<int>(image::height(handle));
   if (tex.gen != image::generation(handle) || tex.w != iw || tex.h != ih)
   {
+    if (tex.sim.id) simgui_destroy_image(tex.sim);
     if (tex.img.id) sg_destroy_image(tex.img);
     sg_image_desc desc{};
     desc.width = iw;
@@ -1459,11 +1466,14 @@ void image(long handle, double w, double h, std::string const &label)
     desc.data.subimage[0][0].ptr = image::pixels(handle);
     desc.data.subimage[0][0].size = static_cast<size_t>(iw) * ih * 4;
     tex.img = sg_make_image(&desc);
+    simgui_image_desc_t sim_desc{};
+    sim_desc.image = tex.img; // zero sampler -> builtin linear sampler
+    tex.sim = simgui_make_image(&sim_desc);
     tex.gen = image::generation(handle);
     tex.w = iw;
     tex.h = ih;
   }
-  ImGui::Image(static_cast<ImTextureID>(tex.img.id),
+  ImGui::Image(static_cast<ImTextureID>(simgui_imtextureid(tex.sim)),
                ImVec2(static_cast<float>(w), static_cast<float>(h)));
 #ifdef KIT_UI_TEST_DRIVER
   ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();

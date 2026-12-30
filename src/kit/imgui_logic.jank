@@ -1,0 +1,207 @@
+(ns kit.imgui-logic
+  "100% pure, zero-C++, headless-testable UI interaction logic backing `kit.imgui`.
+
+   Holds only the small amount of stateful/normalization logic that genuinely
+   benefits from pure unit tests without a GUI or ImGui context:
+     - 2-step arm-relabel destructive confirmation (`confirm-click`,
+       `confirm-armed?`, `confirm-label`)
+     - Width hint resolution (`resolve-width`)
+     - Total bounded numeric clamping (`clamp-numeric`)
+     - Combo option normalization & label/value lookup (`normalize-options`,
+       `options->csv`, `label-for-value`, `value-for-label`)
+     - Dear ImGui `label##id` formatting (`imgui-label`)"
+  (:require [clojure.string :as str]))
+
+;; ---------- ImGui label & ID formatting ----------
+
+(defn id->str
+  "Converts a widget ID (keyword, symbol, string, number, etc.) to a stable
+   string token. Returns nil for nil or blank strings."
+  [id]
+  (cond
+    (nil? id) nil
+    (keyword? id) (if (namespace id)
+                    (str (namespace id) "/" (name id))
+                    (name id))
+    (symbol? id) (if (namespace id)
+                   (str (namespace id) "/" (name id))
+                   (name id))
+    (string? id) (when-not (str/blank? id) id)
+    :else (str id)))
+
+(defn imgui-label
+  "Formats a Dear ImGui `label##id` string so the visible label and widget ID
+   seed remain decoupled.
+   - `(imgui-label label)`    -> `(str (or label \"\"))`
+   - `(imgui-label label id)` -> `\"<label>##<id>\"` when `id` is non-nil/non-blank."
+  ([label]
+   (str (or label "")))
+  ([label id]
+   (let [vis (str (or label ""))
+         tok (id->str id)]
+     (if tok
+       (str vis "##" tok)
+       vis))))
+
+;; ---------- 2-step arm-relabel destructive confirmation ----------
+
+(def default-confirm-window-ms
+  "Default confirmation arming timeout in milliseconds (4 seconds)."
+  4000)
+
+(defn- valid-number? [x]
+  (and (number? x) (<= x x)))
+
+(defn confirm-armed?
+  "Returns true iff `armed` is currently armed for `id` at `now-ms`
+   (i.e. matching `:id` and `now-ms <= :expires-at-ms`)."
+  [armed id now-ms]
+  (boolean
+   (and (map? armed)
+        (some? id)
+        (= id (:id armed))
+        (valid-number? now-ms)
+        (valid-number? (:expires-at-ms armed))
+        (<= now-ms (:expires-at-ms armed)))))
+
+(defn confirm-click
+  "Pure 2-step confirmation state transition returning `[armed' outcome]`
+   where `outcome` is `:armed` or `:confirmed`.
+   - First click (or expired / different id) arms `id` for `window-ms`
+     (default `default-confirm-window-ms`, 4000ms) and returns `:armed`.
+   - Second click on the same `id` before expiry clears armed state and
+     returns `[nil :confirmed]`."
+  ([armed id now-ms]
+   (confirm-click armed id now-ms default-confirm-window-ms))
+  ([armed id now-ms window-ms]
+   (if (confirm-armed? armed id now-ms)
+     [nil :confirmed]
+     (let [win (if (and (valid-number? window-ms) (pos? window-ms))
+                 window-ms
+                 default-confirm-window-ms)
+           t   (if (valid-number? now-ms) now-ms 0)]
+       [{:id id :expires-at-ms (+ t win)} :armed]))))
+
+(defn confirm-label
+  "Formats the visible label for a 2-step destructive button: prepends `prefix`
+   (default `\"Confirm: \"`) when `armed?` is truthy."
+  ([label armed?]
+   (confirm-label label armed? "Confirm: "))
+  ([label armed? prefix]
+   (let [base (str (or label ""))]
+     (if armed?
+       (str (or prefix "Confirm: ") base)
+       base))))
+
+;; ---------- Width resolution ----------
+
+(defn resolve-width
+  "Resolves a layout width hint for Dear ImGui:
+     `:fill`           -> -1.0 (full available content width)
+     `:auto` / nil     -> nil  (ImGui default auto sizing)
+     positive number   -> `(double w)`
+     invalid / <= 0    -> nil"
+  [w]
+  (cond
+    (= :fill w) -1.0
+    (or (nil? w) (= :auto w)) nil
+    (and (valid-number? w) (pos? w)) (double w)
+    :else nil))
+
+;; ---------- Total bounded numeric clamping ----------
+
+(defn clamp-numeric
+  "Total bounded numeric clamp: returns `v` clamped to `[lo, hi]` as a double,
+   or `nil` if any argument is non-numeric / NaN or `lo > hi`."
+  [v lo hi]
+  (when (and (valid-number? v)
+             (valid-number? lo)
+             (valid-number? hi)
+             (<= lo hi))
+    (double (max lo (min hi v)))))
+
+;; ---------- Combo option normalization ----------
+
+(defn- default-option-label [opt]
+  (cond
+    (nil? opt) "None"
+    (string? opt) opt
+    (keyword? opt) (if (namespace opt)
+                     (str (namespace opt) "/" (name opt))
+                     (name opt))
+    (symbol? opt) (if (namespace opt)
+                    (str (namespace opt) "/" (name opt))
+                    (name opt))
+    :else (str opt)))
+
+(defn- resolve-option-label [id explicit-label labels-map]
+  (cond
+    (string? explicit-label) explicit-label
+    (and (map? labels-map) (contains? labels-map id) (string? (get labels-map id)))
+    (get labels-map id)
+    :else (default-option-label id)))
+
+(defn- normalize-entry [opt labels-map]
+  (if (and (map? opt) (contains? opt :id))
+    (let [id (:id opt)]
+      {:id    id
+       :label (resolve-option-label id (:label opt) labels-map)})
+    {:id    opt
+     :label (resolve-option-label opt nil labels-map)}))
+
+(defn normalize-options
+  "Normalizes combo options into a deduplicated vector of `{:id val :label str}`
+   maps and guarantees `current` is present and selectable.
+
+   Accepted `options` element shapes:
+     - bare values `[id ...]` (keywords, strings, numbers, nil, etc.)
+     - option maps `[{:id val :label \"Label\"} ...]`
+     - either combined with an optional `labels-map` `{id \"Label\"}`.
+
+   Deduplicates by `:id` (first occurrence wins). If `current` is not among the
+   normalized `:id`s, appends `{:id current :label ...}` so the active value
+   never disappears from the dropdown."
+  ([options current]
+   (normalize-options options current nil))
+  ([options current labels-map]
+   (let [step (fn [[acc seen] raw]
+                (let [entry (normalize-entry raw labels-map)
+                      id    (:id entry)]
+                  (if (contains? seen id)
+                    [acc seen]
+                    [(conj acc entry) (conj seen id)])))
+         [norm seen] (reduce step [[] #{}] (or options []))]
+     (if (contains? seen current)
+       norm
+       (conj norm {:id    current
+                   :label (resolve-option-label current nil labels-map)})))))
+
+(defn options->csv
+  "Joins normalized option labels into the comma-separated string expected by
+   `ui.combo_search`."
+  [norm-options]
+  (str/join "," (map :label norm-options)))
+
+(defn label-for-value
+  "Returns the display label for `val` in `norm-options`, falling back to
+   `(default-option-label val)` if absent."
+  [norm-options val]
+  (loop [rem norm-options]
+    (if (seq rem)
+      (let [entry (first rem)]
+        (if (= (:id entry) val)
+          (:label entry)
+          (recur (rest rem))))
+      (default-option-label val))))
+
+(defn value-for-label
+  "Looks up `lbl` in `norm-options`, returning `{:found? true :id val}` on match
+   or `{:found? false :id nil}` when unmatched (preserving `nil` as a valid `:id`)."
+  [norm-options lbl]
+  (loop [rem norm-options]
+    (if (seq rem)
+      (let [entry (first rem)]
+        (if (= (:label entry) lbl)
+          {:found? true :id (:id entry)}
+          (recur (rest rem))))
+      {:found? false :id nil})))

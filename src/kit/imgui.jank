@@ -1,0 +1,483 @@
+(ns kit.imgui
+  "Thin immediate-mode Dear ImGui helpers over `plot_bridge.hpp` and pure
+   `kit.imgui-logic`.
+
+   Design:
+     - Zero Hiccup AST, zero `kit.ui-tree`, zero `kit.ui-facade` runtime
+       schema validation, zero command opcodes.
+     - Stack-hygiene `try`/`finally` brackets enforce every Dear ImGui
+       conditional vs. unconditional `End*`/`Pop*` pairing invariant.
+     - Immediate-mode widgets return plain booleans or new values directly
+       when clicked or edited (nil/false when unchanged or disabled)."
+  (:include "plot_bridge.hpp")
+  (:require [kit.imgui-logic :as logic])
+  (:refer-global :rename {ui.text                          raw-text
+                          ui.text_colored                  raw-text-colored
+                          ui.separator                     raw-separator
+                          ui.separator_text                raw-separator-text
+                          ui.same_line                     raw-same-line
+                          ui.button                        raw-button
+                          ui.button_width                  raw-button-width
+                          ui.button_colored                raw-button-colored
+                          ui.checkbox                      raw-checkbox
+                          ui.slider_double                 raw-slider-double
+                          ui.input_text                    raw-input-text
+                          ui.combo_search                  raw-combo-search
+                          ui.badge                         raw-badge
+                          ui.tooltip                       raw-tooltip
+                          ui.set_next_item_width           raw-set-next-item-width
+                          ui.push_id                       raw-push-id
+                          ui.pop_id                        raw-pop-id
+                          ui.begin_disabled                raw-begin-disabled
+                          ui.end_disabled                  raw-end-disabled
+                          ui.item_hovered_allow_disabled   raw-item-hovered-allow-disabled
+                          ui.item_deactivated_after_edit   raw-item-deactivated-after-edit
+                          ui.begin_child_bordered          raw-begin-child-bordered
+                          ui.begin_child_plain             raw-begin-child-plain
+                          ui.end_child                     raw-end-child
+                          ui.begin_table_plain             raw-begin-table-plain
+                          ui.begin_table_ex                raw-begin-table-ex
+                          ui.table_setup_column            raw-table-setup-column
+                          ui.table_headers_row             raw-table-headers-row
+                          ui.table_next_row                raw-table-next-row
+                          ui.table_next_column             raw-table-next-column
+                          ui.table_set_column_index        raw-table-set-column-index
+                          ui.table_setup_scroll_freeze     raw-table-setup-scroll-freeze
+                          ui.end_table                     raw-end-table
+                          ui.begin_tab_bar                 raw-begin-tab-bar
+                          ui.end_tab_bar                   raw-end-tab-bar
+                          ui.begin_tab_item                raw-begin-tab-item
+                          ui.end_tab_item                  raw-end-tab-item
+                          ui.begin_clipper                 raw-begin-clipper
+                          ui.clipper_include_item          raw-clipper-include-item
+                          ui.clipper_step                  raw-clipper-step
+                          ui.clipper_display_start         raw-clipper-display-start
+                          ui.clipper_display_end           raw-clipper-display-end
+                          ui.end_clipper                   raw-end-clipper
+                          ui.text_line_height_with_spacing raw-text-line-height-with-spacing
+                          ui.elapsed_seconds               raw-elapsed-seconds}))
+
+;; ---------- Palette defaults ----------
+
+(def ^:private primary-rgb [0.16 0.48 0.74])
+(def ^:private danger-rgb  [0.80 0.22 0.20])
+(def ^:private muted-rgb   [0.55 0.55 0.55])
+
+(def ^:private tone-rgb
+  {:accent primary-rgb
+   :ok     [0.14 0.56 0.44]
+   :warn   [0.85 0.55 0.12]
+   :danger danger-rgb
+   :muted  muted-rgb})
+
+(defn- disabled-spec [opts]
+  (let [d (or (:disabled opts) (:disabled-reason opts))]
+    (cond
+      (string? d) [true d]
+      d           [true nil]
+      :else       [false nil])))
+
+;; ---------- Stack-hygiene `try`/`finally` brackets ----------
+
+(defn with-id!
+  "Unconditional `PushID`/`PopID` bracket. Returns `(body-fn)`."
+  [id body-fn]
+  (raw-push-id (or (logic/id->str id) ""))
+  (try
+    (body-fn)
+    (finally
+      (raw-pop-id))))
+
+(defn with-disabled!
+  "Unconditional `BeginDisabled`/`EndDisabled` bracket with optional hover
+   reason tooltip via `AllowWhenDisabled`.
+   - `(with-disabled! flag-or-reason body-fn)`: string enables disabled + tooltip;
+     truthy boolean disables without tooltip; falsy runs `body-fn` enabled.
+   - `(with-disabled! disabled? reason body-fn)`: explicit flag and reason.
+   Returns `nil` when disabled, or `(body-fn)` when enabled."
+  ([flag-or-reason body-fn]
+   (if (string? flag-or-reason)
+     (with-disabled! true flag-or-reason body-fn)
+     (with-disabled! (boolean flag-or-reason) nil body-fn)))
+  ([disabled? reason body-fn]
+   (if disabled?
+     (do
+       (raw-begin-disabled true)
+       (try
+         (body-fn)
+         (finally
+           (raw-end-disabled)))
+       (when (and reason (raw-item-hovered-allow-disabled))
+         (raw-tooltip (str reason)))
+       nil)
+     (body-fn))))
+
+(defn with-child!
+  "Unconditional `BeginChild`/`EndChild` bracket (Dear ImGui requires `EndChild`
+   even when `BeginChild` returns false).
+   `opts`: `{:w 0.0 :h 0.0 :border? false :scroll? false}`."
+  ([id body-fn]
+   (with-child! id {} body-fn))
+  ([id {:keys [w h border? scroll?]
+        :or   {w 0.0 h 0.0 border? false scroll? false}} body-fn]
+   (let [cid   (or (logic/id->str id) (str id))
+         open? (if border?
+                 (raw-begin-child-bordered cid (double w) (double h) (boolean scroll?))
+                 (raw-begin-child-plain cid (double w) (double h) (boolean scroll?)))]
+     (try
+       (when open?
+         (body-fn))
+       (finally
+         (raw-end-child))))))
+
+(defn with-table!
+  "Conditional `BeginTable`/`EndTable` bracket (calls `EndTable` only when
+   `BeginTable*` returns true).
+   Optional `opts`:
+     :height       bordered scrollable table height (`begin_table_ex`)
+     :columns      seq of `\"Label\"` or `[\"Label\" width]` (`table_setup_column`
+                   + `table_headers_row`)
+     :freeze-cols  sticky leading columns
+     :freeze-rows  sticky header rows."
+  ([id cols body-fn]
+   (with-table! id cols {} body-fn))
+  ([id cols {:keys [height columns freeze-cols freeze-rows]} body-fn]
+   (let [tid   (or (logic/id->str id) (str id))
+         open? (if (some? height)
+                 (raw-begin-table-ex tid (int cols) (double height))
+                 (raw-begin-table-plain tid (int cols)))]
+     (when open?
+       (try
+         (when (or freeze-cols freeze-rows)
+           (raw-table-setup-scroll-freeze (int (or freeze-cols 0))
+                                          (int (or freeze-rows 0))))
+         (when (seq columns)
+           (loop [rem columns]
+             (when (seq rem)
+               (let [c (first rem)]
+                 (if (vector? c)
+                   (raw-table-setup-column (str (nth c 0)) (double (or (nth c 1) 0.0)))
+                   (raw-table-setup-column (str c) 0.0)))
+               (recur (rest rem))))
+           (raw-table-headers-row))
+         (body-fn)
+         (finally
+           (raw-end-table)))))))
+
+(defn table-next-row!
+  "Advances to the next row inside an active `with-table!` scope."
+  []
+  (raw-table-next-row))
+
+(defn table-next-column!
+  "Advances to the next column inside an active `with-table!` scope."
+  []
+  (raw-table-next-column))
+
+(defn table-set-column!
+  "Selects 0-based column `idx` inside an active `with-table!` scope."
+  [idx]
+  (raw-table-set-column-index (int idx)))
+
+(defn with-tab-bar!
+  "Conditional `BeginTabBar`/`EndTabBar` bracket (calls `EndTabBar` only when
+   `BeginTabBar` returns true)."
+  [bar-id body-fn]
+  (when (raw-begin-tab-bar (or (logic/id->str bar-id) (str bar-id)))
+    (try
+      (body-fn)
+      (finally
+        (raw-end-tab-bar)))))
+
+(defn with-list-clipper!
+  "Unconditional `begin_clipper`/`end_clipper` bracket over the ImGuiListClipper
+   LIFO stack. Enter inside an active `with-table!` or `with-child!` scope after
+   any table header row.
+   `opts`: `{:count n :row-height px :include-indices [...]}`."
+  [{:keys [count row-height include-indices]} row-fn]
+  (let [n (long (or count 0))]
+    (when (pos? n)
+      (let [h (double (or row-height (raw-text-line-height-with-spacing)))]
+        (raw-begin-clipper (int n) h)
+        (try
+          (loop [rem include-indices]
+            (when (seq rem)
+              (let [idx (first rem)]
+                (when (and (some? idx) (>= (long idx) 0) (< (long idx) n))
+                  (raw-clipper-include-item (int idx))))
+              (recur (rest rem))))
+          (loop []
+            (when (raw-clipper-step)
+              (let [s (int (raw-clipper-display-start))
+                    e (int (raw-clipper-display-end))]
+                (loop [i s]
+                  (when (< i e)
+                    (row-fn i)
+                    (recur (inc i)))))
+              (recur)))
+          (finally
+            (raw-end-clipper)))))))
+
+;; ---------- Thin immediate-mode display & layout helpers ----------
+
+(defn text!
+  "Draws plain text, or colored text when `[r g b]` is supplied."
+  ([s]
+   (raw-text (str (or s ""))))
+  ([s rgb]
+   (if rgb
+     (let [[r g b] rgb]
+       (raw-text-colored (double r) (double g) (double b) (str (or s ""))))
+     (raw-text (str (or s ""))))))
+
+(defn muted!
+  "Draws secondary/muted text."
+  ([s]
+   (text! s muted-rgb))
+  ([s rgb]
+   (text! s (or rgb muted-rgb))))
+
+(defn separator!
+  "Draws a horizontal rule, or a labeled section heading (`separator_text`)."
+  ([]
+   (raw-separator))
+  ([label]
+   (if (some? label)
+     (raw-separator-text (str label))
+     (raw-separator))))
+
+(defn badge!
+  "Draws a filled rounded badge.
+   - `(badge! label)`            -> accent badge
+   - `(badge! label tone-or-rgb)` -> `:accent`/`:ok`/`:warn`/`:danger`/`:muted` or `[r g b]`
+   - `(badge! r g b label)`      -> explicit RGB components."
+  ([label]
+   (badge! label primary-rgb))
+  ([label tone-or-rgb]
+   (let [[r g b] (if (keyword? tone-or-rgb)
+                   (get tone-rgb tone-or-rgb primary-rgb)
+                   (or tone-or-rgb primary-rgb))]
+     (raw-badge (double r) (double g) (double b) (str (or label "")))))
+  ([r g b label]
+   (raw-badge (double r) (double g) (double b) (str (or label "")))))
+
+(defn tooltip!
+  "Shows a tooltip when the previous widget is hovered. Pass `allow-disabled?`
+   truthy to also show on disabled items."
+  ([s]
+   (when (some? s)
+     (raw-tooltip (str s))))
+  ([s allow-disabled?]
+   (when (some? s)
+     (if allow-disabled?
+       (when (raw-item-hovered-allow-disabled)
+         (raw-tooltip (str s)))
+       (raw-tooltip (str s))))))
+
+(defn same-line!
+  "Places the next widget on the same horizontal line as the previous widget
+   (zero-closure alternative to `row!`)."
+  []
+  (raw-same-line))
+
+(defn row!
+  "Invokes zero-arg widget thunks left-to-right on one horizontal line separated
+   by `same_line`. Accepts variadic thunks or a single sequential collection;
+   ignores nil entries."
+  [& items]
+  (let [xs (if (and (= 1 (count items)) (sequential? (first items)))
+             (first items)
+             items)]
+    (loop [rem xs first? true]
+      (when (seq rem)
+        (let [f (first rem)]
+          (if f
+            (do
+              (when-not first? (raw-same-line))
+              (f)
+              (recur (rest rem) false))
+            (recur (rest rem) first?)))))))
+
+;; ---------- Thin immediate-mode interactive widgets ----------
+
+(defn- draw-button-raw! [lbl w color]
+  (cond
+    color (let [[r g b] color]
+            (raw-button-colored lbl (double (or w 0.0))
+                                (double r) (double g) (double b)))
+    w     (raw-button-width lbl w)
+    :else (raw-button lbl)))
+
+(defn button!
+  "Immediate-mode button. Returns `true` when clicked (and enabled), else `false`.
+   `opts`: `{:id kw-or-str :width :auto|:fill|px :color [r g b]
+             :disabled bool-or-reason :tooltip str}`."
+  ([label]
+   (button! label {}))
+  ([label {:keys [id width color tooltip] :as opts}]
+   (let [lbl                (logic/imgui-label label id)
+         w                  (logic/resolve-width width)
+         [disabled? reason] (disabled-spec opts)]
+     (if disabled?
+       (do
+         (with-disabled! true reason #(draw-button-raw! lbl w color))
+         false)
+       (let [clicked? (boolean (draw-button-raw! lbl w color))]
+         (when tooltip (raw-tooltip (str tooltip)))
+         clicked?)))))
+
+(defn primary-button!
+  "Accent-colored primary button. Returns `true` when clicked, else `false`."
+  ([label]
+   (primary-button! label {}))
+  ([label opts]
+   (button! label (assoc opts :color (or (:color opts) primary-rgb)))))
+
+(defn destructive-button!
+  "2-step arm-relabel destructive button backed by `confirm-atom` and pure
+   `kit.imgui-logic/confirm-click`.
+   First click arms `id` and relabels to `\"Confirm: <label>\"` for `:window-ms`
+   (default 4000ms), returning `false`. Second click within the window clears
+   armed state and returns `true`.
+   `confirm-atom` may hold either a shell state map (stored under `:confirm-key`,
+   default `:confirm-armed`) or the armed record directly when `:confirm-key nil`."
+  ([id label confirm-atom]
+   (destructive-button! id label confirm-atom {}))
+  ([id label confirm-atom opts]
+   (let [[disabled? reason] (disabled-spec opts)]
+     (if disabled?
+       (do
+         (button! label (assoc opts :id id :disabled (or reason true)))
+         false)
+       (let [ckey      (if (contains? opts :confirm-key) (:confirm-key opts) :confirm-armed)
+             window-ms (:window-ms opts logic/default-confirm-window-ms)
+             prefix    (:prefix opts "Confirm: ")
+             now-ms    (* 1000.0 (raw-elapsed-seconds))
+             armed     (if (some? ckey) (get @confirm-atom ckey) @confirm-atom)
+             armed?    (logic/confirm-armed? armed id now-ms)
+             vis-lbl   (logic/confirm-label label armed? prefix)
+             clicked?  (button! vis-lbl (assoc opts :id id :color (or (:color opts) danger-rgb)))]
+         (if clicked?
+           (let [[armed' outcome] (logic/confirm-click armed id now-ms window-ms)]
+             (if (some? ckey)
+               (swap! confirm-atom assoc ckey armed')
+               (reset! confirm-atom armed'))
+             (= :confirmed outcome))
+           false))))))
+
+(defn toggle!
+  "Immediate-mode checkbox toggle.
+   Returns the new boolean (`true` or `false`) when changed, or `nil` when
+   unchanged or disabled (use `when-some` / `some?`).
+   `opts`: `{:id kw-or-str :disabled bool-or-reason :tooltip str}`."
+  ([label on?]
+   (toggle! label on? {}))
+  ([label on? {:keys [id tooltip] :as opts}]
+   (let [lbl                (logic/imgui-label label id)
+         cur                (boolean on?)
+         [disabled? reason] (disabled-spec opts)]
+     (if disabled?
+       (with-disabled! true reason #(raw-checkbox lbl cur))
+       (let [v' (boolean (raw-checkbox lbl cur))]
+         (when tooltip (raw-tooltip (str tooltip)))
+         (when (not= v' cur)
+           v'))))))
+
+(defn combo!
+  "Immediate-mode searchable combo box using `kit.imgui-logic/normalize-options`.
+   `options` may be `[id ...]` or `[{:id val :label str} ...]`; optional
+   `:labels {id str}` overrides labels. Guarantees `current` is selectable.
+   Returns the newly selected option `:id` when changed, or `nil` when
+   unchanged or disabled."
+  ([label current options]
+   (combo! label current options {}))
+  ([label current options {:keys [id labels width tooltip] :as opts}]
+   (let [lbl                (logic/imgui-label label id)
+         norm               (logic/normalize-options options current labels)
+         cur-lbl            (logic/label-for-value norm current)
+         csv                (logic/options->csv norm)
+         [disabled? reason] (disabled-spec opts)]
+     (when-let [w (logic/resolve-width width)]
+       (raw-set-next-item-width w))
+     (if disabled?
+       (with-disabled! true reason #(raw-combo-search lbl cur-lbl csv))
+       (let [chosen-lbl (raw-combo-search lbl cur-lbl csv)]
+         (when tooltip (raw-tooltip (str tooltip)))
+         (when (not= chosen-lbl cur-lbl)
+           (let [{:keys [found? id]} (logic/value-for-label norm chosen-lbl)]
+             (when (and found? (not= id current))
+               id))))))))
+
+(defn slider!
+  "Immediate-mode bounded numeric slider clamped via `kit.imgui-logic/clamp-numeric`.
+   Returns the new clamped `double` when changed, or `nil` when unchanged,
+   disabled, or bounds are invalid."
+  ([label value lo hi]
+   (slider! label value lo hi {}))
+  ([label value lo hi {:keys [id width tooltip] :as opts}]
+   (when-let [cur (logic/clamp-numeric value lo hi)]
+     (let [lbl                (logic/imgui-label label id)
+           lo-d               (double lo)
+           hi-d               (double hi)
+           [disabled? reason] (disabled-spec opts)]
+       (when-let [w (logic/resolve-width width)]
+         (raw-set-next-item-width w))
+       (if disabled?
+         (with-disabled! true reason #(raw-slider-double lbl cur lo-d hi-d))
+         (let [raw (raw-slider-double lbl cur lo-d hi-d)
+               v'  (logic/clamp-numeric raw lo-d hi-d)]
+           (when tooltip (raw-tooltip (str tooltip)))
+           (when (and (some? v') (not= v' cur))
+             v')))))))
+
+(defn text-input!
+  "Immediate-mode single-line text input.
+   Returns the edited string when changed, or `nil` when unchanged or disabled.
+   Pass `:commit-on-deactivate? true` in `opts` to return only on Enter/blur
+   (`item_deactivated_after_edit`)."
+  ([label value]
+   (text-input! label value {}))
+  ([label value {:keys [id width commit-on-deactivate? tooltip] :as opts}]
+   (let [lbl                (logic/imgui-label label id)
+         cur                (str (or value ""))
+         [disabled? reason] (disabled-spec opts)]
+     (when-let [w (logic/resolve-width width)]
+       (raw-set-next-item-width w))
+     (if disabled?
+       (with-disabled! true reason #(raw-input-text lbl cur))
+       (let [v'    (raw-input-text lbl cur)
+             done? (if commit-on-deactivate?
+                     (raw-item-deactivated-after-edit)
+                     true)]
+         (when tooltip (raw-tooltip (str tooltip)))
+         (when (and done? (not= v' cur))
+           v'))))))
+
+(defn nav-tabs!
+  "Immediate-mode Dear ImGui tab bar.
+   `tabs` is a seq of `[id label]` pairs or `{:id ... :label ...}` maps.
+   Returns the newly clicked tab `id` on transition (never on steady frames),
+   or `nil`."
+  ([bar-id tabs active-id]
+   (nav-tabs! bar-id tabs active-id {}))
+  ([bar-id tabs active-id {:keys [sync-id]}]
+   (with-tab-bar! bar-id
+     (fn []
+       (loop [rem tabs switched nil]
+         (if (seq rem)
+           (let [t        (first rem)
+                 id       (if (map? t) (:id t) (nth t 0))
+                 lbl      (if (map? t) (:label t) (nth t 1))
+                 tab-lbl  (logic/imgui-label lbl id)
+                 target?  (= (if (some? sync-id) sync-id active-id) id)
+                 selected (raw-begin-tab-item tab-lbl target?)
+                 next-sw  (if selected
+                            (try
+                              (if (and (nil? sync-id) (not= id active-id))
+                                id
+                                switched)
+                              (finally
+                                (raw-end-tab-item)))
+                            switched)]
+             (recur (rest rem) next-sw))
+           switched))))))

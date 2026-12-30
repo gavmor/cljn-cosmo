@@ -480,31 +480,57 @@
 (defn nav-tabs!
   "Immediate-mode Dear ImGui tab bar.
    `tabs` is a seq of `[id label]` pairs or `{:id ... :label ...}` maps.
-   Returns the newly clicked tab `id` on transition (never on steady frames),
-   or `nil`."
+   Caller passes widget memory via `opts` (no hidden global state):
+     :state-atom  atom holding either a shell state map (stored under
+                  `:state-key`, default `:nav-tab-sync`) or the `{bar-id id}`
+                  sync map directly when `:state-key nil`.
+     :state-key   key in `:state-atom` (default `:nav-tab-sync`; `nil` to store
+                  the sync map at the atom root).
+     :sync-id     optional explicit one-shot tab id to select this frame.
+   Selects a tab via `SetSelected` ONLY when `active-id` changes from the last
+   synced id in `:state-atom` (or `:sync-id` is set), and returns `nil` on that
+   syncing frame so Dear ImGui's 1-frame lag never causes a tab flip-flop.
+   Returns the newly clicked tab `id` on user click, or `nil`."
   ([bar-id tabs active-id]
    (nav-tabs! bar-id tabs active-id {}))
-  ([bar-id tabs active-id {:keys [sync-id]}]
-   (with-tab-bar! bar-id
-     (fn []
-       (loop [rem tabs switched nil]
-         (if (seq rem)
-           (let [t        (first rem)
-                 id       (if (map? t) (:id t) (nth t 0))
-                 lbl      (if (map? t) (:label t) (nth t 1))
-                 tab-lbl  (logic/imgui-label lbl id)
-                 target?  (= (if (some? sync-id) sync-id active-id) id)
-                 selected (raw-begin-tab-item tab-lbl target?)
-                 next-sw  (if selected
-                            (try
-                              (if (and (nil? sync-id) (not= id active-id))
-                                id
-                                switched)
-                              (finally
-                                (raw-end-tab-item)))
-                            switched)]
-             (recur (rest rem) next-sw))
-           switched))))))
+  ([bar-id tabs active-id {:keys [sync-id state-atom] :as opts}]
+   (let [skey       (if (contains? opts :state-key) (:state-key opts) :nav-tab-sync)
+         synced-map (when state-atom
+                      (if (some? skey) (get @state-atom skey) @state-atom))
+         {:keys [syncing? select-id]}
+         (if state-atom
+           (logic/nav-tab-sync-plan synced-map bar-id active-id sync-id)
+           {:syncing?  (some? sync-id)
+            :select-id sync-id})
+         reported
+         (with-tab-bar! bar-id
+           (fn []
+             (loop [rem tabs sel nil]
+               (if (seq rem)
+                 (let [t        (first rem)
+                       id       (if (map? t) (:id t) (nth t 0))
+                       lbl      (if (map? t) (:label t) (nth t 1))
+                       tab-lbl  (logic/imgui-label lbl id)
+                       target?  (and syncing? (= select-id id))
+                       selected (raw-begin-tab-item tab-lbl target?)
+                       next-sel (if selected
+                                  (try
+                                    id
+                                    (finally
+                                      (raw-end-tab-item)))
+                                  sel)]
+                   (recur (rest rem) next-sel))
+                 sel))))]
+     (if state-atom
+       (let [{:keys [clicked-id next-synced-map]}
+             (logic/nav-tab-step synced-map bar-id active-id reported sync-id)]
+         (when (not= next-synced-map synced-map)
+           (if (some? skey)
+             (swap! state-atom assoc skey next-synced-map)
+             (reset! state-atom next-synced-map)))
+         clicked-id)
+       (when (and (not syncing?) (some? reported) (not= reported active-id))
+         reported)))))
 
 ;; ---------- Additional window, modal, layout, and display helpers (v0.5.6) ----------
 

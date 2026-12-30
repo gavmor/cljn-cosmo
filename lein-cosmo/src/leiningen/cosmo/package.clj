@@ -39,7 +39,8 @@
    "vendor/gui"
    "vendor/net"
    "vendor/json"
-   "vendor/image"])
+   "vendor/image"
+   "vendor/palanteer"])
 
 (defn- copy-filtered!
   [^File src ^File dst]

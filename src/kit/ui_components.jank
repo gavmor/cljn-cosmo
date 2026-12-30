@@ -15,6 +15,7 @@
   (:include "plot_bridge.hpp")
   (:require [clojure.string :as str]
             [kit.imgui-logic :as imgui-logic]
+            [kit.prof :as prof]
             [kit.ui-facade :as facade]
             [kit.ui-tree :as tree])
   (:refer-global :rename {ui.badge                         badge
@@ -622,17 +623,19 @@
   ([tree ctx-or-emit]
    (if (map? ctx-or-emit)
      (when tree
-       (let [handlers (or (:handlers ctx-or-emit) default-handlers)
-             full-ctx (assoc ctx-or-emit :handlers handlers)]
-         (tree/interpret tree full-ctx)))
+       (prof/with-scope "kit.ui-components/render!"
+         (let [handlers (or (:handlers ctx-or-emit) default-handlers)
+               full-ctx (assoc ctx-or-emit :handlers handlers)]
+           (tree/interpret tree full-ctx))))
      (render! tree ctx-or-emit {})))
   ([tree emit! {:keys [handlers extra-renderers ctx]}]
    (when tree
-     (let [merged   (cond
-                      handlers        handlers
-                      extra-renderers (merge default-handlers extra-renderers)
-                      :else           default-handlers)
-           full-ctx (merge {:emit!    emit!
-                            :handlers merged}
-                           ctx)]
-       (tree/interpret tree full-ctx)))))
+     (prof/with-scope "kit.ui-components/render!"
+       (let [merged   (cond
+                        handlers        handlers
+                        extra-renderers (merge default-handlers extra-renderers)
+                        :else           default-handlers)
+             full-ctx (merge {:emit!    emit!
+                              :handlers merged}
+                             ctx)]
+         (tree/interpret tree full-ctx))))))

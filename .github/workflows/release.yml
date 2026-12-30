@@ -74,6 +74,10 @@ jobs:
           /tmp/test_gui_bridge
           g++ -std=c++20 -Wall -Wextra -Werror -Icpp test/window_activity_test.cpp -o /tmp/window_activity_test
           /tmp/window_activity_test
+          g++ -std=c++20 -Wall -Wextra -Werror -Icpp test/test_palanteer_bridge.cpp -o /tmp/test_pl_off
+          /tmp/test_pl_off
+          g++ -std=c++20 -Wall -Wextra -Werror -DKIT_PALANTEER -Icpp -Ivendor/palanteer cpp/palanteer_bridge.cpp test/test_palanteer_bridge.cpp -lpthread -o /tmp/test_pl_on
+          /tmp/test_pl_on
 
       - name: Kit jank test suite (lein test)
         run: mise exec -- lein test

@@ -163,6 +163,11 @@
   (let [short-name (last (str/split cap-str #"/"))]
     (boolean (some #(or (= % cap-str) (= % short-name)) caps))))
 
+(defn- palanteer-enabled? [caps]
+  (or (has-cap? caps "diag/palanteer")
+      (let [v (System/getenv "KIT_PALANTEER")]
+        (and v (not (str/blank? v)) (not= "0" (str/trim v))))))
+
 (defn- arch-mode []
   (let [a (some-> (System/getenv "KIT_ARCH") str/trim str/lower-case)]
     (case a
@@ -292,6 +297,19 @@
     (zip-resources! out-bin resource-dirs)
     (println (format "Built APE binary (%s): %s (%d KiB)" (name mode) (.getAbsolutePath out-bin) (quot (.length out-bin) 1024)))))
 
+(defn- compile-palanteer-bridge! [cxx ^File kit ^File cr ^File bdir opt]
+  (when-not (.isFile (io/file kit "vendor/palanteer/palanteer.h"))
+    (fetch/fetch-palanteer! kit))
+  (let [pobj (io/file bdir "palanteer_bridge.o")]
+    (compile-tu! cxx false bdir opt (io/file kit "cpp/palanteer_bridge.cpp") pobj
+                 ["-DKIT_PALANTEER" "-DKIT_PALANTEER_HAS_GC"
+                  (str "-I" (.getAbsolutePath (io/file kit "cpp")))
+                  (str "-I" (.getAbsolutePath (io/file kit "vendor/palanteer")))
+                  (str "-I" (.getAbsolutePath (io/file cr "third-party/bdwgc/include")))]
+                 [(io/file kit "cpp/palanteer_bridge.hpp")
+                  (io/file kit "vendor/palanteer/palanteer.h")])
+    pobj))
+
 (defn build-console!
   [{:keys [kit-root sysroot gen-dir build-dir out-bin entry-ns capabilities resource-dirs]
     :or {entry-ns "portable-app.core" capabilities [] resource-dirs []}}]
@@ -304,6 +322,8 @@
         cxx (resolve-tool kit "COSMOCXX" "cosmoc++")
         opt (app-opt-flags)
         load-fn (load-fn-name entry-ns)
+        pl? (palanteer-enabled? capabilities)
+        pl-suffix (if pl? "_pl" "")
         includes (into (jank-include-flags kit cr)
                        [(str "-I" (.getAbsolutePath gen))
                         (str "-I" (.getAbsolutePath (io/file kit "cpp")))])
@@ -312,7 +332,8 @@
                             (str "-DJANK_ENTRY_LOAD_FN=" load-fn)])
                (has-cap? capabilities "net/http") (conj "-DKIT_NET_HTTP")
                (has-cap? capabilities "data/json") (conj "-DKIT_DATA_JSON")
-               (has-cap? capabilities "media/image") (conj "-DKIT_MEDIA_IMAGE"))
+               (has-cap? capabilities "media/image") (conj "-DKIT_MEDIA_IMAGE")
+               pl? (conj "-DKIT_PALANTEER"))
         flags (into ["-include" (.getAbsolutePath (io/file kit "cpp/cosmo_shim.hpp"))]
                     (concat defs includes))
         net-libs (cond-> []
@@ -324,13 +345,16 @@
         link-extra ["-Wl,--gc-sections"]
         objs (atom [])]
     (.mkdirs (io/file bdir ".aarch64"))
-    (let [ape-obj (io/file bdir (str "ape_main_" load-fn ".o"))
+    (let [ape-obj (io/file bdir (str "ape_main_" load-fn pl-suffix ".o"))
           om-obj (io/file bdir "open_memstream.o")
           fs-obj (io/file bdir "fs_bridge.o")]
-      (compile-tu! cxx false bdir opt (io/file kit "cpp/ape_main.cpp") ape-obj flags [(io/file gen "modules.inc")])
+      (compile-tu! cxx false bdir opt (io/file kit "cpp/ape_main.cpp") ape-obj flags
+                   [(io/file gen "modules.inc") (io/file kit "cpp/palanteer_bridge.hpp")])
       (compile-tu! cxx false bdir opt (io/file kit "cpp/open_memstream.cpp") om-obj flags [])
       (compile-tu! cxx false bdir (ui-opt-flags) (io/file kit "cpp/fs_bridge.cpp") fs-obj flags [] false)
       (swap! objs into [ape-obj om-obj fs-obj]))
+    (when pl?
+      (swap! objs conj (compile-palanteer-bridge! cxx kit cr bdir opt)))
     (when (has-cap? capabilities "net/http")
       (let [nobj (io/file bdir "net_bridge.o")]
         (compile-tu! cxx false bdir "-Os" (io/file kit "cpp/net_bridge.cpp") nobj
@@ -361,8 +385,8 @@
     (let [gp (.toPath (.getCanonicalFile gen))]
       (doseq [^File src (find-files gen ".cpp")
               :let [rel (str (.relativize gp (.toPath (.getCanonicalFile src))))
-                    obj (io/file bdir (str (str/replace rel "/" "_") ".o"))]]
-        (compile-tu! cxx false bdir opt src obj flags [])
+                    obj (io/file bdir (str (str/replace rel "/" "_") pl-suffix ".o"))]]
+        (compile-tu! cxx false bdir opt src obj flags [(io/file kit "cpp/palanteer_bridge.hpp")])
         (swap! objs conj obj)))
     (link-ape! cxx sr out @objs net-libs link-extra capabilities kit resource-dirs)))
 
@@ -397,6 +421,8 @@
                    "-DIMGUI_TEST_ENGINE_ENABLE_CAPTURE=1"
                    "-DIMGUI_STB_NAMESPACE=ImGuiTeStb"]
                   [])
+        pl? (palanteer-enabled? capabilities)
+        pl-suffix (if pl? "_pl" "")
         cap-defs (cond-> []
                    (has-cap? capabilities "ui/plots") (conj "-DKIT_UI_PLOTS")
                    (has-cap? capabilities "ui/nodes") (conj "-DKIT_UI_NODES")
@@ -405,7 +431,8 @@
                    (has-cap? capabilities "ui/file-dialog") (conj "-DKIT_UI_FILE_DIALOG")
                    (has-cap? capabilities "net/http") (conj "-DKIT_NET_HTTP")
                    (has-cap? capabilities "data/json") (conj "-DKIT_DATA_JSON")
-                   (has-cap? capabilities "media/image") (conj "-DKIT_MEDIA_IMAGE"))
+                   (has-cap? capabilities "media/image") (conj "-DKIT_MEDIA_IMAGE")
+                   pl? (conj "-DKIT_PALANTEER"))
         imgui-test-defs (if imgui-te? ["-DIMGUI_ENABLE_TEST_ENGINE"] [])
         implot-type-defs (if (seq (System/getenv "KIT_IMPLOT_ALL_TYPES"))
                            []
@@ -482,14 +509,15 @@
           (add-obj! obj))))
     ;; Bridge + GUI main + shims
     (let [cap-slug (str/replace (str/join "_" capabilities) #"[,/]" "_")
-          pb-obj (io/file bdir (str "plot_bridge_" cap-slug ".o"))
-          gm-obj (io/file bdir (str "gui_main_" load-fn td-suffix ".o"))
+          pb-obj (io/file bdir (str "plot_bridge_" cap-slug pl-suffix ".o"))
+          gm-obj (io/file bdir (str "gui_main_" load-fn td-suffix pl-suffix ".o"))
           om-obj (io/file bdir "open_memstream.o")
           fs-obj (io/file bdir "fs_bridge.o")]
       (compile-tu! cxx false bdir ui-opt (io/file kit "cpp/plot_bridge.cpp") pb-obj
                    (into gui-includes cap-defs)
                    [(io/file kit "cpp/plot_bridge.hpp") (io/file kit "cpp/kit_test_driver.hpp")
-                    (io/file kit "cpp/imgui_te_bridge.hpp") (io/file kit "cpp/window_activity.hpp")]
+                    (io/file kit "cpp/imgui_te_bridge.hpp") (io/file kit "cpp/window_activity.hpp")
+                    (io/file kit "cpp/palanteer_bridge.hpp")]
                    false)
       (add-obj! pb-obj)
       (when td?
@@ -514,8 +542,11 @@
                             "-include" (.getAbsolutePath (io/file kit "cpp/cosmo_shim.hpp"))])
                    [(io/file kit "cpp/plot_bridge.hpp") (io/file kit "cpp/kit_test_driver.hpp")
                     (io/file kit "cpp/imgui_te_bridge.hpp") (io/file kit "cpp/gui_bridge.hpp")
-                    (io/file kit "cpp/window_activity.hpp") (io/file gen "modules.inc")])
+                    (io/file kit "cpp/window_activity.hpp") (io/file kit "cpp/palanteer_bridge.hpp")
+                    (io/file gen "modules.inc")])
       (add-obj! gm-obj)
+      (when pl?
+        (add-obj! (compile-palanteer-bridge! cxx kit cr bdir opt)))
       (compile-tu! cxx false bdir opt (io/file kit "cpp/open_memstream.cpp") om-obj
                    (concat jank-includes app-jank-defs ["-include" (.getAbsolutePath (io/file kit "cpp/cosmo_shim.hpp"))]) [])
       (add-obj! om-obj)
@@ -571,11 +602,12 @@
     ;; Generated jank C++
     (let [gp (.toPath (.getCanonicalFile gen))
           gen-flags (concat gui-includes jank-includes app-jank-defs
+                            (if pl? ["-DKIT_PALANTEER"] [])
                             ["-include" (.getAbsolutePath (io/file kit "cpp/cosmo_shim.hpp"))])]
       (doseq [^File src (find-files gen ".cpp")
               :let [rel (str (.relativize gp (.toPath (.getCanonicalFile src))))
-                    obj (io/file bdir (str "gen_" (str/replace rel "/" "_") ".o"))]]
-        (compile-tu! cxx false bdir opt src obj gen-flags [])
+                    obj (io/file bdir (str "gen_" (str/replace rel "/" "_") pl-suffix ".o"))]]
+        (compile-tu! cxx false bdir opt src obj gen-flags [(io/file kit "cpp/palanteer_bridge.hpp")])
         (add-obj! obj)))
     (link-ape! cxx sr out @objs net-libs link-extra capabilities kit resource-dirs)))
 

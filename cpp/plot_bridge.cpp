@@ -487,6 +487,39 @@ bool toggle(std::string const &label, bool value)
   return value;
 }
 
+namespace
+{
+float channel01(long v)
+{
+  if (v < 0) v = 0;
+  if (v > 255) v = 255;
+  return static_cast<float>(v) / 255.0f;
+}
+long channel255(float v)
+{
+  long n = static_cast<long>(v * 255.0f + 0.5f);
+  if (n < 0) n = 0;
+  if (n > 255) n = 255;
+  return n;
+}
+} // namespace
+
+long color_edit(std::string const &label, long r, long g, long b)
+{
+  note_ui_call("color_edit", label);
+  float col[3] = {channel01(r), channel01(g), channel01(b)};
+  ImGui::ColorEdit3(label.c_str(), col, ImGuiColorEditFlags_NoInputs);
+  return (channel255(col[0]) << 16) | (channel255(col[1]) << 8) |
+         channel255(col[2]);
+}
+
+bool color_button(std::string const &label, long r, long g, long b)
+{
+  note_ui_call("color_button", label);
+  ImVec4 col(channel01(r), channel01(g), channel01(b), 1.0f);
+  return ImGui::ColorButton(label.c_str(), col);
+}
+
 void tooltip(std::string const &text)
 {
   if (ImGui::IsItemHovered())
@@ -1397,6 +1430,32 @@ bool shortcut_pressed(std::string const &chord)
   if (spec.alt) im_chord |= ImGuiMod_Alt;
   if (spec.super) im_chord |= ImGuiMod_Super;
   return ImGui::Shortcut(im_chord, ImGuiInputFlags_RouteGlobal);
+}
+
+double mouse_x()
+{
+  if (!ImGui::GetCurrentContext() || !ImGui::IsMousePosValid()) return -1.0;
+  return static_cast<double>(ImGui::GetIO().MousePos.x);
+}
+
+double mouse_y()
+{
+  if (!ImGui::GetCurrentContext() || !ImGui::IsMousePosValid()) return -1.0;
+  return static_cast<double>(ImGui::GetIO().MousePos.y);
+}
+
+bool mouse_down(long button)
+{
+  if (!ImGui::GetCurrentContext()) return false;
+  if (button < 0 || button >= ImGuiMouseButton_COUNT) return false;
+  return ImGui::IsMouseDown(static_cast<ImGuiMouseButton>(button));
+}
+
+bool mouse_clicked(long button)
+{
+  if (!ImGui::GetCurrentContext()) return false;
+  if (button < 0 || button >= ImGuiMouseButton_COUNT) return false;
+  return ImGui::IsMouseClicked(static_cast<ImGuiMouseButton>(button));
 }
 
 void series_clear()

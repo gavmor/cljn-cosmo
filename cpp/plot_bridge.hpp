@@ -62,6 +62,17 @@ bool quit_requested();
 // "Alt+F4", "Escape" (case-insensitive). Returns false if chord is invalid
 // or no ImGui context is active.
 bool shortcut_pressed(std::string const &chord);
+// Mouse pointer for canvas drawing (kit 0.5.5): screen-space position
+// from ImGuiIO.MousePos; -1 when no context is active or the pointer
+// is not over the window (IsMousePosValid false). button is an
+// ImGuiMouseButton index (0 left, 1 right, 2 middle); out-of-range
+// buttons and no-context both read false. Test-driver queued
+// MouseMove/MouseDown actions land in the IO before NewFrame, so
+// these read the queued position/state during that frame's draw.
+double mouse_x();
+double mouse_y();
+bool mouse_down(long button);
+bool mouse_clicked(long button);
 bool begin_window(std::string const &title);
 void end_window();
 void text(std::string const &s);
@@ -79,6 +90,14 @@ std::string combo_search(std::string const &label, std::string const &current,
                          std::string const &options_csv);
 double knob(std::string const &label, double value, double lo, double hi);
 bool toggle(std::string const &label, bool value);
+// Built-in Dear ImGui color picker (kit 0.5.5): r/g/b are 0-255
+// channels; returns the (possibly edited) color packed as
+// (r<<16)|(g<<8)|b. ColorEdit3 with NoInputs: swatch + picker
+// popup, no numeric fields. color_button is the plain swatch
+// button (true on click) for layer/palette rows that open their
+// own picker.
+long color_edit(std::string const &label, long r, long g, long b);
+bool color_button(std::string const &label, long r, long g, long b);
 void tooltip(std::string const &text);
 void open_popup(std::string const &id);
 // Centered auto-resizing modal popup; call end_popup() ONLY when this returns true.

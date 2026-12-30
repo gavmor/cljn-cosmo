@@ -97,6 +97,13 @@
   [label delta-y]
   (send-cmd! [:wheel (if (nil? label) "" (str label)) (double delta-y)]))
 
+(defn drag!
+  "Drags from the centre of the visible widget matching `label` by `dx`/`dy`
+   pixels: hover, press, interpolated moves across frames, release. Canvas
+   code polling ui.mouse_x/mouse_y/mouse_down sees the pointer travel."
+  [label dx dy]
+  (send-cmd! [:drag (str label) (double dx) (double dy)]))
+
 (defn key!
   "Presses and releases a keyboard chord such as \"Ctrl+Q\" or \"Escape\"."
   [chord]

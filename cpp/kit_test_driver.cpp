@@ -395,12 +395,30 @@ void enqueue_wheel_actions(DriverRuntime &r, float cx, float cy, float delta_y)
   r.actions.push_back({FrameAction::Type::Noop, 0.0f, 0.0f, {}, 0.0f});
 }
 
+// Drag from (cx, cy) by (dx, dy): hover, press, interpolated moves
+// (one queued action per frame, so canvas code polling
+// ui.mouse_x/y/down sees the pointer travel), release, settle.
+void enqueue_drag_actions(DriverRuntime &r, float cx, float cy, float dx, float dy)
+{
+  constexpr int kSteps = 4;
+  r.actions.push_back({FrameAction::Type::MouseMove, cx, cy, {}});
+  r.actions.push_back({FrameAction::Type::MouseDown, cx, cy, {}});
+  for (int i = 1; i <= kSteps; ++i)
+  {
+    float t = static_cast<float>(i) / static_cast<float>(kSteps);
+    r.actions.push_back({FrameAction::Type::MouseMove, cx + dx * t, cy + dy * t, {}});
+  }
+  r.actions.push_back({FrameAction::Type::MouseUp, cx + dx, cy + dy, {}});
+  r.actions.push_back({FrameAction::Type::Noop, 0.0f, 0.0f, {}});
+}
+
 // ---------- Tiny EDN Command Line Parser (for --test-driver stdio) ----------
 // Accepts single-line EDN vectors:
 //   [:step 3]
 //   [:click "Charts"]
 //   [:type "Label" "text"]
 //   [:wheel "Label" -5.0]
+//   [:drag "Label" 120.0 -40.0]
 //   [:visible-widgets]
 //   [:screenshot "/tmp/out.png"]
 //   [:quit]
@@ -413,6 +431,7 @@ struct ParsedCmd
   int int_arg = 0;
   double num_arg = 0.0;
   bool has_num_arg = false;
+  std::vector<double> num_args; // every numeric arg, in order (drag dx dy)
   std::string err;
 };
 
@@ -466,7 +485,7 @@ ParsedCmd parse_cmd_line(std::string const &line)
   skip_ws(line, i);
   if (i >= line.size() || line[i] != ':')
   {
-    cmd.err = "Expected keyword command op (e.g. :step, :click, :type, :wheel, :visible-widgets, :screenshot, :quit)";
+    cmd.err = "Expected keyword command op (e.g. :step, :click, :type, :wheel, :drag, :visible-widgets, :screenshot, :quit)";
     return cmd;
   }
   ++i;
@@ -510,9 +529,13 @@ ParsedCmd parse_cmd_line(std::string const &line)
         return cmd;
       }
       i = static_cast<size_t>(end - line.c_str());
-      cmd.num_arg = val;
-      cmd.int_arg = static_cast<int>(val);
+      if (!cmd.has_num_arg)
+      {
+        cmd.num_arg = val;
+        cmd.int_arg = static_cast<int>(val);
+      }
       cmd.has_num_arg = true;
+      cmd.num_args.push_back(val);
     }
     else
     {
@@ -695,6 +718,36 @@ std::string scroll_wheel(std::string const &label, double delta_y)
   return out;
 }
 
+std::string drag_label(std::string const &label, double dx, double dy)
+{
+  auto &r = rt();
+  if (!r.frame_runner) return edn_err("no-frame-runner", "Host frame runner is not configured");
+  if (!std::isfinite(dx) || !std::isfinite(dy))
+    return edn_err("invalid-arg", "drag_label requires finite dx and dy");
+  WidgetInfo const *w = find_widget_by_label(r.widgets, label);
+  if (!w) return edn_widget_not_found(label, r.widgets);
+  float cx = w->x + w->w * 0.5f;
+  float cy = w->y + w->h * 0.5f;
+  enqueue_drag_actions(r, cx, cy, static_cast<float>(dx), static_cast<float>(dy));
+  while (!r.actions.empty()) r.frame_runner();
+  std::string out = "[:ok {:dragged ";
+  emit_escaped_str(out, label);
+  out += " :dx ";
+  emit_num(out, dx);
+  out += " :dy ";
+  emit_num(out, dy);
+  out += " :x ";
+  emit_num(out, cx);
+  out += " :y ";
+  emit_num(out, cy);
+  out += " :to-x ";
+  emit_num(out, cx + dx);
+  out += " :to-y ";
+  emit_num(out, cy + dy);
+  out += "}]";
+  return out;
+}
+
 std::string press_key(std::string const &chord)
 {
   auto &r = rt();
@@ -844,6 +897,12 @@ void run_stdio_loop_sync()
       reply = (cmd.str_args.size() == 1 && cmd.has_num_arg)
                   ? scroll_wheel(cmd.str_args[0], cmd.num_arg)
                   : edn_err("invalid-command", "[:wheel \"label\" delta-y] requires 1 string and 1 numeric argument");
+    }
+    else if (cmd.op == "drag")
+    {
+      reply = (cmd.str_args.size() == 1 && cmd.num_args.size() == 2)
+                  ? drag_label(cmd.str_args[0], cmd.num_args[0], cmd.num_args[1])
+                  : edn_err("invalid-command", "[:drag \"label\" dx dy] requires 1 string and 2 numeric arguments");
     }
     else if (cmd.op == "key")
     {
@@ -1078,6 +1137,49 @@ bool poll_stdio_frame(ImGuiIO &io, bool &quit_requested)
       emit_num(out, cx);
       out += " :y ";
       emit_num(out, cy);
+      out += "}]";
+      r.stdio_cmd.pending_ok_reply = std::move(out);
+      begin_frame(io);
+      return true;
+    }
+    if (cmd.op == "drag")
+    {
+      if (cmd.str_args.size() != 1 || cmd.num_args.size() != 2)
+      {
+        send_stdio_reply(r, edn_err("invalid-command", "[:drag \"label\" dx dy] requires 1 string and 2 numeric arguments"));
+        continue;
+      }
+      if (!std::isfinite(cmd.num_args[0]) || !std::isfinite(cmd.num_args[1]))
+      {
+        send_stdio_reply(r, edn_err("invalid-arg", "drag_label requires finite dx and dy"));
+        continue;
+      }
+      WidgetInfo const *w = find_widget_by_label(r.widgets, cmd.str_args[0]);
+      if (!w)
+      {
+        send_stdio_reply(r, edn_widget_not_found(cmd.str_args[0], r.widgets));
+        continue;
+      }
+      float cx = w->x + w->w * 0.5f;
+      float cy = w->y + w->h * 0.5f;
+      enqueue_drag_actions(r, cx, cy, static_cast<float>(cmd.num_args[0]),
+                           static_cast<float>(cmd.num_args[1]));
+      r.stdio_cmd.active = true;
+      r.stdio_cmd.wants_screenshot = false;
+      std::string out = "[:ok {:dragged ";
+      emit_escaped_str(out, cmd.str_args[0]);
+      out += " :dx ";
+      emit_num(out, cmd.num_args[0]);
+      out += " :dy ";
+      emit_num(out, cmd.num_args[1]);
+      out += " :x ";
+      emit_num(out, cx);
+      out += " :y ";
+      emit_num(out, cy);
+      out += " :to-x ";
+      emit_num(out, cx + cmd.num_args[0]);
+      out += " :to-y ";
+      emit_num(out, cy + cmd.num_args[1]);
       out += "}]";
       r.stdio_cmd.pending_ok_reply = std::move(out);
       begin_frame(io);

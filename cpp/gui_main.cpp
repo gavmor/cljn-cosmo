@@ -321,6 +321,10 @@ void event_cb(sapp_event const *ev)
       case SAPP_EVENTTYPE_MOUSE_SCROLL:
         window_activity.note_event(ui::detail::InputEventKind::MouseScroll);
         break;
+      case SAPP_EVENTTYPE_FILES_DROPPED:
+        for (int i = 0; i < sapp_get_num_dropped_files(); ++i)
+          ui::note_dropped_file(sapp_get_dropped_file_path(i));
+        break;
       case SAPP_EVENTTYPE_MOUSE_MOVE:
         window_activity.note_event(
             ui::detail::InputEventKind::MouseMove,
@@ -512,6 +516,9 @@ int main(int argc, char const **argv)
     desc.window_title = "jank + Dear ImGui + ImPlot (APE)";
     desc.high_dpi = true;
     desc.enable_clipboard = true;
+    desc.enable_dragndrop = true;
+    desc.max_dropped_files = 4;
+    desc.max_dropped_file_path_length = 8192;
     desc.logger.func = [](const char *tag, uint32_t log_level, uint32_t log_item_id,
                           const char *message_or_null, uint32_t line_nr,
                           const char *filename_or_null, void *user_data) {

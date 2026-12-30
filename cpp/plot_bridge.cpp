@@ -40,6 +40,7 @@ std::map<std::string, std::vector<double>> named_x;
 std::map<std::string, std::vector<double>> named_y;
 std::map<std::string, OhlcSeries> named_ohlc;
 int pane_color_depth = 0;
+std::deque<std::string> dropped_files;
 
 #ifdef KIT_UI_TEST_DRIVER
 // Gate text/combo/badge/separator widget recording globally on
@@ -1476,5 +1477,18 @@ void image(long, double w, double h, std::string const &label)
   ImGui::Dummy(ImVec2(static_cast<float>(w), static_cast<float>(h)));
 }
 #endif
+
+void note_dropped_file(std::string const &path)
+{
+  if (dropped_files.size() < 16) dropped_files.push_back(path);
+}
+
+std::string dropped_file()
+{
+  if (dropped_files.empty()) return "";
+  std::string path = dropped_files.front();
+  dropped_files.pop_front();
+  return path;
+}
 
 } // namespace ui

@@ -121,6 +121,11 @@ void dummy(double width, double height);
 // Null backend: labelled placeholder box (no GPU), still recorded for
 // the test driver. label is the accessible/test name.
 void image(long handle, double w, double h, std::string const &label);
+// Drag-and-drop (kit 0.4.15): gui_main enables sokol dragndrop and
+// queues dropped file paths; dropped_file() pops the oldest queued
+// path, or "" when none. Poll once per frame from draw-frame!.
+void note_dropped_file(std::string const &path);
+std::string dropped_file();
 // Colored button (width 0 = auto); label ink chosen by luminance.
 bool button_colored(std::string const &label, double width,
                     double r, double g, double b);

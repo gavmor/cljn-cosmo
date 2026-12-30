@@ -17,6 +17,48 @@
 (def closed-prominences #{:primary :standard :quiet})
 (def closed-text-events #{:editing :committed :escaped})
 
+(def retired-descriptor-keys
+  "Removed v0.4 legacy keys that must fail loudly at descriptor/surface
+   construction boundaries rather than being silently ignored on the 60 Hz path."
+  #{:locked? :locked-reason :lock-reason :confirm})
+
+(defn retired-keys-in
+  "Returns a vector of any retired legacy keys present in `desc`, else `[]`."
+  [desc]
+  (if (map? desc)
+    (vec (filter #(contains? desc %) retired-descriptor-keys))
+    []))
+
+(defn has-retired-keys?
+  "True when `desc` is a map containing any retired legacy key
+   (`:locked?`, `:locked-reason`, `:lock-reason`, `:confirm`) or bare
+   `:consequence :destructive`."
+  [desc]
+  (and (map? desc)
+       (or (= :destructive (:consequence desc))
+           (boolean (some #(contains? desc %) retired-descriptor-keys)))))
+
+(defn assert-no-retired-keys!
+  "Fails loudly with `ex-info` (`:code :ui/retired-legacy-keys`) if `desc`
+   contains any retired legacy key (`:locked?`, `:locked-reason`,
+   `:lock-reason`, `:confirm`) or bare `:consequence :destructive`.
+   Returns `desc` unchanged when clean."
+  [desc]
+  (when (map? desc)
+    (let [bad-keys  (retired-keys-in desc)
+          bare-dest (= :destructive (:consequence desc))]
+      (when (or (seq bad-keys) bare-dest)
+        (throw (ex-info
+                (str "Retired ui-facade descriptor keys/values are not allowed"
+                     (when (seq bad-keys) (str " (keys: " bad-keys ")"))
+                     (when bare-dest
+                       " (:consequence :destructive must be [:destructive :arm-relabel | :modal])"))
+                {:code              :ui/retired-legacy-keys
+                 :keys              bad-keys
+                 :bare-destructive? bare-dest
+                 :descriptor        desc})))))
+  desc)
+
 ;; ---------- sum-type accessors ----------
 
 (defn destructive?
@@ -277,9 +319,16 @@
 (defn surface
   "Structural primary slot: a surface has exactly one `:primary` slot
    (nil or one action) plus `:controls`, so two primaries are
-   unrepresentable by construction."
+   unrepresentable by construction. Fails loudly if any descriptor uses
+   retired legacy keys (`:locked?`, `:locked-reason`, `:lock-reason`,
+   `:confirm`) or bare `:consequence :destructive`."
   [primary controls]
-  {:primary primary :controls (vec controls)})
+  (when primary
+    (assert-no-retired-keys! primary))
+  (let [cs (vec controls)]
+    (doseq [d cs]
+      (assert-no-retired-keys! d))
+    {:primary primary :controls cs}))
 
 (defn surface-controls
   "Normalizes a surface map `{:primary :controls}` or bare descriptor
@@ -344,7 +393,7 @@
   [descs]
   (vec (filter #(nil? (check-descriptor %)) descs)))
 
-;; ---------- constructors (never throw; preserve unknown opts for validation) ----------
+;; ---------- constructors (reject retired keys; preserve other unknown opts for validation) ----------
 
 (defn nav-tab
   "Navigation descriptor: a mode, never an action. There is no cmd parameter."
@@ -355,11 +404,14 @@
   ([id label consequence cmd]
    (action* id label consequence cmd {}))
   ([id label consequence cmd opts]
-   ;; Merge opts verbatim (no silent select-keys stripping) so typos
+   ;; Fail loudly on retired v0.4 legacy keys / bare :destructive so they can
+   ;; never silently render enabled or unconfirmed when per-frame validation is
+   ;; off. Merge other opts verbatim (no silent select-keys stripping) so typos
    ;; surface as :ui/unknown-keys at check-descriptor / validate-descriptor.
-   (merge {:kind :action :id id :label label
-           :consequence consequence :cmd cmd}
-          opts)))
+   (assert-no-retired-keys!
+    (merge {:kind :action :id id :label label
+            :consequence consequence :cmd cmd}
+           opts))))
 
 (defn action
   ([id label consequence cmd] (action* id label consequence cmd))
@@ -436,10 +488,11 @@
 
 (defn simulate-select
   "Pure & total: returns what selecting `desc` with `next-val` would emit,
-   nil for no-op / disabled / locked / display / disclosure / malformed, or
-   `{:confirm-required mode :cmd cmd}` for destructive actions."
+   nil for no-op / disabled / locked / display / disclosure / malformed /
+   retired-legacy-key descriptors, or `{:confirm-required mode :cmd cmd}`
+   for destructive actions."
   [desc next-val]
-  (when (map? desc)
+  (when (and (map? desc) (not (has-retired-keys? desc)))
     (when-let [sim (get-in control-specs [(:kind desc) :simulate])]
       (sim desc next-val))))
 
@@ -484,9 +537,10 @@
 (defn text-commit
   "Pure commit decision for `:text-input` using the sum-type event tag
    `:editing | :committed | :escaped` so the illegal `deactivated? && escaped?`
-   state is unrepresentable."
+   state is unrepresentable. Never commits descriptors carrying retired legacy keys."
   [desc draft event]
   (when (and (= :committed event)
+             (not (has-retired-keys? desc))
              (not (locked? desc))
              (some? draft)
              (not= draft (:value desc)))
@@ -495,7 +549,7 @@
 (defn gate-styled-action
   "Pure boundary gate ensuring custom `:action-styles` renderers control visual
    skinning only and can never bypass `:disabled-reason` or 2-step destructive
-   `confirm-armed` gating.
+   `confirm-armed` gating. Fails loudly on retired legacy keys / bare `:destructive`.
    Given validated action descriptor `d` and context map
    `{:emit! :confirm-atom :confirm-armed :confirm-key :surface-id :now-ms}`,
    returns `{:descriptor d' :ctx ctx' :disabled? bool :armed? bool}`:
@@ -507,6 +561,7 @@
    - Benign / state-changing (or `handles-confirm?` true): passes `:emit!` through."
   ([d ctx] (gate-styled-action d ctx false))
   ([d ctx handles-confirm?]
+   (assert-no-retired-keys! d)
    (let [disabled? (some? (:disabled-reason d))]
      (cond
        disabled?

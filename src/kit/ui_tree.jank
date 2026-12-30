@@ -53,17 +53,33 @@
 
 ;; ---------- command resolution & callback combinators ----------
 
+(def retired-cmd-opcodes
+  "Retired v0.4 command-opcode tags removed in v0.5.0. Passing a tagged vector
+   starting with one of these tags to `resolve-cmd` fails loudly instead of
+   silently emitting the leftover opcode vector verbatim and dropping `v`."
+  #{:cmd/static :ui/set :assoc :assoc-in :event :event-in})
+
 (defn resolve-cmd
   "Resolves a command spec against an emitted widget value `v`:
      - `nil`           -> `nil`
      - `(fn? spec)`    -> `(spec v)` (plain Clojure function, `partial`,
                           `cmd-with`, or `update-cmd`)
+     - retired v0.4 opcode vector (`retired-cmd-opcodes`) -> throws `ex-info`
+                          with `{:code :ui/retired-cmd-opcode :tag tag :spec spec}`
      - any other value -> `spec` (plain static command value such as
                           `{:cmd :save}`, `:next`, or `[:nav :home]`)"
   [spec v]
   (cond
     (nil? spec) nil
     (fn? spec)  (spec v)
+    (and (tagged-node? spec)
+         (contains? retired-cmd-opcodes (nth spec 0)))
+    (let [tag (nth spec 0)]
+      (throw (ex-info (str "Retired kit.ui-tree command opcode " tag
+                           " is not supported in v0.5.0; pass a function (e.g. partial, cmd-with, update-cmd)")
+                      {:code :ui/retired-cmd-opcode
+                       :tag  tag
+                       :spec spec})))
     :else       spec))
 
 (defn cmd-with

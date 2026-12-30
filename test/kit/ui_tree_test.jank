@@ -31,12 +31,27 @@
     (is (= :next
            (tree/resolve-cmd :next :ignored)))
     (is (= [:nav :home]
-           (tree/resolve-cmd [:nav :home] :ignored)))
-    ;; Former opcode-shaped vectors are not interpreted as a mini-language
-    (is (= [:ui/set :theme]
-           (tree/resolve-cmd [:ui/set :theme] :ibad)))
-    (is (= [:cmd/static {:cmd :save}]
-           (tree/resolve-cmd [:cmd/static {:cmd :save}] :ignored))))
+           (tree/resolve-cmd [:nav :home] :ignored))))
+
+  (testing "retired command-opcode tags are rejected loudly and emit nothing"
+    (let [emitted (atom [])
+          emit!   (fn [c] (swap! emitted conj c))
+          cases   [[:cmd/static [:cmd/static {:cmd :save}] :ignored]
+                   [:ui/set     [:ui/set :theme] :ibad]
+                   [:assoc      [:assoc {:cmd :char/faction} :faction-id] :atreides]
+                   [:assoc-in   [:assoc-in {:cmd :char} [:profile :name]] "Paul"]
+                   [:event      [:event :char {:type :char/set-field} :value] "Paul"]
+                   [:event-in   [:event-in :char {:type :char/set-asset} [:asset :tangible?]] true]]]
+      (doseq [[tag spec v] cases]
+        (let [err-data (try
+                         (emit! (tree/resolve-cmd spec v))
+                         nil
+                         (catch cpp/jank.runtime.object_ref e
+                           (or (ex-data e) {:thrown true})))]
+          (is (some? err-data) (str "retired opcode " tag " must throw"))
+          (is (= :ui/retired-cmd-opcode (:code err-data)) (str tag " error code"))
+          (is (= tag (:tag err-data)) (str tag " error tag"))))
+      (is (empty? @emitted) "no command may be emitted when a retired opcode is rejected")))
 
   (testing "function callbacks: plain fn, partial, cmd-with, and update-cmd"
     (let [wrap (fn [ev] {:cmd :char :event ev})

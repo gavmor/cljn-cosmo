@@ -56,9 +56,9 @@
                (facade/simulate-select sum-d nil)))))
 
     (testing "rejection of bare :destructive, unknown confirm modes, and legacy :confirm key"
-      (let [bare-d    (facade/action :rm "Remove" :destructive {:cmd :rm})
-            legacy-c  (facade/action :rm "Remove" :destructive {:cmd :rm} {:confirm :modal})
-            extra-c   (facade/destructive :rm "Remove" {:cmd :rm} {:confirm :arm-relabel})
+      (let [bare-d    {:kind :action :id :rm :label "Remove" :consequence :destructive :cmd {:cmd :rm}}
+            legacy-c  {:kind :action :id :rm :label "Remove" :consequence :destructive :cmd {:cmd :rm} :confirm :modal}
+            extra-c   (assoc (facade/destructive :rm "Remove" {:cmd :rm}) :confirm :arm-relabel)
             bad-mode  (facade/action :rm "Remove" [:destructive :bogus] {:cmd :rm})
             prim-dest (facade/primary :nuke "Nuke" [:destructive :arm-relabel] {:cmd :nuke})]
         (is (false? (facade/destructive? bare-d)))
@@ -257,6 +257,75 @@
             g-hc     (facade/gate-styled-action dis-dest {:emit! emit!} true)]
         (is (true? (:disabled? g-hc)))
         (is (nil? (get-in g-hc [:ctx :emit!])))))))
+
+(defn- catch-ex-data [f]
+  (try
+    (f)
+    nil
+    (catch cpp/jank.runtime.object_ref e
+      (or (ex-data e) {:thrown true}))))
+
+(deftest retired-legacy-keys-fail-loudly-test
+  (testing "action constructors reject retired keys (:locked?, :locked-reason, :lock-reason, :confirm) and bare :destructive"
+    (doseq [[label thunk expected-key bare-dest?]
+            [[:locked?       #(facade/benign :go "Go" {:cmd :go} {:locked? true})                  :locked?       false]
+             [:locked?-false #(facade/benign :go "Go" {:cmd :go} {:locked? false})                 :locked?       false]
+             [:locked-reason #(facade/benign :go "Go" {:cmd :go} {:locked-reason "Old"})           :locked-reason false]
+             [:lock-reason   #(facade/benign :go "Go" {:cmd :go} {:lock-reason "Old"})             :lock-reason   false]
+             [:confirm       #(facade/destructive :rm "Remove" {:cmd :rm} {:confirm :arm-relabel}) :confirm       false]
+             [:bare-dest     #(facade/action :rm "Remove" :destructive {:cmd :rm})                 nil            true]
+             [:bare-dest-opt #(facade/benign :rm "Remove" {:cmd :rm} {:consequence :destructive})  nil            true]
+             [:legacy-combo  #(facade/action :rm "Remove" :destructive {:cmd :rm} {:confirm :modal}) :confirm     true]]]
+      (let [data (catch-ex-data thunk)]
+        (is (some? data) (str label " must fail loudly instead of silently building a descriptor"))
+        (is (= :ui/retired-legacy-keys (:code data)) (str label " error code"))
+        (when expected-key
+          (is (contains? (set (:keys data)) expected-key) (str label " must report " expected-key)))
+        (when bare-dest?
+          (is (true? (:bare-destructive? data)) (str label " must flag :bare-destructive?"))))))
+
+  (testing "surface boundary rejects hand-built legacy maps in :primary and :controls"
+    (let [legacy-maps
+          [{:kind :action :id :a1 :label "A" :consequence :benign :cmd {:cmd :a} :locked? true}
+           {:kind :action :id :a2 :label "A" :consequence :benign :cmd {:cmd :a} :locked-reason "Old"}
+           {:kind :action :id :a3 :label "A" :consequence :benign :cmd {:cmd :a} :lock-reason "Old"}
+           {:kind :action :id :a4 :label "A" :consequence :destructive :cmd {:cmd :a}}
+           {:kind :action :id :a5 :label "A" :consequence [:destructive :modal] :cmd {:cmd :a} :confirm :modal}
+           (assoc (facade/toggle :t "Flag" false {:cmd :t}) :locked? true)
+           (assoc (facade/text-input :i "Name" "a" {:cmd :i}) :locked-reason "Old")
+           (assoc (facade/bounded-numeric :n "N" 5 0 10 {:cmd :n}) :lock-reason "Old")]]
+      (doseq [m legacy-maps]
+        (is (= :ui/retired-legacy-keys
+               (:code (catch-ex-data #(facade/surface nil [m]))))
+            (str "surface :controls must reject " m))
+        (is (= :ui/retired-legacy-keys
+               (:code (catch-ex-data #(facade/surface m []))))
+            (str "surface :primary must reject " m)))))
+
+  (testing "legacy maps are never simulated enabled/unconfirmed or gated as live controls"
+    (let [emitted    (atom [])
+          emit!      (fn [c] (swap! emitted conj c))
+          locked-act {:kind :action :id :go :label "Go" :consequence :benign :cmd {:cmd :go} :locked? true}
+          lr-act     {:kind :action :id :go :label "Go" :consequence :benign :cmd {:cmd :go} :locked-reason "Old"}
+          lk-act     {:kind :action :id :go :label "Go" :consequence :benign :cmd {:cmd :go} :lock-reason "Old"}
+          bare-dest  {:kind :action :id :rm :label "Remove" :consequence :destructive :cmd {:cmd :rm}}
+          conf-act   {:kind :action :id :rm :label "Remove" :consequence [:destructive :modal] :cmd {:cmd :rm} :confirm :modal}
+          locked-inp (assoc (facade/text-input :n "Name" "a" {:cmd :set}) :locked? true)
+          locked-tog (assoc (facade/toggle :t "Flag" false {:cmd :t}) :locked? true)
+          locked-sel (assoc (facade/selection :s "Pick" [:a :b] :a {:cmd :s}) :lock-reason "Old")
+          locked-num (assoc (facade/bounded-numeric :x "X" 5 0 10 {:cmd :x}) :locked-reason "Old")]
+      (doseq [m [locked-act lr-act lk-act bare-dest conf-act]]
+        (is (nil? (facade/simulate-select m nil))
+            (str "simulate-select must never emit for legacy map " m))
+        (is (= :ui/retired-legacy-keys
+               (:code (catch-ex-data #(facade/gate-styled-action m {:emit! emit!}))))
+            (str "gate-styled-action must reject legacy map " m)))
+      (is (nil? (facade/simulate-select locked-inp "b")))
+      (is (nil? (facade/text-commit locked-inp "b" :committed)))
+      (is (nil? (facade/simulate-select locked-tog true)))
+      (is (nil? (facade/simulate-select locked-sel :b)))
+      (is (nil? (facade/simulate-select locked-num 8)))
+      (is (empty? @emitted)))))
 
 (defn -main [& _]
   (let [{:keys [fail error]} (run-tests 'kit.ui-facade-test)]

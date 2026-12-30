@@ -266,3 +266,47 @@
       :select-id       select-id
       :syncing?        syncing?
       :next-synced-map final-map})))
+
+(defn require-tab-sync-memory
+  "Validates and extracts caller-owned tab-sync memory from `opts-or-ctx`.
+   Fails loudly with `ex-info` (`:code :ui/missing-tab-sync-memory`) when
+   `atom-key` (e.g. `:state-atom` or `:tab-sync-atom`) is missing or nil.
+   Never falls back to an unreconciled path or to unrelated state such as
+   `:confirm-atom`."
+  [opts-or-ctx atom-key key-opt default-key caller-name]
+  (let [state-atom (when (map? opts-or-ctx) (get opts-or-ctx atom-key))]
+    (when-not state-atom
+      (throw (ex-info (str caller-name " requires caller-owned " atom-key
+                           " in options/ctx (no hidden global or fallback)")
+                      {:code     :ui/missing-tab-sync-memory
+                       :caller   caller-name
+                       :atom-key atom-key})))
+    (let [skey       (if (contains? opts-or-ctx key-opt)
+                       (get opts-or-ctx key-opt)
+                       default-key)
+          synced-map (if (some? skey) (get @state-atom skey) @state-atom)]
+      {:atom       state-atom
+       :key        skey
+       :synced-map synced-map})))
+
+(defn run-nav-tab-bar!
+  "Shared wrapper orchestration for `kit.imgui/nav-tabs!` and
+   `kit.ui-components/nav-tab-bar!`.
+   Requires caller-owned tab memory via `require-tab-sync-memory` before
+   drawing, plans `SetSelected` via `nav-tab-sync-plan`, invokes
+   `(draw-tabs-fn syncing? select-id)` -> `reported-selected-id`, reconciles
+   via `nav-tab-step`, updates the caller's atom if changed, and returns
+   `:clicked-id` (`nil` on syncing frames)."
+  [opts-or-ctx atom-key key-opt default-key caller-name bar-id active-id explicit-sync-id draw-tabs-fn]
+  (let [{:keys [atom key synced-map]}
+        (require-tab-sync-memory opts-or-ctx atom-key key-opt default-key caller-name)
+        {:keys [syncing? select-id]}
+        (nav-tab-sync-plan synced-map bar-id active-id explicit-sync-id)
+        reported (draw-tabs-fn syncing? select-id)
+        {:keys [clicked-id next-synced-map]}
+        (nav-tab-step synced-map bar-id active-id reported explicit-sync-id)]
+    (when (not= next-synced-map synced-map)
+      (if (some? key)
+        (swap! atom assoc key next-synced-map)
+        (reset! atom next-synced-map)))
+    clicked-id))

@@ -128,55 +128,38 @@
 (defn nav-tab-bar!
   "Renders a vector of `kit.ui-facade/nav-tab` (:mode) descriptors.
    Returns the clicked tab `:id` on transition (never a domain `:cmd`), or nil.
-   Optional `ctx` may supply caller-owned widget memory (no hidden global):
-     :tab-sync-atom  atom holding either a shell state map (stored under
-                     `:tab-sync-key`, default `:nav-tab-sync`) or `{bar-id id}`
-                     directly when `:tab-sync-key nil`. Falls back to
-                     `:confirm-atom` when `:tab-sync-atom` is not provided.
+   Caller MUST supply widget memory in `ctx` (fails loudly with
+   `:ui/missing-tab-sync-memory` if missing; no hidden global and never falls
+   back to `:confirm-atom`):
+     :tab-sync-atom  (required) atom holding either a shell state map (stored
+                     under `:tab-sync-key`, default `:nav-tab-sync`) or
+                     `{bar-id id}` directly when `:tab-sync-key nil`.
+     :tab-sync-key   key in `:tab-sync-atom` (default `:nav-tab-sync`; `nil`
+                     to store the sync map at the atom root).
    Selects a tab via `SetSelected` ONLY when the active tab id changes from the
    last synced id (or explicit `sync-id` is non-nil) and returns `nil` on that
    syncing frame."
-  ([bar-id tabs sync-id]
-   (nav-tab-bar! bar-id tabs sync-id nil))
-  ([bar-id tabs sync-id ctx]
-   (let [active-id  (some (fn [d] (when (and (map? d) (:active? d)) (:id d))) tabs)
-         state-atom (when (map? ctx) (or (:tab-sync-atom ctx) (:confirm-atom ctx)))
-         skey       (if (and (map? ctx) (contains? ctx :tab-sync-key))
-                      (:tab-sync-key ctx)
-                      :nav-tab-sync)
-         synced-map (when state-atom
-                      (if (some? skey) (get @state-atom skey) @state-atom))
-         {:keys [syncing? select-id]}
-         (if state-atom
-           (imgui-logic/nav-tab-sync-plan synced-map bar-id active-id sync-id)
-           {:syncing?  (some? sync-id)
-            :select-id sync-id})
-         reported
-         (with-conditional-scope! (begin-tab-bar bar-id) #(end-tab-bar) nil
-           (fn []
-             (reduce
-              (fn [sel d]
-                (or (with-valid-descriptor d ctx
-                      (fn [{:keys [id] :as valid}]
-                        (with-conditional-scope!
-                          (begin-tab-item (facade/imgui-label valid)
-                                          (and syncing? (= select-id id)))
-                          #(end-tab-item)
-                          sel
-                          (fn [] id))))
-                    sel))
-              nil
-              tabs)))]
-     (if state-atom
-       (let [{:keys [clicked-id next-synced-map]}
-             (imgui-logic/nav-tab-step synced-map bar-id active-id reported sync-id)]
-         (when (not= next-synced-map synced-map)
-           (if (some? skey)
-             (swap! state-atom assoc skey next-synced-map)
-             (reset! state-atom next-synced-map)))
-         clicked-id)
-       (when (and (not syncing?) (some? reported) (not= reported active-id))
-         reported)))))
+  [bar-id tabs sync-id ctx]
+  (let [active-id (some (fn [d] (when (and (map? d) (:active? d)) (:id d))) tabs)]
+    (imgui-logic/run-nav-tab-bar!
+     ctx :tab-sync-atom :tab-sync-key :nav-tab-sync "kit.ui-components/nav-tab-bar!"
+     bar-id active-id sync-id
+     (fn [syncing? select-id]
+       (with-conditional-scope! (begin-tab-bar bar-id) #(end-tab-bar) nil
+         (fn []
+           (reduce
+            (fn [sel d]
+              (or (with-valid-descriptor d ctx
+                    (fn [{:keys [id] :as valid}]
+                      (with-conditional-scope!
+                        (begin-tab-item (facade/imgui-label valid)
+                                        (and syncing? (= select-id id)))
+                        #(end-tab-item)
+                        sel
+                        (fn [] id))))
+                  sel))
+            nil
+            tabs)))))))
 
 (defn- resolve-width [w]
   (cond

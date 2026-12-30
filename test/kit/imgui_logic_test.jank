@@ -247,3 +247,78 @@
         (is (nil? (:select-id p4)))
         (is (nil? (:clicked-id p4)))
         (is (= {:bar-a :tab1 :bar-b :sub2} (:next-synced-map p4)))))))
+
+(deftest nav-tab-wrapper-memory-requirement-test
+  (let [catch-ex-data
+        (fn [f]
+          (try
+            (f)
+            nil
+            (catch cpp/jank.runtime.object_ref e
+              (or (ex-data e) {:thrown e}))))]
+
+    (testing "nav-tabs! wrapper fails loudly without :state-atom and never draws"
+      (let [drawn?       (atom false)
+            confirm-atom (atom {:confirm-armed {:id :rm :expires-at-ms 9999}})
+            draw!        (fn [_ _] (reset! drawn? true) :a)]
+        (doseq [bad-opts [nil {} {:state-atom nil} {:confirm-atom confirm-atom} {:sync-id :b}]]
+          (let [err (catch-ex-data
+                     #(logic/run-nav-tab-bar!
+                       bad-opts :state-atom :state-key :nav-tab-sync
+                       "kit.imgui/nav-tabs!" :main :b nil draw!))]
+            (is (= :ui/missing-tab-sync-memory (:code err))
+                (str "expected :ui/missing-tab-sync-memory for opts " (pr-str bad-opts)))
+            (is (= :state-atom (:atom-key err)))))
+        (is (false? @drawn?) "draw-tabs-fn must never run when :state-atom is missing")
+        (is (= {:confirm-armed {:id :rm :expires-at-ms 9999}} @confirm-atom))))
+
+    (testing "nav-tab-bar! wrapper requires :tab-sync-atom and never falls back to :confirm-atom"
+      (let [drawn?       (atom false)
+            confirm-atom (atom {:confirm-armed {:id :rm :expires-at-ms 9999}})
+            draw!        (fn [_ _] (reset! drawn? true) :a)]
+        (doseq [bad-ctx [nil {} {:tab-sync-atom nil} {:confirm-atom confirm-atom}]]
+          (let [err (catch-ex-data
+                     #(logic/run-nav-tab-bar!
+                       bad-ctx :tab-sync-atom :tab-sync-key :nav-tab-sync
+                       "kit.ui-components/nav-tab-bar!" :main :b nil draw!))]
+            (is (= :ui/missing-tab-sync-memory (:code err))
+                (str "expected :ui/missing-tab-sync-memory for ctx " (pr-str bad-ctx)))
+            (is (= :tab-sync-atom (:atom-key err)))))
+        (is (false? @drawn?) "draw-tabs-fn must never run when :tab-sync-atom is missing")
+        (is (= {:confirm-armed {:id :rm :expires-at-ms 9999}} @confirm-atom))))
+
+    (testing "wrapper with caller-owned atom reconciles 1-frame lag and keeps :confirm-atom isolated"
+      (let [tab-atom     (atom {})
+            confirm-atom (atom {:confirm-armed {:id :rm :expires-at-ms 9999}})
+            imgui-sel    (atom :a)
+            pending-sel  (atom nil)
+            step-wrapper (fn [active-id user-click]
+                           (let [cur (or user-click @pending-sel @imgui-sel)]
+                             (reset! imgui-sel cur)
+                             (reset! pending-sel nil)
+                             (logic/run-nav-tab-bar!
+                              {:tab-sync-atom tab-atom :confirm-atom confirm-atom}
+                              :tab-sync-atom :tab-sync-key :nav-tab-sync
+                              "kit.ui-components/nav-tab-bar!" :main active-id nil
+                              (fn [syncing? select-id]
+                                (when syncing?
+                                  (reset! pending-sel select-id))
+                                cur))))]
+        ;; Initial sync to :b (ImGui starts on :a) -> nil, selects :b for next frame
+        (is (nil? (step-wrapper :b nil)))
+        (is (= :b @pending-sel))
+        ;; Frame 2: settled on :b -> nil
+        (is (nil? (step-wrapper :b nil)))
+        (is (nil? @pending-sel))
+        ;; Outside view change :b -> :c -> nil over several frames
+        (is (nil? (step-wrapper :c nil)))
+        (is (= :c @pending-sel))
+        (is (nil? (step-wrapper :c nil)))
+        (is (nil? (step-wrapper :c nil)))
+        ;; Real user click on :a -> returns :a once, then nil
+        (is (= :a (step-wrapper :c :a)))
+        (is (nil? (step-wrapper :a nil)))
+        (is (nil? (step-wrapper :a nil)))
+        ;; :confirm-atom was never touched
+        (is (= {:confirm-armed {:id :rm :expires-at-ms 9999}} @confirm-atom))
+        (is (= {:nav-tab-sync {:main :a}} @tab-atom))))))

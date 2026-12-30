@@ -27,7 +27,7 @@
 (defn strip-comments-and-strings
   "Blanks Clojure/jank string literals and `;` line comments to spaces while
    preserving line numbers, so docstrings/comments mentioning banned forms
-   (e.g. \"zero (for ...) bloat\") never trigger false positives."
+   (e.g. \"(:include ...)\" or \"ui.button\") never trigger false positives."
   [^String src]
   (let [n  (.length src)
         sb (StringBuilder. n)]
@@ -86,11 +86,7 @@
   [[:native-interop-in-view
     #"(\(:include\b|\(:refer-global\b|\bcpp/|\bkit\.ui-components\b)"]
    [:raw-ui-in-view
-    #"\bui\.[a-z_]+"]
-   [:bloat-macro-in-view
-    #"\(\s*(case|for|doseq)\b"]
-   [:cmd-closure-in-view
-    #":(cmd|on-change)\s+(\(fn\b|#\()"]])
+    #"\bui\.[a-z_]+"]])
 
 (defn check-dir
   "Run all UI facade checks on app-root / src-rel.
@@ -99,9 +95,10 @@
        `.ui-facade-allow`, no raw descriptor literals.
      - Path 2 (`.ui-facade-panes`): allows layout/text `ui.*` helpers while
        banning raw interactive widgets.
-     - Path 1 (`.ui-facade-views`, opt-in): strict pure Hiccup + `kit.ui-facade`
-       views — zero C++ includes/interop, zero `ui.*`, zero `case`/`for`/`doseq`,
-       and zero inline `:cmd`/`:on-change` closures.
+     - Path 1 (`.ui-facade-views`, opt-in): pure display-free views — zero C++
+       includes/interop and zero raw `ui.*` bridge calls. Standard Clojure
+       control flow (`for`, `doseq`, `case`) and closures (`(fn ...)`, `#(...)`)
+       are allowed.
    Returns {:ok? bool :violations [{:rule kw :file str :line int :text str} ...]}."
   ([^File app-root] (check-dir app-root "src"))
   ([^File app-root src-rel]

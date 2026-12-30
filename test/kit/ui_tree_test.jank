@@ -21,42 +21,61 @@
              (list nil "hello" [42 false [[:btn "B" :b]]])])))))
 
 (deftest resolve-cmd-and-combinators-test
-  (testing "strict closed tagged-choice command templates"
+  (testing "nil command specs resolve to nil"
+    (is (nil? (tree/resolve-cmd nil :ignored)))
+    (is (nil? (tree/resolve-cmd nil nil))))
+
+  (testing "plain static command values pass through verbatim"
     (is (= {:cmd :save}
-           (tree/resolve-cmd [:cmd/static {:cmd :save}] :ignored)))
-    (is (= {:cmd :ui/set :key :theme :value :ibad}
-           (tree/resolve-cmd [:ui/set :theme] :ibad)))
-    (is (= {:cmd :char/faction :faction-id :atreides}
-           (tree/resolve-cmd [:assoc {:cmd :char/faction} :faction-id] :atreides)))
-    (is (= {:cmd :x :nested {:a 7}}
-           (tree/resolve-cmd [:assoc-in {:cmd :x :nested {}} [:nested :a]] 7)))
-    (is (= {:cmd :char :event {:type :char/gm-edit :on? true}}
-           (tree/resolve-cmd [:event :char {:type :char/gm-edit} :on?] true)))
-    (is (= {:cmd :char :event {:type :char/set-asset :idx 0 :asset {:label "Crysknife"}}}
-           (tree/resolve-cmd [:event-in :char {:type :char/set-asset :idx 0 :asset {}}
-                              [:asset :label]]
-                             "Crysknife")))
-    ;; Bare maps are never conflated with templates
-    (is (nil? (tree/resolve-cmd {:cmd :save} :ignored))))
+           (tree/resolve-cmd {:cmd :save} :ignored)))
+    (is (= :next
+           (tree/resolve-cmd :next :ignored)))
+    (is (= [:nav :home]
+           (tree/resolve-cmd [:nav :home] :ignored))))
 
-  (testing "custom extra-resolvers and fn fallback"
-    (let [extra {:char (fn [[_ base k] v] {:cmd :char :event (assoc base k v)})}]
-      (is (= {:cmd :char :event {:type :foo :x 9}}
-             (tree/resolve-cmd [:char {:type :foo} :x] 9 extra)))
-      (is (= {:custom 10}
-             (tree/resolve-cmd (fn [v] {:custom (* 2 v)}) 5 extra)))
-      (is (nil? (tree/resolve-cmd nil 5 extra)))))
+  (testing "retired command-opcode tags are rejected loudly and emit nothing"
+    (let [emitted (atom [])
+          emit!   (fn [c] (swap! emitted conj c))
+          cases   [[:cmd/static [:cmd/static {:cmd :save}] :ignored]
+                   [:ui/set     [:ui/set :theme] :ibad]
+                   [:assoc      [:assoc {:cmd :char/faction} :faction-id] :atreides]
+                   [:assoc-in   [:assoc-in {:cmd :char} [:profile :name]] "Paul"]
+                   [:event      [:event :char {:type :char/set-field} :value] "Paul"]
+                   [:event-in   [:event-in :char {:type :char/set-asset} [:asset :tangible?]] true]]]
+      (doseq [[tag spec v] cases]
+        (let [err-data (try
+                         (emit! (tree/resolve-cmd spec v))
+                         nil
+                         (catch cpp/jank.runtime.object_ref e
+                           (or (ex-data e) {:thrown true})))]
+          (is (some? err-data) (str "retired opcode " tag " must throw"))
+          (is (= :ui/retired-cmd-opcode (:code err-data)) (str tag " error code"))
+          (is (= tag (:tag err-data)) (str tag " error tag"))))
+      (is (empty? @emitted) "no command may be emitted when a retired opcode is rejected")))
 
-  (testing "point-free callback combinators"
+  (testing "function callbacks: plain fn, partial, cmd-with, and update-cmd"
     (let [wrap (fn [ev] {:cmd :char :event ev})
           f1   (tree/cmd-with wrap {:type :char/set-field :field :name} :value)
           f2   (tree/update-cmd wrap {:type :char/set-asset :idx 1}
                                 :asset {:label "Old" :tangible? false} :tangible?)]
+      (is (= {:custom 10}
+             (tree/resolve-cmd (fn [v] {:custom (* 2 v)}) 5)))
+      (is (= {:cmd :char/faction :faction-id :atreides}
+             (tree/resolve-cmd (partial assoc {:cmd :char/faction} :faction-id) :atreides)))
       (is (= {:cmd :char :event {:type :char/set-field :field :name :value "Paul"}}
-             (f1 "Paul")))
+             (tree/resolve-cmd f1 "Paul")))
       (is (= {:cmd :char :event {:type :char/set-asset :idx 1
                                  :asset {:label "Old" :tangible? true}}}
-             (f2 true))))))
+             (tree/resolve-cmd f2 true)))
+      (is (= {:cmd :char :event {:type :char/set-field :field :name :value "Leto"}}
+             (f1 "Leto")))
+      (is (= {:cmd :char :event {:type :char/set-asset :idx 1
+                                 :asset {:label "Old" :tangible? false}}}
+             (f2 false)))))
+
+  (testing "command-opcode mini-language is retired (default-cmd-resolvers removed)"
+    (is (nil? (ns-resolve 'kit.ui-tree 'default-cmd-resolvers)))
+    (is (not (contains? (ns-publics 'kit.ui-tree) 'default-cmd-resolvers)))))
 
 (deftest interpret-headless-tree-test
   (testing "headless 3-arg (fn [attrs children ctx]) interpretation with first-class ui-facade maps"

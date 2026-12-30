@@ -1,0 +1,161 @@
+(ns kit.imgui-logic-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [kit.imgui-logic :as logic]))
+
+(deftest imgui-label-test
+  (testing "id->str handles keywords, namespaced keywords, symbols, strings, numbers, and nil/blank"
+    (is (nil? (logic/id->str nil)))
+    (is (nil? (logic/id->str "")))
+    (is (nil? (logic/id->str "   ")))
+    (is (= "save" (logic/id->str :save)))
+    (is (= "item/delete" (logic/id->str :item/delete)))
+    (is (= "sym" (logic/id->str 'sym)))
+    (is (= "ns/sym" (logic/id->str 'ns/sym)))
+    (is (= "row-3" (logic/id->str "row-3")))
+    (is (= "42" (logic/id->str 42))))
+
+  (testing "imgui-label formats visible label and optional ##id cleanly"
+    (is (= "Save" (logic/imgui-label "Save")))
+    (is (= "" (logic/imgui-label nil)))
+    (is (= "Save##save-btn" (logic/imgui-label "Save" :save-btn)))
+    (is (= "Delete##item/del" (logic/imgui-label "Delete" :item/del)))
+    (is (= "Save##row-1" (logic/imgui-label "Save" "row-1")))
+    (is (= "Save" (logic/imgui-label "Save" nil)))
+    (is (= "Save" (logic/imgui-label "Save" "   ")))
+    (is (= "##hidden-only" (logic/imgui-label nil :hidden-only)))))
+
+(deftest confirm-state-machine-test
+  (testing "default timeout is 4000ms"
+    (is (= 4000 logic/default-confirm-window-ms)))
+
+  (testing "first click arms; second click within timeout confirms and clears"
+    (let [[armed1 outcome1] (logic/confirm-click nil :wipe 1000)]
+      (is (= :armed outcome1))
+      (is (= {:id :wipe :expires-at-ms 5000} armed1))
+      (is (true? (logic/confirm-armed? armed1 :wipe 1000)))
+      (is (true? (logic/confirm-armed? armed1 :wipe 5000)))
+      (is (false? (logic/confirm-armed? armed1 :wipe 5001)))
+      (is (false? (logic/confirm-armed? armed1 :other 1500)))
+      (let [[armed2 outcome2] (logic/confirm-click armed1 :wipe 3500)]
+        (is (= :confirmed outcome2))
+        (is (nil? armed2))
+        (is (false? (logic/confirm-armed? armed2 :wipe 3500))))))
+
+  (testing "expired arm re-arms instead of confirming"
+    (let [[armed1 _]       (logic/confirm-click nil :wipe 1000)
+          [armed2 outcome] (logic/confirm-click armed1 :wipe 5001)]
+      (is (= :armed outcome))
+      (is (= {:id :wipe :expires-at-ms 9001} armed2))))
+
+  (testing "clicking a different destructive id replaces the armed id"
+    (let [[armed1 _]       (logic/confirm-click nil :delete-a 1000)
+          [armed2 outcome] (logic/confirm-click armed1 :delete-b 2000)]
+      (is (= :armed outcome))
+      (is (= {:id :delete-b :expires-at-ms 6000} armed2))
+      (is (false? (logic/confirm-armed? armed2 :delete-a 2500)))
+      (is (true? (logic/confirm-armed? armed2 :delete-b 2500)))))
+
+  (testing "custom timeout window and malformed inputs are total"
+    (let [[armed1 outcome1] (logic/confirm-click nil :drop 100 1500)]
+      (is (= :armed outcome1))
+      (is (= {:id :drop :expires-at-ms 1600} armed1))
+      (is (= [nil :confirmed] (logic/confirm-click armed1 :drop 1600 1500))))
+    (let [[armed-fallback outcome] (logic/confirm-click nil :drop 100 -50)]
+      (is (= :armed outcome))
+      (is (= {:id :drop :expires-at-ms 4100} armed-fallback)))
+    (is (false? (logic/confirm-armed? nil :x 0)))
+    (is (false? (logic/confirm-armed? {:id nil :expires-at-ms 100} nil 50)))
+    (is (false? (logic/confirm-armed? {:id :x :expires-at-ms "bad"} :x 50))))
+
+  (testing "confirm-label relabels only when armed and supports custom prefix"
+    (is (= "Delete" (logic/confirm-label "Delete" false)))
+    (is (= "Delete" (logic/confirm-label "Delete" nil)))
+    (is (= "Confirm: Delete" (logic/confirm-label "Delete" true)))
+    (is (= "Really Delete" (logic/confirm-label "Delete" true "Really ")))
+    (is (= "Confirm: Delete" (logic/confirm-label "Delete" true nil)))
+    (is (= "Confirm: " (logic/confirm-label nil true)))))
+
+(deftest resolve-width-test
+  (testing "resolves :fill, :auto, nil, positive numbers, and rejects non-positive/invalid"
+    (is (= -1.0 (logic/resolve-width :fill)))
+    (is (nil? (logic/resolve-width :auto)))
+    (is (nil? (logic/resolve-width nil)))
+    (is (= 180.0 (logic/resolve-width 180)))
+    (is (= 120.5 (logic/resolve-width 120.5)))
+    (is (nil? (logic/resolve-width 0)))
+    (is (nil? (logic/resolve-width -40)))
+    (is (nil? (logic/resolve-width :unknown)))
+    (is (nil? (logic/resolve-width "200")))))
+
+(deftest clamp-numeric-test
+  (testing "clamps numeric values to [lo, hi] as double"
+    (is (= 5.0 (logic/clamp-numeric 5 0 10)))
+    (is (= 0.0 (logic/clamp-numeric -3 0 10)))
+    (is (= 10.0 (logic/clamp-numeric 42.5 0 10)))
+    (is (= 4.0 (logic/clamp-numeric 4 4 4)))
+    (is (= -2.5 (logic/clamp-numeric -2.5 -5.0 -1.0))))
+
+  (testing "total on invalid bounds or non-numeric inputs"
+    (is (nil? (logic/clamp-numeric 5 10 0)))
+    (is (nil? (logic/clamp-numeric nil 0 10)))
+    (is (nil? (logic/clamp-numeric 5 nil 10)))
+    (is (nil? (logic/clamp-numeric 5 0 nil)))
+    (is (nil? (logic/clamp-numeric "5" 0 10)))
+    (is (nil? (logic/clamp-numeric :nan 0 10)))))
+
+(deftest normalize-options-test
+  (testing "accepts bare [id ...] options"
+    (is (= [{:id :low :label "low"}
+            {:id :med :label "med"}
+            {:id :high :label "high"}]
+           (logic/normalize-options [:low :med :high] :med)))
+    (is (= [{:id "Alpha" :label "Alpha"}
+            {:id "Beta" :label "Beta"}]
+           (logic/normalize-options ["Alpha" "Beta"] "Alpha"))))
+
+  (testing "accepts [{:id :label} ...] option maps"
+    (is (= [{:id :a :label "House Atreides"}
+            {:id :h :label "House Harkonnen"}]
+           (logic/normalize-options [{:id :a :label "House Atreides"}
+                                     {:id :h :label "House Harkonnen"}]
+                                    :a))))
+
+  (testing "accepts options + labels map"
+    (is (= [{:id :a :label "Alpha"}
+            {:id :b :label "Beta"}
+            {:id :c :label "c"}]
+           (logic/normalize-options [:a :b :c] :a {:a "Alpha" :b "Beta"}))))
+
+  (testing "guarantees current value is present and selectable even if absent from options"
+    (is (= [{:id :low :label "low"}
+            {:id :high :label "high"}
+            {:id :legacy :label "legacy"}]
+           (logic/normalize-options [:low :high] :legacy)))
+    (is (= [{:id :low :label "Low"}
+            {:id :high :label "High"}
+            {:id :legacy :label "Legacy Mode"}]
+           (logic/normalize-options [:low :high] :legacy
+                                    {:low "Low" :high "High" :legacy "Legacy Mode"})))
+    (is (= [{:id nil :label "None"}]
+           (logic/normalize-options [] nil)))
+    (is (= [{:id :a :label "A"}
+            {:id nil :label "Unassigned"}]
+           (logic/normalize-options [:a] nil {:a "A" nil "Unassigned"}))))
+
+  (testing "deduplicates by :id keeping first occurrence"
+    (is (= [{:id :a :label "First"}
+            {:id :b :label "Second"}]
+           (logic/normalize-options [{:id :a :label "First"}
+                                     {:id :a :label "Duplicate"}
+                                     {:id :b :label "Second"}]
+                                    :a))))
+
+  (testing "CSV export and bidirectional label/value lookup (including nil :id)"
+    (let [norm (logic/normalize-options [nil :a :b] nil {nil "None" :a "Alpha" :b "Beta"})]
+      (is (= "None,Alpha,Beta" (logic/options->csv norm)))
+      (is (= "None" (logic/label-for-value norm nil)))
+      (is (= "Alpha" (logic/label-for-value norm :a)))
+      (is (= "missing" (logic/label-for-value norm :missing)))
+      (is (= {:found? true :id nil} (logic/value-for-label norm "None")))
+      (is (= {:found? true :id :b} (logic/value-for-label norm "Beta")))
+      (is (= {:found? false :id nil} (logic/value-for-label norm "NoSuchOption"))))))

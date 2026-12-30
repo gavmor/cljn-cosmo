@@ -1,6 +1,5 @@
 (ns kit.ui-tree
-  "Pure, zero-C++ Hiccup-style UI tree core & strict closed-choice command
-   template resolver (Kit 0.4.10).
+  "Pure, zero-C++ Hiccup-style UI tree core & command resolver.
 
    Unified eDSL boundary:
      - `nil` / `false`                -> no-op
@@ -52,41 +51,36 @@
                      :else acc))]
     (reduce step [] xs)))
 
-;; ---------- strict closed-choice command templates & combinators ----------
+;; ---------- command resolution & callback combinators ----------
 
-(def default-cmd-resolvers
-  "Closed tagged-choice command templates resolved without per-widget closures:
-     [:cmd/static cmd]             -> cmd (ignores emitted value)
-     [:ui/set k]                   -> {:cmd :ui/set :key k :value v}
-     [:assoc base-cmd k]           -> (assoc base-cmd k v)
-     [:assoc-in base-cmd path]     -> (assoc-in base-cmd path v)
-     [:event cmd-key base-ev k]    -> {:cmd cmd-key :event (assoc base-ev k v)}
-     [:event-in cmd-key base path] -> {:cmd cmd-key :event (assoc-in base path v)}"
-  {:cmd/static (fn [[_ cmd] _v] cmd)
-   :ui/set     (fn [[_ k] v] {:cmd :ui/set :key k :value v})
-   :assoc      (fn [[_ base k] v] (assoc base k v))
-   :assoc-in   (fn [[_ base path] v] (assoc-in base path v))
-   :event      (fn [[_ cmd-key base k] v]
-                 {:cmd cmd-key :event (assoc base k v)})
-   :event-in   (fn [[_ cmd-key base path] v]
-                 {:cmd cmd-key :event (assoc-in base path v)})})
+(def retired-cmd-opcodes
+  "Retired v0.4 command-opcode tags removed in v0.5.0. Passing a tagged vector
+   starting with one of these tags to `resolve-cmd` fails loudly instead of
+   silently emitting the leftover opcode vector verbatim and dropping `v`."
+  #{:cmd/static :ui/set :assoc :assoc-in :event :event-in})
 
 (defn resolve-cmd
-  "Strict command resolver: accepts only a tagged template vector `[tag & args]`
-   or a callback `(fn [v] cmd)`. Unrecognized shapes (including bare maps) return
-   nil rather than conflating static commands with templates. Optional
-   `extra-resolvers` map extends or overrides `default-cmd-resolvers`."
-  ([spec v] (resolve-cmd spec v nil))
-  ([spec v extra-resolvers]
-   (cond
-     (nil? spec) nil
-     (fn? spec)  (spec v)
-     (tagged-node? spec)
-     (let [tag (nth spec 0)
-           f   (or (when extra-resolvers (get extra-resolvers tag))
-                   (get default-cmd-resolvers tag))]
-       (when f (f spec v)))
-     :else nil)))
+  "Resolves a command spec against an emitted widget value `v`:
+     - `nil`           -> `nil`
+     - `(fn? spec)`    -> `(spec v)` (plain Clojure function, `partial`,
+                          `cmd-with`, or `update-cmd`)
+     - retired v0.4 opcode vector (`retired-cmd-opcodes`) -> throws `ex-info`
+                          with `{:code :ui/retired-cmd-opcode :tag tag :spec spec}`
+     - any other value -> `spec` (plain static command value such as
+                          `{:cmd :save}`, `:next`, or `[:nav :home]`)"
+  [spec v]
+  (cond
+    (nil? spec) nil
+    (fn? spec)  (spec v)
+    (and (tagged-node? spec)
+         (contains? retired-cmd-opcodes (nth spec 0)))
+    (let [tag (nth spec 0)]
+      (throw (ex-info (str "Retired kit.ui-tree command opcode " tag
+                           " is not supported in v0.5.0; pass a function (e.g. partial, cmd-with, update-cmd)")
+                      {:code :ui/retired-cmd-opcode
+                       :tag  tag
+                       :spec spec})))
+    :else       spec))
 
 (defn cmd-with
   "Point-free callback combinator: returns `(fn [v] (wrap (assoc base k v)))`."

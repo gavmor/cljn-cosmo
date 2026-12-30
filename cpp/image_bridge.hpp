@@ -40,6 +40,32 @@ bool png_writer_close(long writer);
 // fill_synthetic: gradient + disc test pattern (benchmarks/fixtures
 // without shipping huge assets).
 void fill_synthetic(long handle);
+// Batch warp (kit 0.4.17): GDAL-style approximate transformer.
+// The caller (jank) evaluates its exact inverse mapping only at a
+// coarse grid of nodes over the destination band; C++ bilinearly
+// interpolates source UV (and lambda/phi, for graticule overlay)
+// per output pixel and samples the source mip pyramid, so the
+// jank/C++ boundary is crossed O(grid nodes), not O(pixels).
+// Node (gx,gy) sits at destination pixel (gx*step_x, gy*step_y).
+// Pixels whose four surrounding nodes are not all valid stay
+// transparent; callers exact-render mixed-valid edge cells.
+// graticule_packed 0 disables the overlay; otherwise pixels within
+// grat_threshold radians of a grat_step_rad lambda/phi line take
+// that packed colour.
+long warp_create(long src_handle, long dst_w, long dst_h,
+                 long cols, long rows, double step_x, double step_y,
+                 long mip_level, long graticule_packed,
+                 double grat_step_rad, double grat_threshold);
+bool warp_node(long warp, long gx, long gy, double u, double v,
+               double lam, double phi, bool valid);
+long warp_render(long warp);  // new dst handle; frees the warp
+void warp_release(long warp);
+// Diff stats between two same-size handles (validation/benchmarks):
+// mean absolute per-channel difference, max channel difference,
+// and count of pixels whose alpha presence (0 vs >0) differs.
+double diff_mean(long a, long b);
+long diff_max(long a, long b);
+long diff_alpha_mismatch(long a, long b);
 void release(long handle);
 std::string last_error();
 

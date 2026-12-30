@@ -308,6 +308,188 @@ bool save_png(long handle, std::string const &path)
   return true;
 }
 
+namespace
+{
+struct Warp
+{
+  long src = 0;
+  int dst_w = 0, dst_h = 0, cols = 0, rows = 0;
+  double step_x = 1, step_y = 1;
+  long level = 0;
+  long grat_packed = 0;
+  double grat_step = 0, grat_threshold = 0;
+  struct Node { double u = 0, v = 0, lam = 0, phi = 0; bool valid = false; };
+  std::vector<Node> nodes;
+};
+std::map<long, Warp> warps;
+long next_warp = 1;
+} // namespace
+
+long warp_create(long src_handle, long dst_w, long dst_h,
+                 long cols, long rows, double step_x, double step_y,
+                 long mip_level, long graticule_packed,
+                 double grat_step_rad, double grat_threshold)
+{
+  if (!find(src_handle) || dst_w <= 0 || dst_h <= 0 ||
+      dst_w > 65536 || dst_h > 65536 ||
+      static_cast<long long>(dst_w) * dst_h > (1LL << 31) ||
+      cols < 1 || rows < 1 || cols > 65536 || rows > 65536 ||
+      step_x <= 0 || step_y <= 0)
+  {
+    error = "image.warp_create: bad handle or dimensions";
+    return 0;
+  }
+  build_mip(src_handle);
+  Warp w;
+  w.src = src_handle;
+  w.dst_w = static_cast<int>(dst_w);
+  w.dst_h = static_cast<int>(dst_h);
+  w.cols = static_cast<int>(cols);
+  w.rows = static_cast<int>(rows);
+  w.step_x = step_x;
+  w.step_y = step_y;
+  w.level = mip_level;
+  w.grat_packed = graticule_packed;
+  w.grat_step = grat_step_rad;
+  w.grat_threshold = grat_threshold;
+  w.nodes.assign(static_cast<size_t>(cols) * rows, Warp::Node{});
+  long id = next_warp++;
+  warps[id] = std::move(w);
+  error.clear();
+  return id;
+}
+
+bool warp_node(long warp, long gx, long gy, double u, double v,
+               double lam, double phi, bool valid)
+{
+  auto it = warps.find(warp);
+  if (it == warps.end() || gx < 0 || gy < 0 ||
+      gx >= it->second.cols || gy >= it->second.rows)
+  {
+    error = "image.warp_node: unknown warp or node out of range";
+    return false;
+  }
+  Warp::Node &n = it->second.nodes[static_cast<size_t>(gy) * it->second.cols + gx];
+  n.u = u; n.v = v; n.lam = lam; n.phi = phi; n.valid = valid;
+  return true;
+}
+
+long warp_render(long warp)
+{
+  auto it = warps.find(warp);
+  if (it == warps.end() || !find(it->second.src))
+  {
+    error = "image.warp_render: unknown warp or source";
+    warps.erase(warp);
+    return 0;
+  }
+  Warp w = std::move(it->second);
+  warps.erase(it);
+  Img out;
+  out.w = w.dst_w;
+  out.h = w.dst_h;
+  out.rgba.assign(static_cast<size_t>(w.dst_w) * w.dst_h * 4, 0);
+  auto node = [&](int gx, int gy) -> Warp::Node const & {
+    return w.nodes[static_cast<size_t>(gy) * w.cols + gx];
+  };
+  for (int py = 0; py < w.dst_h; ++py)
+  {
+    double fy = w.rows > 1 ? std::clamp(py / w.step_y, 0.0,
+                                        static_cast<double>(w.rows - 1)) : 0.0;
+    int gy = w.rows > 1 ? std::min(static_cast<int>(std::floor(fy)),
+                                    w.rows - 2) : 0;
+    double ty = w.rows > 1 ? fy - gy : 0.0;
+    int gy1 = std::min(gy + 1, w.rows - 1);
+    for (int px = 0; px < w.dst_w; ++px)
+    {
+      double fx = w.cols > 1 ? std::clamp(px / w.step_x, 0.0,
+                                          static_cast<double>(w.cols - 1)) : 0.0;
+      int gx = w.cols > 1 ? std::min(static_cast<int>(std::floor(fx)),
+                                      w.cols - 2) : 0;
+      double tx = w.cols > 1 ? fx - gx : 0.0;
+      int gx1 = std::min(gx + 1, w.cols - 1);
+      Warp::Node const &n00 = node(gx, gy), &n10 = node(gx1, gy);
+      Warp::Node const &n01 = node(gx, gy1), &n11 = node(gx1, gy1);
+      if (!(n00.valid && n10.valid && n01.valid && n11.valid))
+        continue;
+      auto interp = [&](double Warp::Node::*f) {
+        double top = n00.*f * (1 - tx) + n10.*f * tx;
+        double bot = n01.*f * (1 - tx) + n11.*f * tx;
+        return top * (1 - ty) + bot * ty;
+      };
+      double u = interp(&Warp::Node::u), v = interp(&Warp::Node::v);
+      if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+      long packed;
+      if (w.grat_packed != 0 && w.grat_step > 0)
+      {
+        double lam = interp(&Warp::Node::lam);
+        double phi = interp(&Warp::Node::phi);
+        auto dist = [&](double a) {
+          double q = a / w.grat_step;
+          return std::fabs(q - std::floor(q + 0.5)) * w.grat_step;
+        };
+        packed = std::min(dist(lam), dist(phi)) < w.grat_threshold
+                     ? w.grat_packed
+                     : sample_level(w.src, u, v, w.level);
+      }
+      else
+        packed = sample_level(w.src, u, v, w.level);
+      unsigned char *p = &out.rgba[(static_cast<size_t>(py) * w.dst_w + px) * 4];
+      p[0] = static_cast<unsigned char>((packed >> 24) & 0xff);
+      p[1] = static_cast<unsigned char>((packed >> 16) & 0xff);
+      p[2] = static_cast<unsigned char>((packed >> 8) & 0xff);
+      p[3] = static_cast<unsigned char>(packed & 0xff);
+    }
+  }
+  long hnd = next_handle++;
+  images[hnd] = std::move(out);
+  error.clear();
+  return hnd;
+}
+
+void warp_release(long warp) { warps.erase(warp); }
+
+namespace
+{
+bool diff_pair(long a, long b, Img *&ia, Img *&ib)
+{
+  ia = find(a); ib = find(b);
+  return ia && ib && ia->w == ib->w && ia->h == ib->h;
+}
+} // namespace
+
+double diff_mean(long a, long b)
+{
+  Img *ia, *ib;
+  if (!diff_pair(a, b, ia, ib)) return -1.0;
+  double sum = 0;
+  size_t n = ia->rgba.size();
+  for (size_t i = 0; i < n; ++i)
+    sum += std::abs(static_cast<int>(ia->rgba[i]) - ib->rgba[i]);
+  return n ? sum / static_cast<double>(n) : 0.0;
+}
+
+long diff_max(long a, long b)
+{
+  Img *ia, *ib;
+  if (!diff_pair(a, b, ia, ib)) return -1;
+  long mx = 0;
+  for (size_t i = 0; i < ia->rgba.size(); ++i)
+    mx = std::max(mx, static_cast<long>(
+        std::abs(static_cast<int>(ia->rgba[i]) - ib->rgba[i])));
+  return mx;
+}
+
+long diff_alpha_mismatch(long a, long b)
+{
+  Img *ia, *ib;
+  if (!diff_pair(a, b, ia, ib)) return -1;
+  long count = 0;
+  for (size_t i = 3; i < ia->rgba.size(); i += 4)
+    if ((ia->rgba[i] > 0) != (ib->rgba[i] > 0)) ++count;
+  return count;
+}
+
 void release(long handle) { images.erase(handle); }
 std::string last_error() { return error; }
 unsigned char const *pixels(long handle)

@@ -7,7 +7,7 @@
 ;; Shell (-main): CLI dispatch, file IO, printing, exit codes.
 ;; Manifest is data only: read-string with *read-eval* false.
 
-(def kit-version "0.4.12")
+(def kit-version "0.4.13")
 (def kinds #{:console :gui})
 
 (def capability-specs
@@ -17,7 +17,8 @@
    :ui/nodes       {:scope :gui    :define "KIT_UI_NODES"       :headers ["plot_bridge.hpp"]}
    :ui/test-driver {:scope :gui    :define "KIT_UI_TEST_DRIVER" :headers ["kit_test_driver.hpp"]}
    :net/http       {:scope :shared :define "KIT_NET_HTTP"       :headers ["net_bridge.hpp"]}
-   :data/json      {:scope :shared :define "KIT_DATA_JSON"      :headers ["json_bridge.hpp"]}})
+   :data/json      {:scope :shared :define "KIT_DATA_JSON"      :headers ["json_bridge.hpp"]}
+   :media/image    {:scope :shared :define "KIT_MEDIA_IMAGE"    :headers ["image_bridge.hpp"]}})
 
 (def ui-capabilities
   (into #{} (keep (fn [[k {:keys [scope]}]] (when (= :gui scope) k))) capability-specs))
@@ -28,7 +29,7 @@
 (def capabilities (into #{} (keys capability-specs)))
 
 (def ^:private define-order
-  [:ui/plots :ui/nodes :ui/test-driver :net/http :data/json])
+  [:ui/plots :ui/nodes :ui/test-driver :net/http :data/json :media/image])
 
 ;; ---------- pure core ----------
 

@@ -311,7 +311,8 @@
                            [(str "-DJANK_ENTRY_NS=\"" entry-ns "\"")
                             (str "-DJANK_ENTRY_LOAD_FN=" load-fn)])
                (has-cap? capabilities "net/http") (conj "-DKIT_NET_HTTP")
-               (has-cap? capabilities "data/json") (conj "-DKIT_DATA_JSON"))
+               (has-cap? capabilities "data/json") (conj "-DKIT_DATA_JSON")
+               (has-cap? capabilities "media/image") (conj "-DKIT_MEDIA_IMAGE"))
         flags (into ["-include" (.getAbsolutePath (io/file kit "cpp/cosmo_shim.hpp"))]
                     (concat defs includes))
         net-libs (cond-> []
@@ -347,6 +348,15 @@
                       (str "-I" (.getAbsolutePath (io/file kit "vendor/json")))]
                      [])
         (swap! objs conj jobj)))
+    (when (has-cap? capabilities "media/image")
+      (when-not (.isFile (io/file kit "vendor/image/stb_image.h"))
+        (fetch/fetch-image! kit))
+      (let [iobj (io/file bdir "image_bridge.o")]
+        (compile-tu! cxx false bdir "-Os" (io/file kit "cpp/image_bridge.cpp") iobj
+                     [(str "-I" (.getAbsolutePath (io/file kit "cpp")))
+                      (str "-I" (.getAbsolutePath (io/file kit "vendor/image")))]
+                     [])
+        (swap! objs conj iobj)))
     (let [gp (.toPath (.getCanonicalFile gen))]
       (doseq [^File src (find-files gen ".cpp")
               :let [rel (str (.relativize gp (.toPath (.getCanonicalFile src))))
@@ -379,7 +389,8 @@
                    (has-cap? capabilities "ui/nodes") (conj "-DKIT_UI_NODES")
                    td? (into ["-DKIT_UI_TEST_DRIVER" "-DIMGUI_ENABLE_TEST_ENGINE"])
                    (has-cap? capabilities "net/http") (conj "-DKIT_NET_HTTP")
-                   (has-cap? capabilities "data/json") (conj "-DKIT_DATA_JSON"))
+                   (has-cap? capabilities "data/json") (conj "-DKIT_DATA_JSON")
+               (has-cap? capabilities "media/image") (conj "-DKIT_MEDIA_IMAGE"))
         imgui-test-defs (if td? ["-DIMGUI_ENABLE_TEST_ENGINE"] [])
         implot-type-defs (if (seq (System/getenv "KIT_IMPLOT_ALL_TYPES"))
                            []
@@ -485,6 +496,15 @@
                       (str "-I" (.getAbsolutePath (io/file kit "vendor/json")))]
                      [])
         (add-obj! jobj)))
+    (when (has-cap? capabilities "media/image")
+      (when-not (.isFile (io/file kit "vendor/image/stb_image.h"))
+        (fetch/fetch-image! kit))
+      (let [iobj (io/file bdir "image_bridge.o")]
+        (compile-tu! cxx false bdir "-Os" (io/file kit "cpp/image_bridge.cpp") iobj
+                     [(str "-I" (.getAbsolutePath (io/file kit "cpp")))
+                      (str "-I" (.getAbsolutePath (io/file kit "vendor/image")))]
+                     [])
+        (add-obj! iobj)))
     ;; Generated jank C++
     (let [gp (.toPath (.getCanonicalFile gen))
           gen-flags (concat gui-includes jank-includes app-jank-defs

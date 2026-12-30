@@ -116,6 +116,13 @@ double text_width(std::string const &s);
 bool selectable(std::string const &label, bool selected);
 bool button_width(std::string const &label, double width);
 void dummy(double width, double height);
+#ifdef KIT_MEDIA_IMAGE
+// Draw an image:: handle (see image_bridge.hpp) at w x h. Texture is
+// uploaded once per handle and re-uploaded when its generation moves.
+// Null backend: labelled placeholder box (no GPU), still recorded for
+// the test driver. label is the accessible/test name.
+void image(long handle, double w, double h, std::string const &label);
+#endif
 // Colored button (width 0 = auto); label ink chosen by luminance.
 bool button_colored(std::string const &label, double width,
                     double r, double g, double b);

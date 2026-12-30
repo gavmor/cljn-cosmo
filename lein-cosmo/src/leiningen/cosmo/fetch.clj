@@ -40,6 +40,11 @@
     :ada-cpp {:url "https://github.com/ada-url/ada/releases/download/v4.1.1/ada.cpp"
               :sha256 "e693ea65504493eda3a8bbdd0453819256dcace6a50a0f46a8ab1db330f2e98a"}
     :cacert-url "https://curl.se/ca/cacert.pem"}
+   :image
+   {:stb-image-h {:url "https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image.h"
+                  :sha256 "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020"}
+    :stb-image-write-h {:url "https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image_write.h"
+                        :sha256 "5d89edc8bffd848f3e138b2a1dbec67aadbed591894bde16ade7c83dc233af9b"}}
    :json
    {:yyjson-h {:url "https://raw.githubusercontent.com/ibireme/yyjson/0.13.0/src/yyjson.h"
                :sha256 "ef803cda5c06b8962face6dfa39c3284b3bcf3e73f4d7317664690cc779679ca"}
@@ -156,9 +161,17 @@
     (fetch-verified-file! (:url yyjson-h) (io/file dest "yyjson.h") (:sha256 yyjson-h))
     (fetch-verified-file! (:url yyjson-c) (io/file dest "yyjson.c") (:sha256 yyjson-c))))
 
+(defn fetch-image! [^File root]
+  (let [dest (io/file root "vendor/image")
+        {:keys [stb-image-h stb-image-write-h]} (:image pins)]
+    (.mkdirs dest)
+    (fetch-verified-file! (:url stb-image-h) (io/file dest "stb_image.h") (:sha256 stb-image-h))
+    (fetch-verified-file! (:url stb-image-write-h) (io/file dest "stb_image_write.h") (:sha256 stb-image-write-h))))
+
 (defn fetch-all! [^File root]
   (fetch-host-jank! root)
   (fetch-vendor! root)
   (fetch-gui! root)
   (fetch-net! root)
-  (fetch-json! root))
+  (fetch-json! root)
+  (fetch-image! root))

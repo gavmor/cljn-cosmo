@@ -38,7 +38,8 @@
    "vendor/clojurenative/compiler+runtime/third-party/json/include"
    "vendor/gui"
    "vendor/net"
-   "vendor/json"])
+   "vendor/json"
+   "vendor/image"])
 
 (defn- copy-filtered!
   [^File src ^File dst]
@@ -70,7 +71,8 @@
       (.isFile (io/file kit-root "cpp/kit_test_driver.cpp")) (conj "ui/test-driver")
       (and (.isFile (io/file syslib "libmbedtls.a"))
            (.isFile (io/file syslib "libada.a"))) (conj "net/http")
-      (.isFile (io/file syslib "libyyjson.a")) (conj "data/json"))))
+      (.isFile (io/file syslib "libyyjson.a")) (conj "data/json")
+      (.isFile (io/file kit-root "vendor/image/stb_image.h")) (conj "media/image"))))
 
 (defn package-kit!
   "Bundle kit-root into out-dir/cljn-cosmo-kit-<version>-<host>.tar.gz and

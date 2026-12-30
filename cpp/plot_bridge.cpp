@@ -5,6 +5,10 @@
 #include "imnodes.h"
 #endif
 #include "imsearch.h"
+#ifdef KIT_MEDIA_IMAGE
+#include "image_bridge.hpp"
+#include "sokol_gfx.h"
+#endif
 #include "imgui-knobs.h"
 #include "imgui_toggle.h"
 #ifdef KIT_UI_PLOTS
@@ -1421,6 +1425,49 @@ void plot_line(std::string const &label)
 void end_plot()
 {
   ImPlot::EndPlot();
+}
+#endif
+
+#ifdef KIT_MEDIA_IMAGE
+void image(long handle, double w, double h, std::string const &label)
+{
+  note_ui_call("image", label);
+  char const *null_env = std::getenv("KIT_GUI_NULL");
+  bool null_backend = null_env && null_env[0] && std::strcmp(null_env, "0") != 0;
+  if (null_backend || !image::pixels(handle))
+  {
+    ImGui::Dummy(ImVec2(static_cast<float>(w), static_cast<float>(h)));
+#ifdef KIT_UI_TEST_DRIVER
+    ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    record_text_widget(label, "image", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
+#endif
+    return;
+  }
+  struct Tex { sg_image img{}; unsigned long long gen = 0; int w = 0, h = 0; };
+  static std::map<long, Tex> textures;
+  Tex &tex = textures[handle];
+  int iw = static_cast<int>(image::width(handle));
+  int ih = static_cast<int>(image::height(handle));
+  if (tex.gen != image::generation(handle) || tex.w != iw || tex.h != ih)
+  {
+    if (tex.img.id) sg_destroy_image(tex.img);
+    sg_image_desc desc{};
+    desc.width = iw;
+    desc.height = ih;
+    desc.pixel_format = SG_PIXELFORMAT_RGBA8;
+    desc.data.subimage[0][0].ptr = image::pixels(handle);
+    desc.data.subimage[0][0].size = static_cast<size_t>(iw) * ih * 4;
+    tex.img = sg_make_image(&desc);
+    tex.gen = image::generation(handle);
+    tex.w = iw;
+    tex.h = ih;
+  }
+  ImGui::Image(static_cast<ImTextureID>(tex.img.id),
+               ImVec2(static_cast<float>(w), static_cast<float>(h)));
+#ifdef KIT_UI_TEST_DRIVER
+  ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+  record_text_widget(label, "image", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
+#endif
 }
 #endif
 

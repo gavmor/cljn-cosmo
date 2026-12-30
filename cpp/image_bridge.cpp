@@ -3,13 +3,16 @@
 #include "image_bridge.hpp"
 #include "png_stream.hpp"
 
+#define STBIDEF static
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_NO_STDIO_REPLACEMENT
 #include "stb_image.h"
+#define STBIWDEF static
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 // Fat APE: one compiled variant must run on every CPU, so scalar only.
 #define STBIR_NO_SIMD
+#define STBIRDEF static
 #define STB_IMAGE_RESIZE_IMPLEMENTATION
 #include "stb_image_resize2.h"
 

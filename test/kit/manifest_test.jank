@@ -57,7 +57,7 @@
                 :binaries [{:name "g" :kind :gui :entry 'g.core
                             :capabilities #{:ui/core :ui/plots :net/http}}]}
                manifest/normalize manifest/plan-builds first :capability-flags)))
-    (is (= ["KIT_NET_HTTP" "KIT_DATA_JSON"]
+    (is (= ["KIT_NET_HTTP" "KIT_DATA_JSON" "KIT_MEDIA_IMAGE"]
            (-> {:app/name "x" :kit/version manifest/kit-version
                 :source-paths ["src"]
                 :binaries [{:name "c" :kind :console :entry 'cli.core

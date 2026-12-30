@@ -30,7 +30,8 @@
     ["imnodes" "https://github.com/Nelarius/imnodes" "2d0c280b07b2f62b120034811cc6e41251673961"]
     ["imsearch" "https://github.com/GuusKemperman/imsearch" "135611511230f58e2a85eef1a21c88be305dd892"]
     ["imgui-knobs" "https://github.com/altschuler/imgui-knobs" "6b4b5923129c1e8fa4cd30f8c59439643d44f22f"]
-    ["imgui-toggle" "https://github.com/cmdwtf/imgui_toggle" "7c8898099a7ed84946dcaefd910e2ef983494fa1"]]
+    ["imgui-toggle" "https://github.com/cmdwtf/imgui_toggle" "7c8898099a7ed84946dcaefd910e2ef983494fa1"]
+   ["imgui-file-dialog" "https://github.com/aiekick/ImGuiFileDialog" "ee77f190861193a995435c388682f1512f6fd29a"]]
    :net
    {:mbedtls-ver "3.6.8"
     :httplib {:url "https://raw.githubusercontent.com/yhirose/cpp-httplib/v0.72.0/httplib.h"
@@ -44,7 +45,11 @@
    {:stb-image-h {:url "https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image.h"
                   :sha256 "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020"}
     :stb-image-write-h {:url "https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image_write.h"
-                        :sha256 "5d89edc8bffd848f3e138b2a1dbec67aadbed591894bde16ade7c83dc233af9b"}}
+                        :sha256 "5d89edc8bffd848f3e138b2a1dbec67aadbed591894bde16ade7c83dc233af9b"}
+    ;; At the stb pin above, the resizer lives under deprecated/ (v2.18);
+    ;; newer versions moved to the nothings/stb_image_resize repo.
+    :stb-image-resize2-h {:url "https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/deprecated/stb_image_resize2.h"
+                          :sha256 "771c1eb7193fe0682f7cadd6040e906ce625d32cba311e2274c6b09a2875179e"}}
    :json
    {:yyjson-h {:url "https://raw.githubusercontent.com/ibireme/yyjson/0.13.0/src/yyjson.h"
                :sha256 "ef803cda5c06b8962face6dfa39c3284b3bcf3e73f4d7317664690cc779679ca"}
@@ -163,10 +168,11 @@
 
 (defn fetch-image! [^File root]
   (let [dest (io/file root "vendor/image")
-        {:keys [stb-image-h stb-image-write-h]} (:image pins)]
+        {:keys [stb-image-h stb-image-write-h stb-image-resize2-h]} (:image pins)]
     (.mkdirs dest)
     (fetch-verified-file! (:url stb-image-h) (io/file dest "stb_image.h") (:sha256 stb-image-h))
-    (fetch-verified-file! (:url stb-image-write-h) (io/file dest "stb_image_write.h") (:sha256 stb-image-write-h))))
+    (fetch-verified-file! (:url stb-image-write-h) (io/file dest "stb_image_write.h") (:sha256 stb-image-write-h))
+    (fetch-verified-file! (:url stb-image-resize2-h) (io/file dest "stb_image_resize2.h") (:sha256 stb-image-resize2-h))))
 
 (defn fetch-all! [^File root]
   (fetch-host-jank! root)

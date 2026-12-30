@@ -1,4 +1,5 @@
-// Opt-in :media/image implementation: stb_image + stb_image_write.
+// Opt-in :media/image implementation: stb_image + stb_image_write +
+// stb_image_resize2 (downscale/mip generation) + miniz tdefl (streaming PNG).
 #include "image_bridge.hpp"
 #include "png_stream.hpp"
 
@@ -7,6 +8,10 @@
 #include "stb_image.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
+// Fat APE: one compiled variant must run on every CPU, so scalar only.
+#define STBIR_NO_SIMD
+#define STB_IMAGE_RESIZE_IMPLEMENTATION
+#include "stb_image_resize2.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,7 +25,7 @@ struct Img
   int w = 0, h = 0;
   std::vector<unsigned char> rgba;
   unsigned long long gen = 1;
-  // Mip pyramid levels 1.. (level 0 is rgba/w/h), box-filtered.
+  // Mip pyramid levels 1.. (level 0 is rgba/w/h), stb_image_resize2-filtered.
   struct Level { int w, h; std::vector<unsigned char> rgba; };
   std::vector<Level> mips;
 };
@@ -129,21 +134,13 @@ long build_mip(long handle)
     Img::Level lvl;
     lvl.w = nw; lvl.h = nh;
     lvl.rgba.assign(static_cast<size_t>(nw) * nh * 4, 0);
-    for (int y = 0; y < nh; ++y)
-      for (int x = 0; x < nw; ++x)
-      {
-        int sx = std::min(w - 1, x * 2), sy = std::min(h - 1, y * 2);
-        int sx1 = std::min(w - 1, sx + 1), sy1 = std::min(h - 1, sy + 1);
-        for (int c = 0; c < 4; ++c)
-        {
-          int sum = src[(static_cast<size_t>(sy) * w + sx) * 4 + c] +
-                    src[(static_cast<size_t>(sy) * w + sx1) * 4 + c] +
-                    src[(static_cast<size_t>(sy1) * w + sx) * 4 + c] +
-                    src[(static_cast<size_t>(sy1) * w + sx1) * 4 + c];
-          lvl.rgba[(static_cast<size_t>(y) * nw + x) * 4 + c] =
-              static_cast<unsigned char>((sum + 2) / 4);
-        }
-      }
+    if (!stbir_resize_uint8_srgb(src, w, h, w * 4, lvl.rgba.data(), nw, nh,
+                                 nw * 4, STBIR_RGBA))
+    {
+      error = "image.build_mip: stb_image_resize2 failed";
+      img->mips.clear();
+      return 0;
+    }
     img->mips.push_back(std::move(lvl));
     Img::Level const &last = img->mips.back();
     w = last.w; h = last.h; src = last.rgba.data();
@@ -170,32 +167,19 @@ long downscale(long handle, long max_dim)
     error = "image.downscale: bad handle or max_dim";
     return 0;
   }
-  build_mip(handle);
   double scale = std::min(1.0, static_cast<double>(max_dim) /
                                    std::max(img->w, img->h));
   int nw = std::max(1, static_cast<int>(std::lround(img->w * scale)));
   int nh = std::max(1, static_cast<int>(std::lround(img->h * scale)));
-  // Pick the mip level at or just above the target size so the
-  // bilinear pass is a bounded, well-filtered resample.
-  long level = 0;
-  while (level < static_cast<long>(img->mips.size()) &&
-         img->mips[static_cast<size_t>(level)].w >= nw &&
-         img->mips[static_cast<size_t>(level)].h >= nh)
-    ++level;
   Img out;
   out.w = nw; out.h = nh;
   out.rgba.assign(static_cast<size_t>(nw) * nh * 4, 0);
-  for (int y = 0; y < nh; ++y)
-    for (int x = 0; x < nw; ++x)
-    {
-      long packed = sample_level(handle, (x + 0.5) / nw,
-                                 (y + 0.5) / nh, level);
-      unsigned char *p = &out.rgba[(static_cast<size_t>(y) * nw + x) * 4];
-      p[0] = static_cast<unsigned char>((packed >> 24) & 0xff);
-      p[1] = static_cast<unsigned char>((packed >> 16) & 0xff);
-      p[2] = static_cast<unsigned char>((packed >> 8) & 0xff);
-      p[3] = static_cast<unsigned char>(packed & 0xff);
-    }
+  if (!stbir_resize_uint8_srgb(img->rgba.data(), img->w, img->h, img->w * 4,
+                               out.rgba.data(), nw, nh, nw * 4, STBIR_RGBA))
+  {
+    error = "image.downscale: stb_image_resize2 failed";
+    return 0;
+  }
   long hnd = next_handle++;
   images[hnd] = std::move(out);
   error.clear();

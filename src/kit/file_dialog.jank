@@ -1,0 +1,30 @@
+(ns kit.file-dialog
+  "In-app file picker (opt-in :ui/file-dialog capability, backed by
+   ImGuiFileDialog). Renders inside the app window on every platform,
+   including the null backend, so GUI acceptance tests can click it.
+
+   Usage in draw-frame!: (open! \"open-image\" \"Open image\"
+   \".png,.jpg\" current-path false) on a button click, then every
+   frame (poll! \"open-image\") until it returns [:ok path] or
+   [:cancelled]; nil while still open."
+  (:include "file_dialog_bridge.hpp")
+  (:refer-global :rename {ui.file_dialog_open raw-open
+                          ui.file_dialog_poll raw-poll
+                          ui.file_dialog_path raw-path}))
+
+(defn open!
+  "Open the picker under `key`. filters is ImGuiFileDialog syntax,
+   e.g. \".png,.jpg,.jpeg\"; initial-path seeds directory (and, when
+   save? is true, the file-name field + overwrite confirmation)."
+  [key title filters initial-path save?]
+  (raw-open key title filters (or initial-path "") (boolean save?)))
+
+(defn poll!
+  "Draw the picker for `key`; nil while open, [:ok path] when a file
+   was chosen, [:cancelled] when dismissed."
+  [key]
+  (let [r (raw-poll key)]
+    (cond
+      (pos? r) [:ok (raw-path key)]
+      (neg? r) [:cancelled]
+      :else nil)))

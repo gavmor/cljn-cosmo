@@ -1,5 +1,5 @@
 // Image load/sample/save bridge for jank apps (opt-in :media/image).
-// Backed by stb_image / stb_image_write (public domain, pinned fetch
+// Backed by stb_image / stb_image_write / stb_image_resize2 (public domain, pinned fetch
 // into vendor/image). Handles are small integers; pixels stay in C++
 // (RGBA8) so bulk data never crosses the jank boundary per byte.
 // Packed pixel: (r<<24)|(g<<16)|(b<<8)|a as a long.
@@ -21,10 +21,10 @@ long sample(long handle, double u, double v);
 void set_pixel(long handle, long x, long y, long packed);
 bool save_png(long handle, std::string const &path);
 // Kit 0.4.16 large-image support:
-// downscale: new handle fitting max_dim (bilinear), for previews
+// downscale: new handle fitting max_dim (stb_image_resize2 Mitchell/sRGB), for previews
 // whose cost must not scale with source resolution.
 long downscale(long handle, long max_dim);
-// build_mip: build a halving pyramid (box filter) inside the
+// build_mip: build a halving pyramid (stb_image_resize2) inside the
 // handle; returns level count (1 = base only). sample_level
 // bilinear-samples a pyramid level (clamped); choose the level by
 // footprint so minification is O(1) per output pixel, not aliased.

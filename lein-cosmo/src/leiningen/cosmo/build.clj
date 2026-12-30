@@ -354,8 +354,9 @@
       (let [iobj (io/file bdir "image_bridge.o")]
         (compile-tu! cxx false bdir "-Os" (io/file kit "cpp/image_bridge.cpp") iobj
                      [(str "-I" (.getAbsolutePath (io/file kit "cpp")))
-                      (str "-I" (.getAbsolutePath (io/file kit "vendor/image")))]
-                     [])
+                      (str "-I" (.getAbsolutePath (io/file kit "vendor/image")))
+                      (str "-I" (.getAbsolutePath (io/file cr "third-party/zip/src")))]
+                     [(io/file kit "cpp/png_stream.hpp")])
         (swap! objs conj iobj)))
     (let [gp (.toPath (.getCanonicalFile gen))]
       (doseq [^File src (find-files gen ".cpp")
@@ -388,6 +389,7 @@
                    (has-cap? capabilities "ui/plots") (conj "-DKIT_UI_PLOTS")
                    (has-cap? capabilities "ui/nodes") (conj "-DKIT_UI_NODES")
                    td? (into ["-DKIT_UI_TEST_DRIVER" "-DIMGUI_ENABLE_TEST_ENGINE"])
+                   (has-cap? capabilities "ui/file-dialog") (conj "-DKIT_UI_FILE_DIALOG")
                    (has-cap? capabilities "net/http") (conj "-DKIT_NET_HTTP")
                    (has-cap? capabilities "data/json") (conj "-DKIT_DATA_JSON")
                (has-cap? capabilities "media/image") (conj "-DKIT_MEDIA_IMAGE"))
@@ -396,7 +398,7 @@
                            []
                            ["-DIMPLOT_CUSTOM_NUMERIC_TYPES=(double)"])
         gui-includes (conj (mapv #(str "-I" (.getAbsolutePath (io/file gui %)))
-                                 ["sokol" "imgui" "implot" "imnodes" "imsearch" "imgui-knobs" "imgui-toggle"])
+                                 ["sokol" "imgui" "implot" "imnodes" "imsearch" "imgui-knobs" "imgui-toggle" "imgui-file-dialog"])
                            (str "-I" (.getAbsolutePath (io/file kit "cpp")))
                            (str "-I" (.getAbsolutePath gen)))
         jank-includes (jank-include-flags kit cr)
@@ -502,9 +504,28 @@
       (let [iobj (io/file bdir "image_bridge.o")]
         (compile-tu! cxx false bdir "-Os" (io/file kit "cpp/image_bridge.cpp") iobj
                      [(str "-I" (.getAbsolutePath (io/file kit "cpp")))
-                      (str "-I" (.getAbsolutePath (io/file kit "vendor/image")))]
-                     [])
+                      (str "-I" (.getAbsolutePath (io/file kit "vendor/image")))
+                      (str "-I" (.getAbsolutePath (io/file cr "third-party/zip/src")))]
+                     [(io/file kit "cpp/png_stream.hpp")])
         (add-obj! iobj)))
+    (when (has-cap? capabilities "ui/file-dialog")
+      (when-not (.isFile (io/file gui "imgui-file-dialog/ImGuiFileDialog.cpp"))
+        (fetch/fetch-gui! kit))
+      (let [fd-obj (io/file bdir (str "imgui_file_dialog" td-suffix ".o"))
+            fb-obj (io/file bdir (str "file_dialog_bridge" td-suffix ".o"))]
+        ;; ImGuiFileDialog needs exceptions (regex filter catch) and a
+        ;; platform macro: compile-tu! passes -U__linux__, so re-define it
+        ;; (later -D wins) to select its POSIX dirent backend under cosmo.
+        (compile-tu! cxx false bdir ui-opt
+                     (io/file gui "imgui-file-dialog/ImGuiFileDialog.cpp") fd-obj
+                     (conj (into gui-includes imgui-test-defs) "-D__linux__=1")
+                     [] true)
+        (add-obj! fd-obj)
+        (compile-tu! cxx false bdir ui-opt
+                     (io/file kit "cpp/file_dialog_bridge.cpp") fb-obj
+                     (into gui-includes imgui-test-defs)
+                     [(io/file kit "cpp/file_dialog_bridge.hpp")] false)
+        (add-obj! fb-obj)))
     ;; Generated jank C++
     (let [gp (.toPath (.getCanonicalFile gen))
           gen-flags (concat gui-includes jank-includes app-jank-defs

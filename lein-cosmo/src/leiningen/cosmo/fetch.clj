@@ -50,6 +50,8 @@
     ;; newer versions moved to the nothings/stb_image_resize repo.
     :stb-image-resize2-h {:url "https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/deprecated/stb_image_resize2.h"
                           :sha256 "771c1eb7193fe0682f7cadd6040e906ce625d32cba311e2274c6b09a2875179e"}}
+   :test-engine
+   ["imgui-test-engine" "https://github.com/ocornut/imgui_test_engine" "v1.91.5"]
    :json
    {:yyjson-h {:url "https://raw.githubusercontent.com/ibireme/yyjson/0.13.0/src/yyjson.h"
                :sha256 "ef803cda5c06b8962face6dfa39c3284b3bcf3e73f4d7317664690cc779679ca"}
@@ -131,6 +133,21 @@
              (catch Exception _ nil))
         (run! "git" "-C" (.getAbsolutePath dir) "checkout" "-q" ref)
         (println name (str/trim (run! "git" "-C" (.getAbsolutePath dir) "rev-parse" "--short" "HEAD")))))))
+
+(defn fetch-test-engine!
+  "Fetch pinned ocornut/imgui_test_engine (v1.91.5, Dear ImGui Test Engine License).
+  Opt-in only for :ui/imgui-test-engine test builds."
+  [^File root]
+  (let [gui-root (io/file root "vendor/gui")
+        [name url ref] (:test-engine pins)
+        dir (io/file gui-root name)]
+    (.mkdirs gui-root)
+    (when-not (.isDirectory (io/file dir ".git"))
+      (run! "git" "clone" "-q" "--filter=blob:none" url (.getAbsolutePath dir)))
+    (try (run! "git" "-C" (.getAbsolutePath dir) "fetch" "-q" "--tags" "origin" ref)
+         (catch Exception _ nil))
+    (run! "git" "-C" (.getAbsolutePath dir) "checkout" "-q" ref)
+    (println name (str/trim (run! "git" "-C" (.getAbsolutePath dir) "rev-parse" "--short" "HEAD")))))
 
 (defn fetch-net! [^File root]
   (let [dest (io/file root "vendor/net")

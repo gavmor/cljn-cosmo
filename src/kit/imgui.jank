@@ -11,11 +11,33 @@
        when clicked or edited (nil/false when unchanged or disabled)."
   (:include "plot_bridge.hpp")
   (:require [kit.imgui-logic :as logic])
-  (:refer-global :rename {ui.text                          raw-text
+  (:refer-global :rename {ui.begin_root                    raw-begin-root
+                          ui.end_root                      raw-end-root
+                          ui.begin_window                  raw-begin-window
+                          ui.end_window                    raw-end-window
+                          ui.begin_pane                    raw-begin-pane
+                          ui.end_pane                      raw-end-pane
+                          ui.open_popup                    raw-open-popup
+                          ui.begin_popup_modal             raw-begin-popup-modal
+                          ui.end_popup                     raw-end-popup
+                          ui.close_current_popup           raw-close-current-popup
+                          ui.text                          raw-text
                           ui.text_colored                  raw-text-colored
+                          ui.text_wrapped                  raw-text-wrapped
+                          ui.push_text_color               raw-push-text-color
+                          ui.pop_style_color               raw-pop-style-color
+                          ui.push_font_bold                raw-push-font-bold
+                          ui.pop_font                      raw-pop-font
+                          ui.indent                        raw-indent
+                          ui.unindent                      raw-unindent
+                          ui.dummy                         raw-dummy
+                          ui.progress                      raw-progress
+                          ui.selectable                    raw-selectable
                           ui.separator                     raw-separator
                           ui.separator_text                raw-separator-text
                           ui.same_line                     raw-same-line
+                          ui.same_line_at                  raw-same-line-at
+                          ui.set_cursor                    raw-set-cursor
                           ui.button                        raw-button
                           ui.button_width                  raw-button-width
                           ui.button_colored                raw-button-colored
@@ -115,11 +137,13 @@
 (defn with-child!
   "Unconditional `BeginChild`/`EndChild` bracket (Dear ImGui requires `EndChild`
    even when `BeginChild` returns false).
-   `opts`: `{:w 0.0 :h 0.0 :border? false :scroll? false}`."
+   `opts`: `{:x nil :y nil :w 0.0 :h 0.0 :border? false :scroll? false}`."
   ([id body-fn]
    (with-child! id {} body-fn))
-  ([id {:keys [w h border? scroll?]
+  ([id {:keys [x y w h border? scroll?]
         :or   {w 0.0 h 0.0 border? false scroll? false}} body-fn]
+   (when (and (some? x) (some? y))
+     (raw-set-cursor (double x) (double y)))
    (let [cid   (or (logic/id->str id) (str id))
          open? (if border?
                  (raw-begin-child-bordered cid (double w) (double h) (boolean scroll?))
@@ -481,3 +505,139 @@
                             switched)]
              (recur (rest rem) next-sw))
            switched))))))
+
+;; ---------- Additional window, modal, layout, and display helpers (v0.5.6) ----------
+
+(defn with-root!
+  "Unconditional `begin_root`/`end_root` viewport-locked root window bracket."
+  [title body-fn]
+  (let [open? (raw-begin-root (str title))]
+    (try
+      (when open?
+        (body-fn))
+      (finally
+        (raw-end-root)))))
+
+(defn with-window!
+  "Unconditional `begin_window`/`end_window` bracket."
+  [title body-fn]
+  (let [open? (raw-begin-window (str title))]
+    (try
+      (when open?
+        (body-fn))
+      (finally
+        (raw-end-window)))))
+
+(defn with-pane!
+  "Unconditional `begin_pane`/`end_pane` colored scrollable/bordered pane bracket.
+   `opts`: `{:w 0.0 :h 0.0 :scroll? true :bg [r g b]}`."
+  ([id body-fn]
+   (with-pane! id {} body-fn))
+  ([id {:keys [w h scroll? bg]
+        :or   {w 0.0 h 0.0 scroll? true bg [0.14 0.15 0.18]}} body-fn]
+   (let [pid   (or (logic/id->str id) (str id))
+         [r g b] bg
+         open? (raw-begin-pane pid (double w) (double h) (boolean scroll?)
+                               (double r) (double g) (double b))]
+     (try
+       (when open?
+         (body-fn))
+       (finally
+         (raw-end-pane))))))
+
+(defn open-popup!
+  "Requests opening a modal popup by `id` (must be called at the same ID level
+   as `with-popup-modal!`)."
+  [id]
+  (raw-open-popup (str (or (logic/id->str id) id))))
+
+(defn close-current-popup!
+  "Closes the currently open popup modal."
+  []
+  (raw-close-current-popup))
+
+(defn with-popup-modal!
+  "Conditional `begin_popup_modal`/`end_popup` bracket (calls `end_popup` ONLY
+   when `begin_popup_modal` returns true)."
+  [title body-fn]
+  (when (raw-begin-popup-modal (str title))
+    (try
+      (body-fn)
+      (finally
+        (raw-end-popup)))))
+
+(defn with-indent!
+  "Unconditional `indent`/`unindent` bracket."
+  ([body-fn]
+   (with-indent! 16.0 body-fn))
+  ([px body-fn]
+   (raw-indent (double px))
+   (try
+     (body-fn)
+     (finally
+       (raw-unindent (double px))))))
+
+(defn with-bold-font!
+  "Unconditional `push_font_bold`/`pop_font` bracket."
+  [body-fn]
+  (raw-push-font-bold)
+  (try
+    (body-fn)
+    (finally
+      (raw-pop-font))))
+
+(defn with-text-color!
+  "Unconditional `push_text_color`/`pop_style_color` bracket."
+  [[r g b] body-fn]
+  (raw-push-text-color (double r) (double g) (double b))
+  (try
+    (body-fn)
+    (finally
+      (raw-pop-style-color))))
+
+(defn text-wrapped!
+  "Draws wrapped text with `[r g b]` color (or default light/ink tone)."
+  ([s]
+   (text-wrapped! s [0.85 0.85 0.88]))
+  ([s [r g b]]
+   (raw-text-wrapped (double r) (double g) (double b) (str (or s "")))))
+
+(defn progress-bar!
+  "Draws a progress bar in `[0.0, 1.0]` with optional overlay `label`."
+  ([fraction]
+   (progress-bar! fraction ""))
+  ([fraction label]
+   (raw-progress (double fraction) (str (or label "")))))
+
+(defn selectable!
+  "Immediate-mode selectable row. Returns `true` when clicked, else `false`."
+  ([label selected?]
+   (selectable! label selected? {}))
+  ([label selected? {:keys [id tooltip]}]
+   (let [lbl      (logic/imgui-label label id)
+         clicked? (boolean (raw-selectable lbl (boolean selected?)))]
+     (when tooltip (raw-tooltip (str tooltip)))
+     clicked?)))
+
+(defn dummy!
+  "Inserts an invisible spacer of `w` x `h` pixels."
+  [w h]
+  (raw-dummy (double w) (double h)))
+
+(defn same-line-at!
+  "Places the next widget on the same line at local X offset `x`."
+  [x]
+  (raw-same-line-at (double x)))
+
+(defn disclosure!
+  "Immediate-mode disclosure toggle button (`\"v <label>\"` when open, `\"> <label>\"`
+   when closed). Returns the toggled boolean `(not open?)` on click, or `nil`."
+  ([label open?]
+   (disclosure! label open? {}))
+  ([label open? opts]
+   (let [cur    (boolean open?)
+         prefix (if cur "v " "> ")
+         vis    (str prefix label)]
+     (when (button! vis opts)
+       (not cur)))))
+

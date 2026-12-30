@@ -7,19 +7,20 @@
 ;; Shell (-main): CLI dispatch, file IO, printing, exit codes.
 ;; Manifest is data only: read-string with *read-eval* false.
 
-(def kit-version "0.5.6")
+(def kit-version "0.5.7")
 (def kinds #{:console :gui})
 
 (def capability-specs
   "Single declarative source of truth for opt-in kit capabilities."
-  {:ui/core        {:scope :gui    :define nil                  :headers ["plot_bridge.hpp" "gui_bridge.hpp"]}
-   :ui/plots       {:scope :gui    :define "KIT_UI_PLOTS"       :headers ["plot_bridge.hpp"]}
-   :ui/nodes       {:scope :gui    :define "KIT_UI_NODES"       :headers ["plot_bridge.hpp"]}
-   :ui/test-driver {:scope :gui    :define "KIT_UI_TEST_DRIVER" :headers ["kit_test_driver.hpp"]}
-   :ui/file-dialog {:scope :gui    :define "KIT_UI_FILE_DIALOG" :headers ["file_dialog_bridge.hpp"]}
-   :net/http       {:scope :shared :define "KIT_NET_HTTP"       :headers ["net_bridge.hpp"]}
-   :data/json      {:scope :shared :define "KIT_DATA_JSON"      :headers ["json_bridge.hpp"]}
-   :media/image    {:scope :shared :define "KIT_MEDIA_IMAGE"    :headers ["image_bridge.hpp"]}})
+  {:ui/core              {:scope :gui    :define nil                        :headers ["plot_bridge.hpp" "gui_bridge.hpp"]}
+   :ui/plots             {:scope :gui    :define "KIT_UI_PLOTS"             :headers ["plot_bridge.hpp"]}
+   :ui/nodes             {:scope :gui    :define "KIT_UI_NODES"             :headers ["plot_bridge.hpp"]}
+   :ui/test-driver       {:scope :gui    :define "KIT_UI_TEST_DRIVER"       :headers ["kit_test_driver.hpp"]}
+   :ui/imgui-test-engine {:scope :gui    :define "KIT_UI_IMGUI_TEST_ENGINE" :headers ["imgui_te_bridge.hpp"]}
+   :ui/file-dialog       {:scope :gui    :define "KIT_UI_FILE_DIALOG"       :headers ["file_dialog_bridge.hpp"]}
+   :net/http             {:scope :shared :define "KIT_NET_HTTP"             :headers ["net_bridge.hpp"]}
+   :data/json            {:scope :shared :define "KIT_DATA_JSON"            :headers ["json_bridge.hpp"]}
+   :media/image          {:scope :shared :define "KIT_MEDIA_IMAGE"          :headers ["image_bridge.hpp"]}})
 
 (def ui-capabilities
   (into #{} (keep (fn [[k {:keys [scope]}]] (when (= :gui scope) k))) capability-specs))
@@ -30,7 +31,7 @@
 (def capabilities (into #{} (keys capability-specs)))
 
 (def ^:private define-order
-  [:ui/plots :ui/nodes :ui/test-driver :ui/file-dialog :net/http :data/json :media/image])
+  [:ui/plots :ui/nodes :ui/test-driver :ui/imgui-test-engine :ui/file-dialog :net/http :data/json :media/image])
 
 ;; ---------- pure core ----------
 

@@ -33,6 +33,12 @@
 extern "C" void glReadPixels(int x, int y, int width, int height,
                              unsigned int format, unsigned int type, void *pixels);
 #endif
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+#include "imgui_te_bridge.hpp"
+#include <cosmo.h>
+extern "C" void glReadPixels(int x, int y, int width, int height,
+                             unsigned int format, unsigned int type, void *pixels);
+#endif
 #define SOKOL_IMGUI_IMPL
 #include "util/sokol_imgui.h"
 
@@ -72,6 +78,10 @@ kit::gui::FullscreenState fullscreen_state;
 
 bool test_driver_mode = false;
 bool null_backend_mode = false;
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+kit::imgui_te::Config te_cfg{};
+int te_exit_code = 0;
+#endif
 ui::detail::WindowActivity window_activity;
 
 void reconcile_fullscreen()
@@ -197,6 +207,97 @@ int run_null_backend_loop()
 }
 #endif
 
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+bool capture_gl_rect(unsigned int /*viewport_id*/, int x, int y, int w, int h,
+                     unsigned int *pixels)
+{
+  if (!(IsLinux() || IsFreebsd() || IsOpenbsd() || IsNetbsd())) return false;
+  int fb_w = sapp_width();
+  int fb_h = sapp_height();
+  if (w <= 0 || h <= 0 || fb_w <= 0 || fb_h <= 0 || !pixels) return false;
+  int y2 = fb_h - (y + h);
+  if (y2 < 0) y2 = 0;
+  constexpr unsigned int kGL_RGBA = 0x1908;
+  constexpr unsigned int kGL_UNSIGNED_BYTE = 0x1401;
+  glReadPixels(x, y2, w, h, kGL_RGBA, kGL_UNSIGNED_BYTE, pixels);
+  // Flip vertically from OpenGL bottom-left to top-left RGBA8.
+  size_t stride = static_cast<size_t>(w) * 4;
+  std::vector<unsigned char> tmp(stride);
+  auto *base = reinterpret_cast<unsigned char *>(pixels);
+  for (int row = 0; row < h / 2; ++row)
+  {
+    unsigned char *a = base + static_cast<size_t>(row) * stride;
+    unsigned char *b = base + static_cast<size_t>(h - 1 - row) * stride;
+    std::memcpy(tmp.data(), a, stride);
+    std::memcpy(a, b, stride);
+    std::memcpy(b, tmp.data(), stride);
+  }
+  return true;
+}
+
+int run_null_backend_te_loop()
+{
+  ui::debug_log("null-backend-te: headless ImGui + ImGuiTestEngine setup (no display/GL)");
+  IMGUI_CHECKVERSION();
+  ImGuiContext *ctx = ImGui::CreateContext();
+  ImGuiIO &io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(static_cast<float>(init_window_w), static_cast<float>(init_window_h));
+  io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.IniFilename = nullptr;
+  io.BackendPlatformName = "kit_null";
+  io.BackendRendererName = "kit_null";
+  load_kit_fonts(io);
+  unsigned char *pixels = nullptr;
+  int tex_w = 0, tex_h = 0;
+  io.Fonts->GetTexDataAsRGBA32(&pixels, &tex_w, &tex_h);
+
+  ImSearch::CreateContext();
+#ifdef KIT_UI_PLOTS
+  ImPlot::CreateContext();
+#endif
+#ifdef KIT_UI_NODES
+  ImNodes::CreateContext();
+#endif
+
+  te_cfg.null_backend = true;
+  kit::imgui_te::init(ctx, te_cfg, nullptr);
+
+  while (!window_activity.quit_requested())
+  {
+    if (frame_limit > 0 && frame_count >= frame_limit) break;
+    if (kit::imgui_te::should_quit()) break;
+
+    io.DisplaySize = ImVec2(static_cast<float>(init_window_w), static_cast<float>(init_window_h));
+    io.DeltaTime = 1.0f / 60.0f;
+    kit::imgui_te::on_frame_begin();
+    ImGui::NewFrame();
+    elapsed += io.DeltaTime;
+    call_draw_frame();
+    if (std::getenv("KIT_SMOKE_COMBO"))
+      ui::smoke_combo_search();
+    kit::imgui_te::on_frame_gui();
+    ImGui::Render();
+    kit::imgui_te::on_frame_end();
+    kit::imgui_te::post_swap();
+    ++frame_count;
+  }
+
+  te_exit_code = kit::imgui_te::exit_code();
+  kit::imgui_te::stop();
+  ImSearch::DestroyContext();
+#ifdef KIT_UI_NODES
+  ImNodes::DestroyContext();
+#endif
+#ifdef KIT_UI_PLOTS
+  ImPlot::DestroyContext();
+#endif
+  ImGui::DestroyContext(ctx);
+  kit::imgui_te::destroy();
+  return te_exit_code;
+}
+#endif
+
 void init_cb()
 {
   window_activity.activate(sapp_is_fullscreen, sapp_toggle_fullscreen);
@@ -235,6 +336,13 @@ void init_cb()
     kit::test_driver::start_stdio_thread();
   }
 #endif
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+  if (te_cfg.rpc_mode || te_cfg.smoke_mode || te_cfg.show_ui)
+  {
+    te_cfg.null_backend = false;
+    kit::imgui_te::init(ImGui::GetCurrentContext(), te_cfg, capture_gl_rect);
+  }
+#endif
 
   pass_action.colors[0].load_action = SG_LOADACTION_CLEAR;
   pass_action.colors[0].clear_value = { 0.10f, 0.11f, 0.13f, 1.0f };
@@ -246,6 +354,9 @@ void frame_cb()
 #ifdef KIT_UI_TEST_DRIVER
   if (test_driver_mode)
     kit::test_driver::poll_stdio_frame(ImGui::GetIO(), td_quit);
+#endif
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+  kit::imgui_te::on_frame_begin();
 #endif
 
   // Sample ImGui capture flags before simgui_new_frame (documented boundary)
@@ -276,6 +387,9 @@ void frame_cb()
   call_draw_frame();
   if (std::getenv("KIT_SMOKE_COMBO"))
     ui::smoke_combo_search();
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+  kit::imgui_te::on_frame_gui();
+#endif
 
   sg_pass pass{};
   pass.action = pass_action;
@@ -288,6 +402,12 @@ void frame_cb()
     kit::test_driver::finish_stdio_frame(capture_gl_screenshot);
 #endif
   sg_commit();
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+  kit::imgui_te::on_frame_end();
+  kit::imgui_te::post_swap();
+  if (kit::imgui_te::should_quit())
+    td_quit = true;
+#endif
 
   ++frame_count;
   if (td_quit || window_activity.quit_requested() ||
@@ -406,6 +526,15 @@ void cleanup_cb()
   }
   else
 #endif
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+  if (te_cfg.rpc_mode || te_cfg.smoke_mode || te_cfg.show_ui)
+  {
+    te_exit_code = kit::imgui_te::exit_code();
+    kit::imgui_te::stop();
+    std::fprintf(stderr, "gui: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
+  }
+  else
+#endif
   {
     std::printf("gui: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
   }
@@ -417,6 +546,9 @@ void cleanup_cb()
   ImPlot::DestroyContext();
 #endif
   simgui_shutdown();
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+  kit::imgui_te::destroy();
+#endif
   sg_shutdown();
 }
 } // namespace
@@ -482,10 +614,26 @@ int main(int argc, char const **argv)
     test_driver_mode = (env[0] != '\0' && std::strcmp(env, "0") != 0);
   if (char const *env = std::getenv("KIT_GUI_NULL"))
     null_backend_mode = (env[0] != '\0' && std::strcmp(env, "0") != 0);
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+  if (char const *env = std::getenv("KIT_TEST_ENGINE"))
+    te_cfg.rpc_mode = (env[0] != '\0' && std::strcmp(env, "0") != 0);
+  if (char const *env = std::getenv("KIT_TE_SMOKE"))
+    te_cfg.smoke_mode = (env[0] != '\0' && std::strcmp(env, "0") != 0);
+  if (char const *env = std::getenv("KIT_TE_UI"))
+    te_cfg.show_ui = (env[0] != '\0' && std::strcmp(env, "0") != 0);
+  if (char const *env = std::getenv("KIT_TE_JUNIT"))
+    if (env[0] != '\0') te_cfg.junit_path = env;
+#endif
   for (int i = 1; i < argc; ++i)
   {
     if (std::strcmp(argv[i], "--test-driver") == 0) test_driver_mode = true;
     else if (std::strcmp(argv[i], "--null-backend") == 0) null_backend_mode = true;
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+    else if (std::strcmp(argv[i], "--test-engine") == 0) te_cfg.rpc_mode = true;
+    else if (std::strcmp(argv[i], "--te-smoke") == 0) te_cfg.smoke_mode = true;
+    else if (std::strcmp(argv[i], "--te-ui") == 0) te_cfg.show_ui = true;
+    else if (std::strcmp(argv[i], "--te-junit") == 0 && i + 1 < argc) te_cfg.junit_path = argv[++i];
+#endif
   }
   if (auto const *w = std::getenv("KIT_WINDOW_W")) init_window_w = std::atoi(w);
   if (auto const *h = std::getenv("KIT_WINDOW_H")) init_window_h = std::atoi(h);
@@ -504,6 +652,10 @@ int main(int argc, char const **argv)
 #ifdef KIT_UI_TEST_DRIVER
     if (null_backend_mode)
       return run_null_backend_loop();
+#endif
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+    if (null_backend_mode)
+      return run_null_backend_te_loop();
 #endif
 
     sapp_desc desc{};
@@ -529,7 +681,11 @@ int main(int argc, char const **argv)
                 filename_or_null, user_data);
     };
     sapp_run(&desc);
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+    return te_exit_code;
+#else
     return 0;
+#endif
   };
   int const rc = jank_init_static(argc, argv, /*init_default_ctx=*/1, fn);
   // Same cosmocc 5.1 teardown segfault as ape_main (Windows GUI:

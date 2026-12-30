@@ -182,6 +182,7 @@
       "host-jank" (fetch/fetch-host-jank! root)
       "vendor" (fetch/fetch-vendor! root)
       "gui" (fetch/fetch-gui! root)
+      "test-engine" (fetch/fetch-test-engine! root)
       "net" (fetch/fetch-net! root)
       "json" (fetch/fetch-json! root)
       (fail! (str "Unknown fetch target: " what)))))

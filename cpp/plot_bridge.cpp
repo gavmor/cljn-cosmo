@@ -21,6 +21,9 @@
 #include "imgui_internal.h" // ImGui::FindRenderedTextEnd (combo label)
 #include "kit_test_driver.hpp"
 #endif
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+#include "imgui_te_bridge.hpp"
+#endif
 
 #include <climits>
 #include <cstdio>
@@ -44,7 +47,8 @@ std::map<std::string, OhlcSeries> named_ohlc;
 int pane_color_depth = 0;
 std::deque<std::string> dropped_files;
 
-#ifdef KIT_UI_TEST_DRIVER
+#if defined(KIT_UI_TEST_DRIVER) || defined(KIT_UI_IMGUI_TEST_ENGINE)
+#define KIT_UI_RECORD_TEXT 1
 // Gate text/combo/badge/separator widget recording globally on
 // ImGui::IsItemVisible() so clipped off-screen rows and ImGuiListClipper
 // Step-0 (-1.0f) probe rows never leak into kit::test_driver/visible_widgets().
@@ -52,7 +56,12 @@ void record_text_widget(std::string const &label, char const *kind,
                         float x, float y, float w, float h)
 {
   if (!ImGui::IsItemVisible()) return;
+#ifdef KIT_UI_TEST_DRIVER
   kit::test_driver::record_text_widget(label, kind, x, y, w, h);
+#endif
+#ifdef KIT_UI_IMGUI_TEST_ENGINE
+  kit::imgui_te::record_text_widget(label, kind, x, y, w, h);
+#endif
 }
 #endif
 
@@ -342,7 +351,7 @@ void text(std::string const &s)
 {
   note_ui_call("text", s);
   ImGui::TextUnformatted(s.c_str());
-#ifdef KIT_UI_TEST_DRIVER
+#ifdef KIT_UI_RECORD_TEXT
   ImVec2 mn = ImGui::GetItemRectMin();
   ImVec2 mx = ImGui::GetItemRectMax();
   record_text_widget(s, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
@@ -661,7 +670,7 @@ void text_colored(double r, double g, double b, std::string const &s)
 {
   note_ui_call("text_colored", s);
   ImGui::TextColored(ImVec4((float)r, (float)g, (float)b, 1.0f), "%s", s.c_str());
-#ifdef KIT_UI_TEST_DRIVER
+#ifdef KIT_UI_RECORD_TEXT
   ImVec2 mn = ImGui::GetItemRectMin();
   ImVec2 mx = ImGui::GetItemRectMax();
   record_text_widget(s, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
@@ -673,7 +682,7 @@ void text_wrapped(double r, double g, double b, std::string const &s)
   note_ui_call("text_wrapped", s);
   ImGui::PushTextWrapPos(0.0f);
   ImGui::TextColored(ImVec4((float)r, (float)g, (float)b, 1.0f), "%s", s.c_str());
-#ifdef KIT_UI_TEST_DRIVER
+#ifdef KIT_UI_RECORD_TEXT
   ImVec2 mn = ImGui::GetItemRectMin();
   ImVec2 mx = ImGui::GetItemRectMax();
   record_text_widget(s, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
@@ -890,7 +899,7 @@ void badge(double r, double g, double b, std::string const &s)
                          : IM_COL32(247, 242, 230, 255);
   dl->AddText(ImVec2(pos.x + pad.x, pos.y + pad.y), ink, s.c_str());
   ImGui::Dummy(ImVec2(size.x + pad.x * 2, size.y + pad.y * 2));
-#ifdef KIT_UI_TEST_DRIVER
+#ifdef KIT_UI_RECORD_TEXT
   record_text_widget(s, "text", pos.x, pos.y,
                                        size.x + pad.x * 2, size.y + pad.y * 2);
 #endif
@@ -952,7 +961,7 @@ bool begin_child_plain(std::string const &id, double width,
 void separator_text(std::string const &label)
 {
   ImGui::SeparatorText(label.c_str());
-#ifdef KIT_UI_TEST_DRIVER
+#ifdef KIT_UI_RECORD_TEXT
   ImVec2 mn = ImGui::GetItemRectMin();
   ImVec2 mx = ImGui::GetItemRectMax();
   record_text_widget(label, "text", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
@@ -1499,7 +1508,7 @@ void image(long handle, double w, double h, std::string const &label)
   if (null_backend || !image::pixels(handle))
   {
     ImGui::Dummy(ImVec2(static_cast<float>(w), static_cast<float>(h)));
-#ifdef KIT_UI_TEST_DRIVER
+#ifdef KIT_UI_RECORD_TEXT
     ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     record_text_widget(label, "image", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
 #endif
@@ -1534,7 +1543,7 @@ void image(long handle, double w, double h, std::string const &label)
   }
   ImGui::Image(static_cast<ImTextureID>(simgui_imtextureid(tex.sim)),
                ImVec2(static_cast<float>(w), static_cast<float>(h)));
-#ifdef KIT_UI_TEST_DRIVER
+#ifdef KIT_UI_RECORD_TEXT
   ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
   record_text_widget(label, "image", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
 #endif

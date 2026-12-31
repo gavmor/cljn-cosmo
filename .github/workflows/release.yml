@@ -78,6 +78,14 @@ jobs:
           /tmp/test_pl_off
           g++ -std=c++20 -Wall -Wextra -Werror -DKIT_PALANTEER -Icpp -Ivendor/palanteer cpp/palanteer_bridge.cpp test/test_palanteer_bridge.cpp -lpthread -o /tmp/test_pl_on
           /tmp/test_pl_on
+          g++ -std=c++20 -O2 -fno-rtti -fno-exceptions -Icpp -Ivendor/gui/imwindow -Ivendor/gui/imwindow/ImWindow -Ivendor/gui/imgui \
+            vendor/gui/imgui/imgui.cpp vendor/gui/imgui/imgui_draw.cpp vendor/gui/imgui/imgui_tables.cpp vendor/gui/imgui/imgui_widgets.cpp \
+            vendor/gui/imwindow/ImWindow/ImwContainer.cpp vendor/gui/imwindow/ImWindow/ImwMenu.cpp \
+            vendor/gui/imwindow/ImWindow/ImwPlatformWindow.cpp vendor/gui/imwindow/ImWindow/ImwStatusBar.cpp \
+            vendor/gui/imwindow/ImWindow/ImwToolBar.cpp vendor/gui/imwindow/ImWindow/ImwWindow.cpp \
+            vendor/gui/imwindow/ImWindow/ImwWindowManager.cpp cpp/imwindow_bridge.cpp \
+            test/test_imwindow_bridge.cpp -o /tmp/test_imwindow_bridge
+          /tmp/test_imwindow_bridge
 
       - name: Kit jank test suite (lein test)
         run: mise exec -- lein test

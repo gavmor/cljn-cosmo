@@ -74,7 +74,8 @@
            (.isFile (io/file syslib "libada.a"))) (conj "net/http")
       (.isFile (io/file syslib "libyyjson.a")) (conj "data/json")
       (.isFile (io/file kit-root "vendor/image/stb_image.h")) (conj "media/image")
-      (.isFile (io/file kit-root "vendor/gui/imgui-file-dialog/ImGuiFileDialog.cpp")) (conj "ui/file-dialog"))))
+      (.isFile (io/file kit-root "vendor/gui/imgui-file-dialog/ImGuiFileDialog.cpp")) (conj "ui/file-dialog")
+      (.isFile (io/file kit-root "vendor/gui/imwindow/ImWindow/ImwWindowManager.cpp")) (conj "ui/imwindow"))))
 
 (defn package-kit!
   "Bundle kit-root into out-dir/cljn-cosmo-kit-<version>-<host>.tar.gz and

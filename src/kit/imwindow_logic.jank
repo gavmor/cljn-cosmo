@@ -1,0 +1,204 @@
+(ns kit.imwindow-logic
+  "Pure, zero-C++ data helpers for kit.imwindow: dock orientations, window
+   modes, toolbar sides, tab style presets, and config normalization.
+   100% host-testable without ImGui or ImWindow."
+  (:require [clojure.string :as str]))
+
+(def dock-orientations
+  {:center 0
+   :top    1
+   :left   2
+   :right  3
+   :bottom 4})
+
+(def window-modes
+  {:normal      0
+   :alone       1
+   :placeholder 2})
+
+(def toolbar-sides
+  {:top  0
+   :left 1})
+
+(def tab-color-modes
+  {:title      0
+   :background 1
+   :custom     2})
+
+(def tab-presets
+  {:default {:id 0
+             :show-tab-shadows? false
+             :tab-overlap 15.0
+             :tab-slop-width 30.0
+             :tab-slop-p1 0.6
+             :tab-slop-p2 0.4
+             :tab-slop-h 0.0
+             :tab-shadow-drop 15.0
+             :tab-shadow-slop 0.6
+             :tab-shadow-alpha 0.75}
+   :chrome  {:id 1
+             :show-tab-shadows? true
+             :tab-overlap 10.0
+             :tab-slop-width 15.0
+             :tab-slop-p1 1.0
+             :tab-slop-p2 1.0
+             :tab-slop-h 0.0
+             :tab-shadow-drop 7.5
+             :tab-shadow-slop 1.0
+             :tab-shadow-alpha 1.0}
+   :square  {:id 2
+             :show-tab-shadows? false
+             :tab-overlap 3.0
+             :tab-slop-width 0.0
+             :tab-slop-p1 0.0
+             :tab-slop-p2 0.0
+             :tab-slop-h 0.0
+             :tab-shadow-drop 7.5
+             :tab-shadow-slop 1.0
+             :tab-shadow-alpha 1.0}})
+
+(def default-config
+  (merge {:tab-color-mode :background
+          :visible-dragger? false
+          :show-tab-border? false
+          :drag-margin-ratio 0.1
+          :drag-margin-size-ratio 0.25
+          :separator-size 5
+          :status-bar-pad-x 4.0
+          :status-bar-pad-y 2.0}
+         (dissoc (:default tab-presets) :id)))
+
+(defn orientation->int
+  "Map dock orientation keyword (or int) to ImWindow EDockOrientation int."
+  [o]
+  (cond
+    (keyword? o) (get dock-orientations o 0)
+    (integer? o) (if (<= 0 o 4) (int o) 0)
+    :else 0))
+
+(defn window-mode->int
+  "Map window mode keyword (or int) to ImWindow EWindowMode int."
+  [m]
+  (cond
+    (keyword? m) (get window-modes m 0)
+    (integer? m) (if (<= 0 m 2) (int m) 0)
+    :else 0))
+
+(defn toolbar-side->int
+  "Map toolbar side keyword (or int) to ImWindow EToolbarSideEnum int."
+  [s]
+  (cond
+    (keyword? s) (get toolbar-sides s 0)
+    (integer? s) (if (= 1 s) 1 0)
+    :else 0))
+
+(defn tab-color-mode->int
+  [m]
+  (cond
+    (keyword? m) (get tab-color-modes m 1)
+    (integer? m) (if (<= 0 m 2) (int m) 1)
+    :else 1))
+
+(defn int->tab-color-mode
+  [n]
+  (case (int n)
+    0 :title
+    2 :custom
+    :background))
+
+(defn tab-preset->int
+  [p]
+  (cond
+    (keyword? p) (get-in tab-presets [p :id] 0)
+    (integer? p) (if (<= 0 p 2) (int p) 0)
+    :else 0))
+
+(defn clamp-ratio
+  "Clamp a dock split ratio to [0.05, 0.95], defaulting to 0.5."
+  [r]
+  (let [v (if (number? r) (double r) 0.5)]
+    (cond
+      (< v 0.05) 0.05
+      (> v 0.95) 0.95
+      :else v)))
+
+(defn clamp-unit
+  [x default-v]
+  (let [v (if (number? x) (double x) (double default-v))]
+    (cond
+      (< v 0.0) 0.0
+      (> v 1.0) 1.0
+      :else v)))
+
+(defn normalize-config
+  "Merge partial config overrides onto default-config with bounds clamping."
+  [cfg]
+  (let [m (merge default-config (when (map? cfg) cfg))]
+    (-> m
+        (update :tab-color-mode #(if (contains? tab-color-modes %) % :background))
+        (update :visible-dragger? boolean)
+        (update :show-tab-border? boolean)
+        (update :show-tab-shadows? boolean)
+        (update :drag-margin-ratio #(clamp-unit % 0.1))
+        (update :drag-margin-size-ratio #(clamp-unit % 0.25))
+        (update :separator-size #(max 1 (min 24 (int (if (number? %) % 5)))))
+        (update :tab-overlap #(max 0.0 (min 40.0 (double (if (number? %) % 15.0)))))
+        (update :tab-slop-width #(max 0.0 (min 60.0 (double (if (number? %) % 30.0)))))
+        (update :tab-slop-p1 #(clamp-unit % 0.6))
+        (update :tab-slop-p2 #(clamp-unit % 0.4))
+        (update :tab-slop-h #(clamp-unit % 0.0))
+        (update :tab-shadow-drop #(max 0.0 (min 40.0 (double (if (number? %) % 15.0)))))
+        (update :tab-shadow-slop #(clamp-unit % 0.6))
+        (update :tab-shadow-alpha #(clamp-unit % 0.75))
+        (update :status-bar-pad-x #(max 0.0 (min 32.0 (double (if (number? %) % 4.0)))))
+        (update :status-bar-pad-y #(max 0.0 (min 24.0 (double (if (number? %) % 2.0))))))))
+
+(defn apply-preset-to-config
+  "Pure: return config updated with tab geometry from preset (:default | :chrome | :square)."
+  [cfg preset-kw]
+  (let [p (dissoc (get tab-presets preset-kw (:default tab-presets)) :id)]
+    (normalize-config (merge cfg p))))
+
+(defn slot-id-for
+  "Allocate or look up a stable positive integer slot ID in a registry map
+   {:next-id n :key->id {...} :id->key {...}}. Returns [next-registry id]."
+  [reg k]
+  (if-let [existing (get-in reg [:key->id k])]
+    [reg existing]
+    (let [id (or (:next-id reg) 1)
+          reg' (-> reg
+                   (assoc :next-id (inc id))
+                   (assoc-in [:key->id k] id)
+                   (assoc-in [:id->key id] k))]
+      [reg' id])))
+
+(defn validate-layout-spec
+  "Pure validation of a declarative layout spec vector of panel entries:
+   [{:key :canvas :title \"Canvas\" :dock :center :ratio 0.5 :closable? false}
+    {:key :inspector :title \"Inspector\" :dock-with :canvas :dock :right :ratio 0.28}]
+   Returns {:valid? bool :errors [...]}."
+  [entries]
+  (let [errors (atom [])
+        seen   (atom #{})]
+    (letfn [(err! [msg] (swap! errors conj msg))]
+      (if-not (and (vector? entries) (seq entries))
+        (err! "layout spec must be a non-empty vector of panel maps")
+        (doseq [e entries]
+          (if-not (map? e)
+            (err! "layout entry must be a map")
+            (let [k (:key e)
+                  t (:title e)
+                  d (:dock e :center)
+                  target (:dock-with e)]
+              (when (nil? k)
+                (err! "layout entry missing :key"))
+              (when (and k (contains? @seen k))
+                (err! (str "duplicate panel :key " k)))
+              (when-not (and (string? t) (not (str/blank? t)))
+                (err! (str "panel " k " missing non-blank :title")))
+              (when-not (contains? dock-orientations d)
+                (err! (str "panel " k " has invalid :dock orientation " d)))
+              (when (and target (not (contains? @seen target)))
+                (err! (str "panel " k " references :dock-with " target " before it is defined")))
+              (when k (swap! seen conj k)))))))
+    {:valid? (empty? @errors) :errors @errors}))

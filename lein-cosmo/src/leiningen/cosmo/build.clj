@@ -429,6 +429,7 @@
                    td? (into ["-DKIT_UI_TEST_DRIVER" "-DIMGUI_ENABLE_TEST_ENGINE"])
                    te? (into te-defs)
                    (has-cap? capabilities "ui/file-dialog") (conj "-DKIT_UI_FILE_DIALOG")
+                   (has-cap? capabilities "ui/imwindow") (conj "-DKIT_UI_IMWINDOW")
                    (has-cap? capabilities "net/http") (conj "-DKIT_NET_HTTP")
                    (has-cap? capabilities "data/json") (conj "-DKIT_DATA_JSON")
                    (has-cap? capabilities "media/image") (conj "-DKIT_MEDIA_IMAGE")
@@ -510,7 +511,7 @@
     ;; Bridge + GUI main + shims
     (let [cap-slug (str/replace (str/join "_" capabilities) #"[,/]" "_")
           pb-obj (io/file bdir (str "plot_bridge_" cap-slug pl-suffix ".o"))
-          gm-obj (io/file bdir (str "gui_main_" load-fn td-suffix pl-suffix ".o"))
+          gm-obj (io/file bdir (str "gui_main_" load-fn "_" cap-slug td-suffix pl-suffix ".o"))
           om-obj (io/file bdir "open_memstream.o")
           fs-obj (io/file bdir "fs_bridge.o")]
       (compile-tu! cxx false bdir ui-opt (io/file kit "cpp/plot_bridge.cpp") pb-obj
@@ -543,6 +544,7 @@
                    [(io/file kit "cpp/plot_bridge.hpp") (io/file kit "cpp/kit_test_driver.hpp")
                     (io/file kit "cpp/imgui_te_bridge.hpp") (io/file kit "cpp/gui_bridge.hpp")
                     (io/file kit "cpp/window_activity.hpp") (io/file kit "cpp/palanteer_bridge.hpp")
+                    (io/file kit "cpp/imwindow_bridge.hpp")
                     (io/file gen "modules.inc")])
       (add-obj! gm-obj)
       (when pl?
@@ -599,6 +601,29 @@
                      (into gui-includes imgui-test-defs)
                      [(io/file kit "cpp/file_dialog_bridge.hpp")] false)
         (add-obj! fb-obj)))
+    (when (has-cap? capabilities "ui/imwindow")
+      (when-not (.isFile (io/file gui "imwindow/ImWindow/ImwWindowManager.cpp"))
+        (fetch/fetch-gui! kit))
+      (let [imw-root (io/file gui "imwindow")
+            imw-dir (io/file imw-root "ImWindow")
+            imw-includes (into (into gui-includes imgui-test-defs)
+                               [(str "-I" (.getAbsolutePath imw-root))
+                                (str "-I" (.getAbsolutePath imw-dir))])
+            imw-srcs ["ImwContainer.cpp" "ImwMenu.cpp" "ImwPlatformWindow.cpp"
+                      "ImwStatusBar.cpp" "ImwToolBar.cpp" "ImwWindow.cpp"
+                      "ImwWindowManager.cpp"]
+            ib-obj (io/file bdir (str "imwindow_bridge" td-suffix ".o"))]
+        (doseq [f imw-srcs
+                :let [src (io/file imw-dir f)
+                      base (str/replace f #"\.cpp$" "")
+                      obj (io/file bdir (str base td-suffix ".o"))]]
+          (compile-tu! cxx false bdir ui-opt src obj imw-includes [] false)
+          (add-obj! obj))
+        (compile-tu! cxx false bdir ui-opt
+                     (io/file kit "cpp/imwindow_bridge.cpp") ib-obj
+                     imw-includes
+                     [(io/file kit "cpp/imwindow_bridge.hpp")] false)
+        (add-obj! ib-obj)))
     ;; Generated jank C++
     (let [gp (.toPath (.getCanonicalFile gen))
           gen-flags (concat gui-includes jank-includes app-jank-defs

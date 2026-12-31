@@ -1,0 +1,332 @@
+(ns kit.imwindow
+  "Docking, tabbing, splitters, menus, top/left toolbars, and status bars
+   backed by the forked gavmor/ImWindow library (opt-in :ui/imwindow capability).
+
+   Runs inside the host-owned Dear ImGui context/frame (sokol_imgui or null
+   backend), so apps stay portable across Linux, macOS, Windows, and headless
+   kit.test-driver acceptance tests. Zero bytes compiled unless :ui/imwindow is
+   listed in :capabilities."
+  (:include "imwindow_bridge.hpp")
+  (:require [kit.imwindow-logic :as logic])
+  (:refer-global :rename {imw.init                      raw-init
+                          imw.shutdown                  raw-shutdown
+                          imw.is_initialized            raw-is-initialized
+                          imw.set_main_title            raw-set-main-title
+                          imw.ensure_menu               raw-ensure-menu
+                          imw.remove_menu               raw-remove-menu
+                          imw.ensure_toolbar            raw-ensure-toolbar
+                          imw.remove_toolbar            raw-remove-toolbar
+                          imw.ensure_status_bar         raw-ensure-status-bar
+                          imw.remove_status_bar         raw-remove-status-bar
+                          imw.ensure_panel              raw-ensure-panel
+                          imw.destroy_panel             raw-destroy-panel
+                          imw.destroy_all_panels        raw-destroy-all-panels
+                          imw.panel_exists              raw-panel-exists
+                          imw.panel_is_focused          raw-panel-is-focused
+                          imw.set_panel_title           raw-set-panel-title
+                          imw.set_panel_closable        raw-set-panel-closable
+                          imw.set_panel_filling         raw-set-panel-filling
+                          imw.panel_last_x              raw-panel-last-x
+                          imw.panel_last_y              raw-panel-last-y
+                          imw.panel_last_w              raw-panel-last-w
+                          imw.panel_last_h              raw-panel-last-h
+                          imw.open_panel_count          raw-open-panel-count
+                          imw.live_window_count         raw-live-window-count
+                          imw.dock                      raw-dock
+                          imw.dock_with                 raw-dock-with
+                          imw.focus_panel               raw-focus-panel
+                          imw.set_tab_color_mode        raw-set-tab-color-mode
+                          imw.get_tab_color_mode        raw-get-tab-color-mode
+                          imw.set_visible_dragger       raw-set-visible-dragger
+                          imw.get_visible_dragger       raw-get-visible-dragger
+                          imw.set_show_tab_border       raw-set-show-tab-border
+                          imw.get_show_tab_border       raw-get-show-tab-border
+                          imw.set_show_tab_shadows      raw-set-show-tab-shadows
+                          imw.get_show_tab_shadows      raw-get-show-tab-shadows
+                          imw.set_tab_geometry          raw-set-tab-geometry
+                          imw.get_tab_overlap           raw-get-tab-overlap
+                          imw.get_tab_slop_width        raw-get-tab-slop-width
+                          imw.get_tab_slop_p1           raw-get-tab-slop-p1
+                          imw.get_tab_slop_p2           raw-get-tab-slop-p2
+                          imw.get_tab_slop_h            raw-get-tab-slop-h
+                          imw.get_tab_shadow_drop       raw-get-tab-shadow-drop
+                          imw.get_tab_shadow_slop       raw-get-tab-shadow-slop
+                          imw.get_tab_shadow_alpha      raw-get-tab-shadow-alpha
+                          imw.set_drag_margins          raw-set-drag-margins
+                          imw.get_drag_margin_ratio     raw-get-drag-margin-ratio
+                          imw.get_drag_margin_size_ratio raw-get-drag-margin-size-ratio
+                          imw.set_separator_size        raw-set-separator-size
+                          imw.get_separator_size        raw-get-separator-size
+                          imw.set_status_bar_padding    raw-set-status-bar-padding
+                          imw.set_tab_colors            raw-set-tab-colors
+                          imw.set_highlight_color       raw-set-highlight-color
+                          imw.apply_tab_preset          raw-apply-tab-preset
+                          imw.begin_menu                raw-begin-menu
+                          imw.end_menu                  raw-end-menu
+                          imw.menu_item                 raw-menu-item
+                          imw.small_button              raw-small-button}))
+
+;; Synchronous stack-scoped trampoline: keeps `fn` live on the C++ stack for the
+;; duration of imw::run_frame so Boehm GC scans it with zero global root leaks.
+(cpp/raw "
+static void kit_imw_dispatch(long slot_id, void *ud) {
+  auto *fn_ref = static_cast<jank::runtime::object_ref *>(ud);
+  fn_ref->call(jank::runtime::make_box(slot_id));
+}
+static void kit_imw_run_frame(jank::runtime::object_ref fn) {
+  imw::run_frame(&kit_imw_dispatch, &fn);
+}
+")
+
+(def ^:private slot-registry
+  (atom {:next-id 1 :key->id {} :id->key {}}))
+
+(defn- slot-id! [k]
+  (let [res (atom nil)]
+    (swap! slot-registry
+           (fn [reg]
+             (let [[reg' id] (logic/slot-id-for reg k)]
+               (reset! res id)
+               reg')))
+    @res))
+
+(defn- lookup-slot-id [k]
+  (get-in @slot-registry [:key->id k]))
+
+;; ---------- Lifecycle ----------
+
+(defn init!
+  "Initialize ImwWindowManager on the active Dear ImGui context (idempotent)."
+  ([] (boolean (raw-init)))
+  ([title]
+   (let [ok (boolean (raw-init))]
+     (when (and ok (string? title))
+       (raw-set-main-title title))
+     ok)))
+
+(defn shutdown!
+  "Tear down ImwWindowManager and reset slot mappings."
+  []
+  (raw-shutdown)
+  (reset! slot-registry {:next-id 1 :key->id {} :id->key {}}))
+
+(defn initialized? [] (boolean (raw-is-initialized)))
+
+(defn set-main-title! [title]
+  (raw-set-main-title (str (or title ""))))
+
+;; ---------- Menus, toolbars, status bars ----------
+
+(defn ensure-menu!
+  "Register a menu slot under `k` with horizontal `priority` (lower = further left)."
+  ([k] (ensure-menu! k 0))
+  ([k priority]
+   (boolean (raw-ensure-menu (slot-id! k) (int priority)))))
+
+(defn remove-menu! [k]
+  (when-let [id (lookup-slot-id k)]
+    (raw-remove-menu id)))
+
+(defn ensure-toolbar!
+  "Register a toolbar slot under `k` with `side` (:top or :left) and `priority`."
+  ([k side] (ensure-toolbar! k side 0))
+  ([k side priority]
+   (boolean (raw-ensure-toolbar (slot-id! k) (int priority) (logic/toolbar-side->int side)))))
+
+(defn remove-toolbar! [k]
+  (when-let [id (lookup-slot-id k)]
+    (raw-remove-toolbar id)))
+
+(defn ensure-status-bar!
+  "Register a status bar column slot under `k` with horizontal `priority`."
+  ([k] (ensure-status-bar! k 0))
+  ([k priority]
+   (boolean (raw-ensure-status-bar (slot-id! k) (int priority)))))
+
+(defn remove-status-bar! [k]
+  (when-let [id (lookup-slot-id k)]
+    (raw-remove-status-bar id)))
+
+;; ---------- Dockable panels ----------
+
+(defn ensure-panel!
+  "Create (or update title/flags of) a dockable ImwWindow under `k`.
+   `opts`: {:closable? true :mode :normal|:alone|:placeholder :filling? false}."
+  ([k title] (ensure-panel! k title {}))
+  ([k title opts]
+   (let [closable? (if (contains? opts :closable?) (boolean (:closable? opts)) true)
+         mode      (logic/window-mode->int (:mode opts :normal))
+         filling?  (boolean (:filling? opts false))]
+     (boolean (raw-ensure-panel (slot-id! k) (str (or title "")) closable? mode filling?)))))
+
+(defn destroy-panel! [k]
+  (when-let [id (lookup-slot-id k)]
+    (raw-destroy-panel id)))
+
+(defn destroy-all-panels! []
+  (raw-destroy-all-panels))
+
+(defn panel-open? [k]
+  (if-let [id (lookup-slot-id k)]
+    (boolean (raw-panel-exists id))
+    false))
+
+(defn panel-focused? [k]
+  (if-let [id (lookup-slot-id k)]
+    (boolean (raw-panel-is-focused id))
+    false))
+
+(defn set-panel-title! [k title]
+  (when-let [id (lookup-slot-id k)]
+    (raw-set-panel-title id (str (or title "")))))
+
+(defn set-panel-closable! [k closable?]
+  (when-let [id (lookup-slot-id k)]
+    (raw-set-panel-closable id (boolean closable?))))
+
+(defn set-panel-filling! [k filling?]
+  (when-let [id (lookup-slot-id k)]
+    (raw-set-panel-filling id (boolean filling?))))
+
+(defn panel-rect
+  "Last painted screen rect {:x :y :w :h} of panel `k`, or nil if closed."
+  [k]
+  (when-let [id (lookup-slot-id k)]
+    (when (raw-panel-exists id)
+      {:x (raw-panel-last-x id)
+       :y (raw-panel-last-y id)
+       :w (raw-panel-last-w id)
+       :h (raw-panel-last-h id)})))
+
+(defn open-panel-count [] (raw-open-panel-count))
+(defn live-window-count [] (raw-live-window-count))
+
+(defn dock!
+  "Dock panel `k` to the main container (`orientation`: :center|:top|:left|:right|:bottom)."
+  ([k] (dock! k :center 0.5 true))
+  ([k orientation] (dock! k orientation 0.5 true))
+  ([k orientation ratio] (dock! k orientation ratio true))
+  ([k orientation ratio focus?]
+   (if-let [id (lookup-slot-id k)]
+     (boolean (raw-dock id (logic/orientation->int orientation) (logic/clamp-ratio ratio) (boolean focus?)))
+     false)))
+
+(defn dock-with!
+  "Dock panel `k` relative to `target-k` (`orientation`: :center|:top|:left|:right|:bottom)."
+  ([k target-k orientation] (dock-with! k target-k orientation 0.5 true))
+  ([k target-k orientation ratio] (dock-with! k target-k orientation ratio true))
+  ([k target-k orientation ratio focus?]
+   (if-let [id (lookup-slot-id k)]
+     (if-let [tid (lookup-slot-id target-k)]
+       (boolean (raw-dock-with id tid (logic/orientation->int orientation)
+                               (logic/clamp-ratio ratio) (boolean focus?)))
+       false)
+     false)))
+
+(defn focus-panel! [k]
+  (if-let [id (lookup-slot-id k)]
+    (boolean (raw-focus-panel id))
+    false))
+
+(defn apply-layout!
+  "Create and dock all panels described by a declarative layout spec vector:
+   [{:key :canvas :title \"Canvas\" :dock :center :ratio 0.5 :closable? false}
+    {:key :inspector :title \"Inspector\" :dock-with :canvas :dock :right :ratio 0.28 :focus? true}]"
+  [entries]
+  (doseq [{:keys [key title dock dock-with ratio closable? mode filling? focus?]
+           :or   {dock :center ratio 0.5 closable? true mode :normal filling? false focus? true}}
+          entries]
+    (ensure-panel! key title {:closable? closable? :mode mode :filling? filling?})
+    (if dock-with
+      (dock-with! key dock-with dock ratio focus?)
+      (dock! key dock ratio focus?))))
+
+;; ---------- Frame execution ----------
+
+(defn run-frame!
+  "Run one ImWindow frame synchronously. `renderers` is a map from slot key
+   (menu, toolbar, status bar, or panel key) to a 0-arity render fn."
+  [renderers]
+  (let [id->key (:id->key @slot-registry)]
+    (cpp/kit_imw_run_frame
+      (fn [slot-id]
+        (when-let [k (get id->key slot-id)]
+          (when-let [f (get renderers k)]
+            (f)))))))
+
+;; ---------- Configuration & presets ----------
+
+(defn set-config!
+  "Apply a normalized ImWindow config map (all keys optional)."
+  [cfg]
+  (let [c (logic/normalize-config cfg)]
+    (raw-set-tab-color-mode (logic/tab-color-mode->int (:tab-color-mode c)))
+    (raw-set-visible-dragger (:visible-dragger? c))
+    (raw-set-show-tab-border (:show-tab-border? c))
+    (raw-set-show-tab-shadows (:show-tab-shadows? c))
+    (raw-set-tab-geometry (:tab-overlap c) (:tab-slop-width c)
+                          (:tab-slop-p1 c) (:tab-slop-p2 c) (:tab-slop-h c)
+                          (:tab-shadow-drop c) (:tab-shadow-slop c) (:tab-shadow-alpha c))
+    (raw-set-drag-margins (:drag-margin-ratio c) (:drag-margin-size-ratio c))
+    (raw-set-separator-size (int (:separator-size c)))
+    (raw-set-status-bar-padding (:status-bar-pad-x c) (:status-bar-pad-y c))
+    (when-let [{:keys [active normal border]} (:tab-colors c)]
+      (when (and active normal border)
+        (raw-set-tab-colors (nth active 0) (nth active 1) (nth active 2) (nth active 3 1.0)
+                            (nth normal 0) (nth normal 1) (nth normal 2) (nth normal 3 1.0)
+                            (nth border 0) (nth border 1) (nth border 2) (nth border 3 1.0))))
+    (when-let [hc (:highlight-color c)]
+      (raw-set-highlight-color (nth hc 0) (nth hc 1) (nth hc 2) (nth hc 3 0.5)))))
+
+(defn get-config
+  "Read the current ImWindow config back as a Clojure map."
+  []
+  {:tab-color-mode         (logic/int->tab-color-mode (raw-get-tab-color-mode))
+   :visible-dragger?       (boolean (raw-get-visible-dragger))
+   :show-tab-border?       (boolean (raw-get-show-tab-border))
+   :show-tab-shadows?      (boolean (raw-get-show-tab-shadows))
+   :tab-overlap            (raw-get-tab-overlap)
+   :tab-slop-width         (raw-get-tab-slop-width)
+   :tab-slop-p1            (raw-get-tab-slop-p1)
+   :tab-slop-p2            (raw-get-tab-slop-p2)
+   :tab-slop-h             (raw-get-tab-slop-h)
+   :tab-shadow-drop        (raw-get-tab-shadow-drop)
+   :tab-shadow-slop        (raw-get-tab-shadow-slop)
+   :tab-shadow-alpha       (raw-get-tab-shadow-alpha)
+   :drag-margin-ratio      (raw-get-drag-margin-ratio)
+   :drag-margin-size-ratio (raw-get-drag-margin-size-ratio)
+   :separator-size         (raw-get-separator-size)})
+
+(defn apply-tab-preset!
+  "Apply a built-in ImWindow tab style preset (:default | :chrome | :square)."
+  [preset]
+  (raw-apply-tab-preset (logic/tab-preset->int preset)))
+
+;; ---------- Menu & compact toolbar helpers ----------
+
+(defn with-menu!
+  "Conditional BeginMenu/EndMenu bracket (EndMenu called ONLY when BeginMenu returns true)."
+  ([label body-fn] (with-menu! label true body-fn))
+  ([label enabled? body-fn]
+   (when (raw-begin-menu (str (or label "")) (boolean enabled?))
+     (try
+       (body-fn)
+       (finally
+         (raw-end-menu))))))
+
+(defn menu-item!
+  "Menu item inside `with-menu!`. Returns true when activated."
+  ([label] (menu-item! label "" false true))
+  ([label opts]
+   (boolean (raw-menu-item (str (or label ""))
+                           (str (or (:shortcut opts) ""))
+                           (boolean (:selected? opts false))
+                           (if (contains? opts :enabled?) (boolean (:enabled? opts)) true))))
+  ([label shortcut selected? enabled?]
+   (boolean (raw-menu-item (str (or label "")) (str (or shortcut ""))
+                           (boolean selected?) (boolean enabled?)))))
+
+(defn small-button!
+  "Compact button for toolbars and dense panels."
+  [label]
+  (boolean (raw-small-button (str (or label "")))))

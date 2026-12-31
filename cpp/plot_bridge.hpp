@@ -154,10 +154,11 @@ bool button_colored(std::string const &label, double width,
 // IDs are not silently re-seeded -- pane renders decoupled
 // below the bar). tab_item_button is DEPRECATED: tabs
 // navigate, actions act (kit.ui-facade gate bans it in apps).
-// Emit a mode switch only
-// on transition (selected && !active); active passes
-// SetSelected so external mode changes resync. TabSelected /
-// TabDimmed palette slots come from set_palette.
+// active=true passes ImGuiTabItemFlags_SetSelected directly
+// (one-shot trigger managed by caller-owned sync state in
+// kit.imgui/nav-tabs! and kit.ui-components/nav-tab-bar!;
+// no hidden C++ cache). TabSelected / TabDimmed palette slots
+// come from set_palette.
 bool begin_tab_bar(std::string const &id);
 void end_tab_bar();
 bool begin_tab_item(std::string const &label, bool active);

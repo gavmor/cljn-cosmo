@@ -1,5 +1,6 @@
 (ns app.core
   (:include "plot_bridge.hpp")
+  (:require [kit.imgui :as ui])
   ;; Destructure the C++ surface on import: std::sin and ui::* become
   ;; plain Clojure names. This is jank's intended idiom for native
   ;; symbols (book: cpp-interop/cpp-ns), the analogue of :refer.
@@ -42,7 +43,8 @@
 
 ;; State lives in Clojure; the bridge only draws. draw-frame! is called
 ;; from C++ once per frame; elapsed seconds come from the bridge clock.
-(def state (atom {:amplitude 1.0 :frequency 1.0 :frames 0}))
+(def state (atom {:amplitude 1.0 :frequency 1.0 :frames 0
+                  :nav-tab :beta :nav-tab-sync {}}))
 
 (defn- series-points [{:keys [amplitude frequency]} t]
   (map (fn [i]
@@ -57,7 +59,7 @@
                   0.72 0.45 0.10 0.16 0.12 0.08))
   (swap! state update :frames inc)
   (let [t (elapsed-seconds)
-        {:keys [amplitude frequency frames]} @state]
+        {:keys [amplitude frequency frames nav-tab]} @state]
     (when (begin-window "jank + ImGui + ImPlot")
       (text (str "frame " frames "  t=" (int t) "s"
                  "  ui-t=" (int (ui-elapsed))
@@ -111,7 +113,20 @@
               (recur)))
           (finally
             (end-clipper)))
-        (end-table)))
+        (end-table))
+      ;; Kit 0.5.13 smoke (issue #38): nav-tabs! external return to a
+      ;; previously synced tab must stay selected across subsequent frames.
+      (when-let [clicked (ui/nav-tabs! "smoke-nav-tabs"
+                                       [[:alpha "Alpha"]
+                                        [:beta "Beta"]]
+                                       nav-tab
+                                       {:state-atom state
+                                        :state-key  :nav-tab-sync})]
+        (swap! state assoc :nav-tab clicked))
+      (text (str "nav-pane: " (name nav-tab)))
+      (when (= nav-tab :alpha)
+        (when (ui/button! "Return to Beta" {:id :nav-return-beta})
+          (swap! state assoc :nav-tab :beta))))
     (end-window)))
 
 (defn -main [& args]

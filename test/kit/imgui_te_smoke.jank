@@ -85,6 +85,30 @@
           (when-not (= :null-backend (get-in res [1 :code]))
             (throw (ex-info "Expected :null-backend error on null screenshot" {:res res}))))))
 
+    ;; 8. Issue #38 acceptance: nav-tabs! external return to a previously synced tab
+    ;;    App starts on :beta (synced on frame 0). Click Alpha tab, then click the
+    ;;    external "Return to Beta" button, then step 1 frame at a time for 8 frames.
+    ;;    View must stay on :beta on every frame and never flip back to :alpha.
+    (let [assert-pane!
+          (fn [expected ctx-label]
+            (let [texts (mapv :label (ok! (te/visible-texts) (str "visible-texts " ctx-label)))]
+              (when-not (some #(= % expected) texts)
+                (throw (ex-info (str "Expected '" expected "' visible at " ctx-label)
+                                {:expected expected :texts texts})))))]
+      (ok! (te/scroll-to-y! "jank + ImGui + ImPlot" 600.0) "scroll to nav-tabs")
+      (ok! (te/step! 1) "settle scroll to nav-tabs")
+      (assert-pane! "nav-pane: beta" "initial")
+      (doseq [cycle [1 2]]
+        (ok! (te/click! "**/Alpha##alpha") (str "click Alpha tab cycle " cycle))
+        (ok! (te/step! 1) (str "settle Alpha pane cycle " cycle))
+        (assert-pane! "nav-pane: alpha" (str "after click Alpha cycle " cycle))
+        (ok! (te/click! "**/Return to Beta##nav-return-beta")
+             (str "click Return to Beta cycle " cycle))
+        (doseq [f (range 1 9)]
+          (ok! (te/step! 1) (str "step frame " f " after Return cycle " cycle))
+          (assert-pane! "nav-pane: beta" (str "frame " f " after Return cycle " cycle))))
+      (println "  ok #38: nav-tabs! external return stayed on beta for 8 frames x 2 cycles"))
+
     (println (str "PASS (" (name backend) ")"))
     (finally
       (te/disconnect-process!))))

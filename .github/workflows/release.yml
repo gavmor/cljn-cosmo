@@ -8,6 +8,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -136,6 +138,9 @@ jobs:
           - name: jank-implot-td
             needs_xvfb: false
             upload_bin: ""
+          - name: jank-implot-te
+            needs_xvfb: false
+            upload_bin: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -227,6 +232,22 @@ jobs:
           grep -q '\[:ok {:frames 3' /tmp/td.out
           grep -q '\[:ok \[' /tmp/td.out
 
+      - name: Build & run Dear ImGui Test Engine acceptance suite (jank-implot-te.com)
+        if: matrix.name == 'jank-implot-te'
+        run: |
+          mise exec -- lein cosmo fetch test-engine
+          mise exec -- lein cosmo emit app.core --source-paths examples --gen-dir "$PWD/target/gen-gui"
+          KIT_ARCH=x86_64 mise exec -- lein cosmo build-gui app.core \
+            --gen-dir "$PWD/target/gen-gui" \
+            --build-dir "$PWD/target/gui-te-obj" \
+            --out-bin "$PWD/target/jank-implot-te.com" \
+            --caps ui/core,ui/plots,ui/nodes,ui/imgui-test-engine
+          ./target/jank-implot-te.com --null-backend --te-smoke --te-junit target/te-smoke-junit.xml
+          KIT_TE_BIN=./target/jank-implot-te.com KIT_TE_BACKEND=null \
+            ./.toolchain/host-jank/usr/local/bin/jank \
+            --module-path "src:test" -I cpp \
+            run-main kit.imgui-te-smoke
+
       - name: Upload release binary
         if: matrix.upload_bin != ''
         uses: actions/upload-artifact@v4
@@ -237,7 +258,7 @@ jobs:
 
   release:
     needs: [prepare, build-example]
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-24.04
     steps:
       - name: Download prebuilt kit bundle

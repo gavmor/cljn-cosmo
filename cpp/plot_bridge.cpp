@@ -738,18 +738,13 @@ bool button_colored(std::string const &label, double width,
 // DrawSelectedOverline draws the accent overline.
 // begin_tab_item: EndTabItem ONLY when it returns true
 // (conditional End, unlike BeginChild). active=true passes
-// ImGuiTabItemFlags_SetSelected ONLY when the active label
-// changes for this tab bar (edge-triggered), avoiding the
-// 2-frame ImGui ping-pong caused by passing SetSelected on
-// every frame while a user clicks a different tab.
-namespace {
-std::string current_tab_bar_id;
-std::map<std::string, std::string> last_active_tab;
-} // namespace
+// ImGuiTabItemFlags_SetSelected directly (one-shot trigger
+// edge-triggered by caller-owned sync state in kit.imgui/nav-tabs!
+// and kit.ui-components/nav-tab-bar!; no hidden C++ cache that
+// would go stale across user clicks and drop returning syncs).
 bool begin_tab_bar(std::string const &id)
 {
   note_ui_call("begin_tab_bar", id);
-  current_tab_bar_id = id;
   return ImGui::BeginTabBar(
       id.c_str(), ImGuiTabBarFlags_DrawSelectedOverline);
 }
@@ -759,14 +754,7 @@ bool begin_tab_item(std::string const &label, bool active)
   note_ui_call("begin_tab_item", label);
   ImGuiTabItemFlags flags = ImGuiTabItemFlags_NoPushId;
   if (active)
-  {
-    auto &prev = last_active_tab[current_tab_bar_id];
-    if (prev != label)
-    {
-      flags |= ImGuiTabItemFlags_SetSelected;
-      prev = label;
-    }
-  }
+    flags |= ImGuiTabItemFlags_SetSelected;
 #ifdef KIT_UI_TEST_DRIVER
   kit::test_driver::set_next_widget_kind_hint("tab");
 #endif

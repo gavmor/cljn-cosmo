@@ -14,6 +14,7 @@
        `(:handlers ctx)` via `(merge ui/default-handlers app-handlers)`."
   (:include "plot_bridge.hpp")
   (:require [clojure.string :as str]
+            [kit.imgui-logic :as imgui-logic]
             [kit.ui-facade :as facade]
             [kit.ui-tree :as tree])
   (:refer-global :rename {ui.badge                         badge
@@ -90,18 +91,17 @@
   nil)
 
 (defn- with-valid-descriptor
-  "When frame validation is enabled (`(:validate? ctx)` or `@validate-frames?`),
-   validates `desc` at the boundary and degrades invalid descriptors to
-   `invalid-badge!`. Otherwise calls `(render-fn desc)` directly with zero
-   validation overhead."
+  "Boundary gate for descriptor renderers:
+   - When frame validation is enabled (`(:validate? ctx)` or `@validate-frames?`),
+     validates `desc` via `check-descriptor` and degrades invalid descriptors to
+     `invalid-badge!`.
+   - Otherwise (default 60 Hz path), runs O(1) zero-alloc `assert-no-retired-keys!`
+     via `facade/guard-descriptor-render` so hand-built literal maps carrying
+     retired v0.4 keys never render enabled or unconfirmed."
   ([desc render-fn]
    (with-valid-descriptor desc nil render-fn))
   ([desc ctx render-fn]
-   (if (should-validate? ctx)
-     (if-let [err (facade/check-descriptor desc)]
-       (invalid-badge! err)
-       (render-fn desc))
-     (render-fn desc))))
+   (facade/guard-descriptor-render desc (should-validate? ctx) invalid-badge! render-fn)))
 
 (defn- with-conditional-scope!
   "Conditional Dear ImGui Bracket: pairs `end-fn` in `finally` only when `open?` is truthy."
@@ -127,25 +127,39 @@
 
 (defn nav-tab-bar!
   "Renders a vector of `kit.ui-facade/nav-tab` (:mode) descriptors.
-   Returns the clicked tab `:id` on transition (never a domain `:cmd`), or nil."
-  ([bar-id tabs sync-id]
-   (nav-tab-bar! bar-id tabs sync-id nil))
-  ([bar-id tabs sync-id ctx]
-   (with-conditional-scope! (begin-tab-bar bar-id) #(end-tab-bar) nil
-     (fn []
-       (reduce
-        (fn [switched d]
-          (or (with-valid-descriptor d ctx
-                (fn [{:keys [id active?] :as valid}]
-                  (with-conditional-scope!
-                    (begin-tab-item (facade/imgui-label valid) (= sync-id id))
-                    #(end-tab-item)
-                    switched
-                    (fn []
-                      (if (and (nil? sync-id) (not active?)) id switched)))))
-              switched))
-        nil
-        tabs)))))
+   Returns the clicked tab `:id` on transition (never a domain `:cmd`), or nil.
+   Caller MUST supply widget memory in `ctx` (fails loudly with
+   `:ui/missing-tab-sync-memory` if missing; no hidden global and never falls
+   back to `:confirm-atom`):
+     :tab-sync-atom  (required) atom holding either a shell state map (stored
+                     under `:tab-sync-key`, default `:nav-tab-sync`) or
+                     `{bar-id id}` directly when `:tab-sync-key nil`.
+     :tab-sync-key   key in `:tab-sync-atom` (default `:nav-tab-sync`; `nil`
+                     to store the sync map at the atom root).
+   Selects a tab via `SetSelected` ONLY when the active tab id changes from the
+   last synced id (or explicit `sync-id` is non-nil) and returns `nil` on that
+   syncing frame."
+  [bar-id tabs sync-id ctx]
+  (let [active-id (some (fn [d] (when (and (map? d) (:active? d)) (:id d))) tabs)]
+    (imgui-logic/run-nav-tab-bar!
+     ctx :tab-sync-atom :tab-sync-key :nav-tab-sync "kit.ui-components/nav-tab-bar!"
+     bar-id active-id sync-id
+     (fn [syncing? select-id]
+       (with-conditional-scope! (begin-tab-bar bar-id) #(end-tab-bar) nil
+         (fn []
+           (reduce
+            (fn [sel d]
+              (or (with-valid-descriptor d ctx
+                    (fn [{:keys [id] :as valid}]
+                      (with-conditional-scope!
+                        (begin-tab-item (facade/imgui-label valid)
+                                        (and syncing? (= select-id id)))
+                        #(end-tab-item)
+                        sel
+                        (fn [] id))))
+                  sel))
+            nil
+            tabs)))))))
 
 (defn- resolve-width [w]
   (cond

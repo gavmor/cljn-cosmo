@@ -159,3 +159,166 @@
       (is (= {:found? true :id nil} (logic/value-for-label norm "None")))
       (is (= {:found? true :id :b} (logic/value-for-label norm "Beta")))
       (is (= {:found? false :id nil} (logic/value-for-label norm "NoSuchOption"))))))
+
+(deftest nav-tab-one-frame-lag-test
+  (let [;; Model of Dear ImGui BeginTabItem 1-frame SetSelected lag:
+        ;; - :imgui-selected is what BeginTabItem returns true for THIS frame.
+        ;; - :pending-select is applied at the START of the NEXT frame.
+        ;; - Passing user-click immediately changes :imgui-selected this frame.
+        run-frame
+        (fn [{:keys [imgui-selected pending-select synced-map active-id]} bar-id user-click]
+          (let [cur-sel  (or user-click pending-select imgui-selected)
+                plan     (logic/nav-tab-sync-plan synced-map bar-id active-id)
+                next-pen (when (:syncing? plan) (:select-id plan))
+                step     (logic/nav-tab-step synced-map bar-id active-id cur-sel)
+                clicked  (:clicked-id step)
+                next-act (if (some? clicked) clicked active-id)]
+            {:imgui-selected cur-sel
+             :pending-select next-pen
+             :synced-map     (:next-synced-map step)
+             :active-id      next-act
+             :clicked-id     clicked
+             :select-id      (:select-id plan)
+             :syncing?       (:syncing? plan)}))]
+
+    (testing "initial sync selects active-id once and returns nil despite 1-frame lag"
+      (let [s0 {:imgui-selected :a :pending-select nil :synced-map {} :active-id :b}
+            f1 (run-frame s0 :main nil)
+            f2 (run-frame f1 :main nil)
+            f3 (run-frame f2 :main nil)]
+        (is (= :b (:select-id f1)))
+        (is (true? (:syncing? f1)))
+        (is (nil? (:clicked-id f1)))
+        (is (= :b (:active-id f1)))
+        (is (nil? (:select-id f2)))
+        (is (false? (:syncing? f2)))
+        (is (nil? (:clicked-id f2)))
+        (is (= :b (:imgui-selected f2)))
+        (is (nil? (:select-id f3)))
+        (is (nil? (:clicked-id f3)))
+        (is (= :b (:active-id f3)))))
+
+    (testing "outside view change returns nil over several frames (no flip-flop)"
+      (let [steady {:imgui-selected :b :pending-select nil :synced-map {:main :b} :active-id :b}
+            ;; External event switches active-id from :b to :c
+            f1     (run-frame (assoc steady :active-id :c) :main nil)
+            f2     (run-frame f1 :main nil)
+            f3     (run-frame f2 :main nil)
+            f4     (run-frame f3 :main nil)
+            f5     (run-frame f4 :main nil)]
+        ;; Frame 1: ImGui still reports :b (1-frame lag), kit sends SetSelected(:c) and returns nil
+        (is (= :b (:imgui-selected f1)))
+        (is (= :c (:select-id f1)))
+        (is (nil? (:clicked-id f1)))
+        (is (= :c (:active-id f1)))
+        ;; Frames 2..5: ImGui settles on :c, no further SetSelected, no clicks, no flip-flop
+        (doseq [f [f2 f3 f4 f5]]
+          (is (= :c (:imgui-selected f)))
+          (is (nil? (:select-id f)))
+          (is (nil? (:clicked-id f)))
+          (is (= :c (:active-id f))))))
+
+    (testing "real user click returns the clicked tab once, then nil on subsequent frames"
+      (let [steady {:imgui-selected :c :pending-select nil :synced-map {:main :c} :active-id :c}
+            f1     (run-frame steady :main :a)
+            f2     (run-frame f1 :main nil)
+            f3     (run-frame f2 :main nil)
+            f4     (run-frame f3 :main nil)]
+        (is (= :a (:clicked-id f1)))
+        (is (nil? (:select-id f1)))
+        (is (= :a (:active-id f1)))
+        (doseq [f [f2 f3 f4]]
+          (is (nil? (:clicked-id f)))
+          (is (nil? (:select-id f)))
+          (is (= :a (:active-id f))))))
+
+    (testing "independent bars share caller-owned sync map without interfering"
+      (let [s0  {:synced-map {}}
+            p1  (logic/nav-tab-step (:synced-map s0) :bar-a :tab1 :tab1)
+            p2  (logic/nav-tab-step (:next-synced-map p1) :bar-b :sub2 :sub1)
+            p3  (logic/nav-tab-step (:next-synced-map p2) :bar-a :tab1 :tab1)
+            p4  (logic/nav-tab-step (:next-synced-map p3) :bar-b :sub2 :sub2)]
+        (is (= :tab1 (:select-id p1)))
+        (is (nil? (:clicked-id p1)))
+        (is (= :sub2 (:select-id p2)))
+        (is (nil? (:clicked-id p2)))
+        (is (nil? (:select-id p3)))
+        (is (nil? (:clicked-id p3)))
+        (is (nil? (:select-id p4)))
+        (is (nil? (:clicked-id p4)))
+        (is (= {:bar-a :tab1 :bar-b :sub2} (:next-synced-map p4)))))))
+
+(deftest nav-tab-wrapper-memory-requirement-test
+  (let [catch-ex-data
+        (fn [f]
+          (try
+            (f)
+            nil
+            (catch cpp/jank.runtime.object_ref e
+              (or (ex-data e) {:thrown e}))))]
+
+    (testing "nav-tabs! wrapper fails loudly without :state-atom and never draws"
+      (let [drawn?       (atom false)
+            confirm-atom (atom {:confirm-armed {:id :rm :expires-at-ms 9999}})
+            draw!        (fn [_ _] (reset! drawn? true) :a)]
+        (doseq [bad-opts [nil {} {:state-atom nil} {:confirm-atom confirm-atom} {:sync-id :b}]]
+          (let [err (catch-ex-data
+                     #(logic/run-nav-tab-bar!
+                       bad-opts :state-atom :state-key :nav-tab-sync
+                       "kit.imgui/nav-tabs!" :main :b nil draw!))]
+            (is (= :ui/missing-tab-sync-memory (:code err))
+                (str "expected :ui/missing-tab-sync-memory for opts " (pr-str bad-opts)))
+            (is (= :state-atom (:atom-key err)))))
+        (is (false? @drawn?) "draw-tabs-fn must never run when :state-atom is missing")
+        (is (= {:confirm-armed {:id :rm :expires-at-ms 9999}} @confirm-atom))))
+
+    (testing "nav-tab-bar! wrapper requires :tab-sync-atom and never falls back to :confirm-atom"
+      (let [drawn?       (atom false)
+            confirm-atom (atom {:confirm-armed {:id :rm :expires-at-ms 9999}})
+            draw!        (fn [_ _] (reset! drawn? true) :a)]
+        (doseq [bad-ctx [nil {} {:tab-sync-atom nil} {:confirm-atom confirm-atom}]]
+          (let [err (catch-ex-data
+                     #(logic/run-nav-tab-bar!
+                       bad-ctx :tab-sync-atom :tab-sync-key :nav-tab-sync
+                       "kit.ui-components/nav-tab-bar!" :main :b nil draw!))]
+            (is (= :ui/missing-tab-sync-memory (:code err))
+                (str "expected :ui/missing-tab-sync-memory for ctx " (pr-str bad-ctx)))
+            (is (= :tab-sync-atom (:atom-key err)))))
+        (is (false? @drawn?) "draw-tabs-fn must never run when :tab-sync-atom is missing")
+        (is (= {:confirm-armed {:id :rm :expires-at-ms 9999}} @confirm-atom))))
+
+    (testing "wrapper with caller-owned atom reconciles 1-frame lag and keeps :confirm-atom isolated"
+      (let [tab-atom     (atom {})
+            confirm-atom (atom {:confirm-armed {:id :rm :expires-at-ms 9999}})
+            imgui-sel    (atom :a)
+            pending-sel  (atom nil)
+            step-wrapper (fn [active-id user-click]
+                           (let [cur (or user-click @pending-sel @imgui-sel)]
+                             (reset! imgui-sel cur)
+                             (reset! pending-sel nil)
+                             (logic/run-nav-tab-bar!
+                              {:tab-sync-atom tab-atom :confirm-atom confirm-atom}
+                              :tab-sync-atom :tab-sync-key :nav-tab-sync
+                              "kit.ui-components/nav-tab-bar!" :main active-id nil
+                              (fn [syncing? select-id]
+                                (when syncing?
+                                  (reset! pending-sel select-id))
+                                cur))))]
+        ;; Initial sync to :b (ImGui starts on :a) -> nil, selects :b for next frame
+        (is (nil? (step-wrapper :b nil)))
+        (is (= :b @pending-sel))
+        ;; Frame 2: settled on :b -> nil
+        (is (nil? (step-wrapper :b nil)))
+        (is (nil? @pending-sel))
+        ;; Outside view change :b -> :c -> nil over several frames
+        (is (nil? (step-wrapper :c nil)))
+        (is (= :c @pending-sel))
+        (is (nil? (step-wrapper :c nil)))
+        (is (nil? (step-wrapper :c nil)))
+        ;; Real user click on :a -> returns :a once, then nil
+        (is (= :a (step-wrapper :c :a)))
+        (is (nil? (step-wrapper :a nil)))
+        (is (nil? (step-wrapper :a nil)))
+        ;; :confirm-atom was never touched
+        (is (= {:confirm-armed {:id :rm :expires-at-ms 9999}} @confirm-atom))
+        (is (= {:nav-tab-sync {:main :a}} @tab-atom))))))

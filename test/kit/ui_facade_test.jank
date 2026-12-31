@@ -327,6 +327,43 @@
       (is (nil? (facade/simulate-select locked-num 8)))
       (is (empty? @emitted)))))
 
+(deftest render-path-retired-key-guard-test
+  (testing "guard-descriptor-render rejects hand-built legacy maps even when frame validation is off (60 Hz path)"
+    (let [rendered   (atom [])
+          badged     (atom [])
+          render-fn  (fn [d] (swap! rendered conj d) :rendered)
+          on-invalid (fn [err] (swap! badged conj err) :badged)
+          valid-act  (facade/benign :ok "OK" {:cmd :ok})
+          legacy-maps
+          [{:kind :action :id :a1 :label "A" :consequence :benign :cmd {:cmd :a} :locked? true}
+           {:kind :action :id :a2 :label "A" :consequence :benign :cmd {:cmd :a} :locked? false}
+           {:kind :action :id :a3 :label "A" :consequence :benign :cmd {:cmd :a} :locked-reason "Old"}
+           {:kind :action :id :a4 :label "A" :consequence :benign :cmd {:cmd :a} :lock-reason "Old"}
+           {:kind :action :id :a5 :label "A" :consequence :destructive :cmd {:cmd :a}}
+           {:kind :action :id :a6 :label "A" :consequence [:destructive :modal] :cmd {:cmd :a} :confirm :modal}
+           {:kind :toggle :id :t1 :label "T" :on? false :cmd {:cmd :t} :locked? true}
+           {:kind :text-input :id :i1 :label "I" :value "x" :cmd {:cmd :i} :locked-reason "Old"}
+           {:kind :bounded-numeric :id :n1 :label "N" :value 5 :min 0 :max 10 :cmd {:cmd :n} :lock-reason "Old"}]]
+      ;; Valid descriptor renders on both unvalidated (60 Hz) and validated paths
+      (is (= :rendered (facade/guard-descriptor-render valid-act false on-invalid render-fn)))
+      (is (= :rendered (facade/guard-descriptor-render valid-act true on-invalid render-fn)))
+      (is (= 2 (count @rendered)))
+      (is (empty? @badged))
+      (reset! rendered [])
+
+      ;; Hand-built legacy maps fail loudly on the unvalidated 60 Hz path and NEVER invoke render-fn
+      (doseq [m legacy-maps]
+        (let [data (catch-ex-data #(facade/guard-descriptor-render m false on-invalid render-fn))]
+          (is (= :ui/retired-legacy-keys (:code data))
+              (str "unvalidated render path must reject legacy map " m))))
+      (is (empty? @rendered) "render-fn must never be called for any legacy map")
+
+      ;; With frame validation on, legacy maps degrade via on-invalid and still NEVER invoke render-fn
+      (doseq [m legacy-maps]
+        (is (= :badged (facade/guard-descriptor-render m true on-invalid render-fn))))
+      (is (= (count legacy-maps) (count @badged)))
+      (is (empty? @rendered) "render-fn must never be called when validated"))))
+
 (defn -main [& _]
   (let [{:keys [fail error]} (run-tests 'kit.ui-facade-test)]
     (when (pos? (+ (or fail 0) (or error 0)))

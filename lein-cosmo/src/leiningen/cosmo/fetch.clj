@@ -56,7 +56,10 @@
    {:yyjson-h {:url "https://raw.githubusercontent.com/ibireme/yyjson/0.13.0/src/yyjson.h"
                :sha256 "ef803cda5c06b8962face6dfa39c3284b3bcf3e73f4d7317664690cc779679ca"}
     :yyjson-c {:url "https://raw.githubusercontent.com/ibireme/yyjson/0.13.0/src/yyjson.c"
-               :sha256 "d2d58ef0a3b2267862dc363832c4f3185fd375aea933d5d3419d1a940d6ece2e"}}})
+               :sha256 "d2d58ef0a3b2267862dc363832c4f3185fd375aea933d5d3419d1a940d6ece2e"}}
+   :palanteer
+   {:palanteer-h {:url "https://raw.githubusercontent.com/dfeneyrou/palanteer/a5dc7d0045f817b8986e4a08b5ee0d39b8ee73f5/c++/palanteer.h"
+                  :sha256 "79731e7fec54014711d526e18427526687b8632fb2c2a8b7be6c4e60375f83ad"}}})
 
 (defn- run! [& cmd]
   (let [{:keys [exit out err]} (apply sh/sh cmd)]
@@ -191,10 +194,17 @@
     (fetch-verified-file! (:url stb-image-write-h) (io/file dest "stb_image_write.h") (:sha256 stb-image-write-h))
     (fetch-verified-file! (:url stb-image-resize2-h) (io/file dest "stb_image_resize2.h") (:sha256 stb-image-resize2-h))))
 
+(defn fetch-palanteer! [^File root]
+  (let [dest (io/file root "vendor/palanteer")
+        {:keys [palanteer-h]} (:palanteer pins)]
+    (.mkdirs dest)
+    (fetch-verified-file! (:url palanteer-h) (io/file dest "palanteer.h") (:sha256 palanteer-h))))
+
 (defn fetch-all! [^File root]
   (fetch-host-jank! root)
   (fetch-vendor! root)
   (fetch-gui! root)
   (fetch-net! root)
   (fetch-json! root)
-  (fetch-image! root))
+  (fetch-image! root)
+  (fetch-palanteer! root))

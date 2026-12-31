@@ -8,6 +8,7 @@
 // target/gen-cpp/modules.inc (one JANK_MODULE("ns", jank_load_ns) per
 // generated .cpp), so this file does not hardcode namespace names.
 #include <jank/c_api.h>
+#include "palanteer_bridge.hpp"
 #include <cstdio>
 #include <unistd.h>
 
@@ -25,22 +26,39 @@ extern "C" void JANK_ENTRY_LOAD_FN();
 
 int main(int argc, char const **argv)
 {
+  pal::init_from_env(JANK_ENTRY_NS, "cljn-cosmo-cli");
   auto const fn = [](int const argc_, char const **argv_) {
-    jank_load_clojure_core();
+    {
+      pal::Scope s("startup/clojure.core");
+      jank_load_clojure_core();
+    }
 
+    {
+      pal::Scope s("startup/register-modules");
 #define JANK_MODULE(ns, load_fn) jank_module_register(ns, &load_fn);
 #include "modules.inc"
 #undef JANK_MODULE
+    }
 
-    JANK_ENTRY_LOAD_FN();
+    {
+      pal::Scope s("startup/load-entry");
+      JANK_ENTRY_LOAD_FN();
+      pal::record_gc_stats();
+    }
 
-    auto const apply = jank_var_intern_c("clojure.core", "apply");
-    auto const command_line_args = jank_parse_command_line_args(argc_, argv_);
-    auto const main_var = jank_var_intern_c(JANK_ENTRY_NS, "-main");
-    jank_call2(jank_deref(apply), jank_deref(main_var), command_line_args);
+    {
+      pal::Scope s("cli/-main");
+      auto const apply = jank_var_intern_c("clojure.core", "apply");
+      auto const command_line_args = jank_parse_command_line_args(argc_, argv_);
+      auto const main_var = jank_var_intern_c(JANK_ENTRY_NS, "-main");
+      jank_call2(jank_deref(apply), jank_deref(main_var), command_line_args);
+      pal::record_gc_stats();
+    }
     return 0;
   };
   int const rc = jank_init_static(argc, argv, /*init_default_ctx=*/1, fn);
+  // Flush Palanteer before _Exit so offline .pltraw files and TCP streams complete cleanly.
+  pal::shutdown();
   // cosmocc 5.1 + fresh sysroot: static teardown segfaults after -main
   // returns (reproduced rules.com validate: prints, then SIGSEGV).
   // Flush and _Exit, skipping atexit/GC teardown.

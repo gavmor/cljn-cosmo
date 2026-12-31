@@ -1,0 +1,98 @@
+(ns kit.prof
+  "Palanteer nanosecond profiling & telemetry bridge for cljn-cosmo apps.
+
+   Zero-cost no-op in host jank tests and non-profiled APE builds.
+   Enable at build time via `:diag/palanteer` capability in `app.edn`
+   or `KIT_PALANTEER=1` in the build environment.
+
+   Runtime control via environment variables:
+     KIT_PALANTEER_FILE=trace.pltraw   ; record offline .pltraw file
+     KIT_PALANTEER_HOST=127.0.0.1      ; live TCP viewer host (default)
+     KIT_PALANTEER_PORT=59059          ; live TCP viewer port (default)
+     KIT_PALANTEER_APP=my-app          ; override application name
+     KIT_PALANTEER_DISABLE=1           ; disable collection at runtime
+
+   Usage:
+     (require '[kit.prof :as prof])
+     (prof/with-scope \"my-app/rollup\"
+       (prof/data! \"items##count\" (count items))
+       (do-work items))"
+  (:include "palanteer_bridge.hpp")
+  (:refer-global :rename {pal.enabled          pl-enabled
+                          pal.shutdown         pl-shutdown
+                          pal.begin_scope_str  pl-begin-scope
+                          pal.end_scope_str    pl-end-scope
+                          pal.data_double_str  pl-data-double
+                          pal.data_i64_str     pl-data-i64
+                          pal.log_info_str     pl-log-info
+                          pal.marker_str       pl-marker
+                          pal.record_gc_stats  pl-record-gc-stats}))
+
+(defn enabled?
+  "True when compiled with Palanteer and actively collecting events."
+  []
+  (boolean (pl-enabled)))
+
+(defn begin!
+  "Begin a named profiling scope."
+  [scope-name]
+  (when (pl-enabled)
+    (pl-begin-scope (str scope-name)))
+  nil)
+
+(defn end!
+  "End a named profiling scope."
+  [scope-name]
+  (when (pl-enabled)
+    (pl-end-scope (str scope-name)))
+  nil)
+
+(defmacro with-scope
+  "Execute `body` inside a named Palanteer timing scope.
+   When profiling is inactive, executes `body` directly without string allocation."
+  [scope-name & body]
+  `(if (enabled?)
+     (let [n# (str ~scope-name)]
+       (begin! n#)
+       (try
+         ~@body
+         (finally
+           (end! n#))))
+     (do ~@body)))
+
+(defn data!
+  "Record a numeric data sample for Palanteer plots/histograms.
+   Use \"metric##unit\" (e.g. \"rows##count\", \"latency##ms\") to group curves by unit."
+  [metric-name value]
+  (when (and (pl-enabled) (number? value))
+    (if (integer? value)
+      (pl-data-i64 (str metric-name) (long value))
+      (pl-data-double (str metric-name) (double value))))
+  nil)
+
+(defn log-info!
+  "Record an info log event under `category`."
+  [category message]
+  (when (pl-enabled)
+    (pl-log-info (str category) (str message)))
+  nil)
+
+(defn marker!
+  "Record a prominent timeline marker (warning-level log event) under `category`."
+  [category message]
+  (when (pl-enabled)
+    (pl-marker (str category) (str message)))
+  nil)
+
+(defn gc-stats!
+  "Sample Boehm GC heap, live bytes, allocation delta, and cycle count."
+  []
+  (when (pl-enabled)
+    (pl-record-gc-stats))
+  nil)
+
+(defn shutdown!
+  "Flush and stop Palanteer collection (call before explicit _Exit)."
+  []
+  (pl-shutdown)
+  nil)

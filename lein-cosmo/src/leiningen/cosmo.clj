@@ -185,6 +185,8 @@
       "test-engine" (fetch/fetch-test-engine! root)
       "net" (fetch/fetch-net! root)
       "json" (fetch/fetch-json! root)
+      "image" (fetch/fetch-image! root)
+      "palanteer" (fetch/fetch-palanteer! root)
       (fail! (str "Unknown fetch target: " what)))))
 
 (defn- cmd-sysroot [project args]

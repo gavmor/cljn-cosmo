@@ -17,6 +17,7 @@
 #include "imsearch.h"
 #include "plot_bridge.hpp"
 #include "gui_bridge.hpp"
+#include "palanteer_bridge.hpp"
 #include "window_activity.hpp"
 #include "fonts/b612_regular.h"
 #include "fonts/b612_bold.h"
@@ -44,6 +45,7 @@ extern "C" void glReadPixels(int x, int y, int width, int height,
 
 #include <jank/c_api.h>
 
+#include <chrono>
 #include <cstdio>
 #include <unistd.h>
 #include <cstdlib>
@@ -109,6 +111,7 @@ void load_kit_fonts(ImGuiIO &io)
 
 void call_draw_frame()
 {
+  pal::Scope s("frame/draw-frame!");
   ui::set_frame_no(frame_count + 1);
   if (frame_count == 0) ui::debug_log("frame 1: calling draw-frame!");
   try { jank_call0(jank_deref(draw_frame_var)); }
@@ -143,6 +146,7 @@ std::string capture_gl_screenshot(std::string const &path)
 
 int run_null_backend_loop()
 {
+  pal::Scope loop_init("init/null-backend");
   ui::debug_log("null-backend: headless ImGui setup (no display/GL)");
   IMGUI_CHECKVERSION();
   ImGuiContext *ctx = ImGui::CreateContext();
@@ -169,18 +173,46 @@ int run_null_backend_loop()
   kit::test_driver::install_hooks(ctx);
   kit::test_driver::set_screenshot_runner(nullptr); // returns :null-backend error
   kit::test_driver::set_frame_runner([] {
+    using clock = std::chrono::steady_clock;
+    auto const t0 = clock::now();
+    pal::Scope fs("frame");
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(static_cast<float>(init_window_w), static_cast<float>(init_window_h));
     io.DeltaTime = 1.0f / 60.0f;
     kit::test_driver::begin_frame(io);
-    ImGui::NewFrame();
+    {
+      pal::Scope nf("frame/imgui-new-frame");
+      ImGui::NewFrame();
+    }
     elapsed += io.DeltaTime;
+    auto const t_draw0 = clock::now();
     call_draw_frame();
+    auto const t_draw1 = clock::now();
     if (std::getenv("KIT_SMOKE_COMBO"))
       ui::smoke_combo_search();
-    ImGui::Render();
+    auto const t_ren0 = clock::now();
+    {
+      pal::Scope rs("frame/imgui-render");
+      ImGui::Render();
+    }
+    auto const t_ren1 = clock::now();
     kit::test_driver::end_frame();
     ++frame_count;
+    if (pal::enabled())
+    {
+      double const total_ms = std::chrono::duration<double, std::milli>(t_ren1 - t0).count();
+      double const draw_ms = std::chrono::duration<double, std::milli>(t_draw1 - t_draw0).count();
+      double const ren_ms = std::chrono::duration<double, std::milli>(t_ren1 - t_ren0).count();
+      pal::data_double("frame_total##ms", total_ms);
+      pal::data_double("draw_frame##ms", draw_ms);
+      pal::data_double("imgui_render##ms", ren_ms);
+      if (ImDrawData const *dd = ImGui::GetDrawData())
+      {
+        pal::data_i64("imgui_vertices##count", dd->TotalVtxCount);
+        pal::data_i64("imgui_indices##count", dd->TotalIdxCount);
+      }
+      pal::record_gc_stats();
+    }
   });
 
   if (test_driver_mode)
@@ -300,23 +332,33 @@ int run_null_backend_te_loop()
 
 void init_cb()
 {
+  pal::Scope s("startup/init-cb");
   window_activity.activate(sapp_is_fullscreen, sapp_toggle_fullscreen);
   ui::debug_log("init_cb: sokol/imgui setup");
   IMGUI_CHECKVERSION();
-  sg_desc desc{};
-  desc.environment = sglue_environment();
-  desc.logger.func = slog_func;
-  sg_setup(&desc);
+  {
+    pal::Scope sg_s("init/sokol-gfx");
+    sg_desc desc{};
+    desc.environment = sglue_environment();
+    desc.logger.func = slog_func;
+    sg_setup(&desc);
+  }
 
-  simgui_desc_t simgui_desc{};
-  simgui_desc.logger.func = slog_func;
-  simgui_desc.no_default_font = true; // B612 below replaces ProggyClean
-  simgui_setup(&simgui_desc);
+  {
+    pal::Scope si_s("init/sokol-imgui");
+    simgui_desc_t simgui_desc{};
+    simgui_desc.logger.func = slog_func;
+    simgui_desc.no_default_font = true; // B612 below replaces ProggyClean
+    simgui_setup(&simgui_desc);
+  }
 
-  ImGuiIO &io = ImGui::GetIO();
-  load_kit_fonts(io);
-  simgui_font_tex_desc_t font_desc{};
-  simgui_create_fonts_texture(&font_desc);
+  {
+    pal::Scope f_s("init/load-fonts");
+    ImGuiIO &io = ImGui::GetIO();
+    load_kit_fonts(io);
+    simgui_font_tex_desc_t font_desc{};
+    simgui_create_fonts_texture(&font_desc);
+  }
 
   // Bridge contexts after simgui_setup creates the ImGui context.
   // ImSearch backs ui.combo_search (core capability): always create.
@@ -331,6 +373,7 @@ void init_cb()
 #ifdef KIT_UI_TEST_DRIVER
   if (test_driver_mode)
   {
+    ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = nullptr;
     kit::test_driver::install_hooks(ImGui::GetCurrentContext());
     kit::test_driver::start_stdio_thread();
@@ -346,10 +389,15 @@ void init_cb()
 
   pass_action.colors[0].load_action = SG_LOADACTION_CLEAR;
   pass_action.colors[0].clear_value = { 0.10f, 0.11f, 0.13f, 1.0f };
+  pal::record_gc_stats();
 }
 
 void frame_cb()
 {
+  using clock = std::chrono::steady_clock;
+  auto const t0 = clock::now();
+  pal::Scope fs("frame");
+
   bool td_quit = false;
 #ifdef KIT_UI_TEST_DRIVER
   if (test_driver_mode)
@@ -361,47 +409,60 @@ void frame_cb()
 
   // Sample ImGui capture flags before simgui_new_frame (documented boundary)
   // and drain raw bridge events in FIFO order without double-forwarding to ImGui.
-  frame_events.clear();
-  bool overflowed = bridge_event_queue.drain(frame_events);
   {
-    ImGuiIO const &io = ImGui::GetIO();
-    // BeforeNewFrame reflects the WantCapture* flags computed on frame_count (previous frame).
-    frame_capture.frame_index = static_cast<std::uint64_t>(frame_count);
-    frame_capture.timing = kit::gui::CaptureTiming::BeforeNewFrame;
-    frame_capture.want_capture_mouse = io.WantCaptureMouse;
-    frame_capture.want_capture_mouse_unless_popup_close = io.WantCaptureMouseUnlessPopupClose;
-    frame_capture.want_capture_keyboard = io.WantCaptureKeyboard;
-    frame_capture.want_text_input = io.WantTextInput;
-    frame_capture.overflowed = overflowed;
+    pal::Scope ev_s("frame/drain-events");
+    frame_events.clear();
+    bool overflowed = bridge_event_queue.drain(frame_events);
+    {
+      ImGuiIO const &io = ImGui::GetIO();
+      // BeforeNewFrame reflects the WantCapture* flags computed on frame_count (previous frame).
+      frame_capture.frame_index = static_cast<std::uint64_t>(frame_count);
+      frame_capture.timing = kit::gui::CaptureTiming::BeforeNewFrame;
+      frame_capture.want_capture_mouse = io.WantCaptureMouse;
+      frame_capture.want_capture_mouse_unless_popup_close = io.WantCaptureMouseUnlessPopupClose;
+      frame_capture.want_capture_keyboard = io.WantCaptureKeyboard;
+      frame_capture.want_text_input = io.WantTextInput;
+      frame_capture.overflowed = overflowed;
+    }
+    reconcile_fullscreen();
   }
-  reconcile_fullscreen();
 
   simgui_frame_desc_t frame{};
-  frame.width = sapp_width();
-  frame.height = sapp_height();
-  frame.delta_time = sapp_frame_duration();
-  frame.dpi_scale = sapp_dpi_scale();
-  simgui_new_frame(&frame);
+  {
+    pal::Scope nf_s("frame/simgui-new-frame");
+    frame.width = sapp_width();
+    frame.height = sapp_height();
+    frame.delta_time = sapp_frame_duration();
+    frame.dpi_scale = sapp_dpi_scale();
+    simgui_new_frame(&frame);
+  }
 
   elapsed += frame.delta_time;
+  auto const t_draw0 = clock::now();
   call_draw_frame();
+  auto const t_draw1 = clock::now();
   if (std::getenv("KIT_SMOKE_COMBO"))
     ui::smoke_combo_search();
 #ifdef KIT_UI_IMGUI_TEST_ENGINE
   kit::imgui_te::on_frame_gui();
 #endif
 
-  sg_pass pass{};
-  pass.action = pass_action;
-  pass.swapchain = sglue_swapchain();
-  sg_begin_pass(&pass);
-  simgui_render();
-  sg_end_pass();
+  auto const t_ren0 = clock::now();
+  {
+    pal::Scope ren_s("frame/sg-render");
+    sg_pass pass{};
+    pass.action = pass_action;
+    pass.swapchain = sglue_swapchain();
+    sg_begin_pass(&pass);
+    simgui_render();
+    sg_end_pass();
 #ifdef KIT_UI_TEST_DRIVER
-  if (test_driver_mode)
-    kit::test_driver::finish_stdio_frame(capture_gl_screenshot);
+    if (test_driver_mode)
+      kit::test_driver::finish_stdio_frame(capture_gl_screenshot);
 #endif
-  sg_commit();
+    sg_commit();
+  }
+  auto const t_ren1 = clock::now();
 #ifdef KIT_UI_IMGUI_TEST_ENGINE
   kit::imgui_te::on_frame_end();
   kit::imgui_te::post_swap();
@@ -410,6 +471,21 @@ void frame_cb()
 #endif
 
   ++frame_count;
+  if (pal::enabled())
+  {
+    double const total_ms = std::chrono::duration<double, std::milli>(t_ren1 - t0).count();
+    double const draw_ms = std::chrono::duration<double, std::milli>(t_draw1 - t_draw0).count();
+    double const ren_ms = std::chrono::duration<double, std::milli>(t_ren1 - t_ren0).count();
+    pal::data_double("frame_total##ms", total_ms);
+    pal::data_double("draw_frame##ms", draw_ms);
+    pal::data_double("sg_render##ms", ren_ms);
+    if (ImDrawData const *dd = ImGui::GetDrawData())
+    {
+      pal::data_i64("imgui_vertices##count", dd->TotalVtxCount);
+      pal::data_i64("imgui_indices##count", dd->TotalIdxCount);
+    }
+    pal::record_gc_stats();
+  }
   if (td_quit || window_activity.quit_requested() ||
       (frame_limit > 0 && frame_count >= frame_limit))
   {
@@ -608,6 +684,7 @@ extern "C" double gui_elapsed_seconds()
 
 int main(int argc, char const **argv)
 {
+  pal::init_from_env(JANK_GUI_ENTRY_NS, "cljn-cosmo-gui");
   if (char const *env = std::getenv("JANK_GUI_FRAMES"))
     frame_limit = std::atol(env);
   if (char const *env = std::getenv("KIT_TEST_DRIVER"))
@@ -640,12 +717,22 @@ int main(int argc, char const **argv)
 
   auto const fn = [](int const, char const **) {
     ui::debug_log("loading clojure.core");
-    jank_load_clojure_core();
+    {
+      pal::Scope s("startup/clojure.core");
+      jank_load_clojure_core();
+    }
+    {
+      pal::Scope s("startup/register-modules");
 #define JANK_MODULE(ns, load_fn) jank_module_register(ns, &load_fn);
 #include "modules.inc"
 #undef JANK_MODULE
+    }
     ui::debug_log("loading entry module");
-    JANK_GUI_ENTRY_LOAD_FN();
+    {
+      pal::Scope s("startup/load-entry");
+      JANK_GUI_ENTRY_LOAD_FN();
+      pal::record_gc_stats();
+    }
     ui::debug_log("entry loaded; starting GUI loop");
     draw_frame_var = jank_var_intern_c(JANK_GUI_ENTRY_NS, "draw-frame!");
 
@@ -688,6 +775,8 @@ int main(int argc, char const **argv)
 #endif
   };
   int const rc = jank_init_static(argc, argv, /*init_default_ctx=*/1, fn);
+  // Flush Palanteer before _Exit so offline .pltraw files and TCP streams complete cleanly.
+  pal::shutdown();
   // Same cosmocc 5.1 teardown segfault as ape_main (Windows GUI:
   // frames print, then SIGSEGV in static teardown). Skip it.
   std::fflush(nullptr);

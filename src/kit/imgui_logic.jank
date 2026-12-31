@@ -247,21 +247,26 @@
    Returns `{:clicked-id id-or-nil :select-id id-or-nil :syncing? bool :next-synced-map map}`:
      - On a syncing frame (`:syncing? true`), `:clicked-id` is ALWAYS `nil`
        (ignoring the stale tab ImGui reports during its 1-frame `SetSelected` lag).
+       When `reported-selected-id` is `nil` (e.g. `BeginTabBar` returned false
+       so `SetSelected` was not delivered), `:next-synced-map` stays unchanged
+       so the sync retries on the first frame the tab bar renders.
      - On a steady frame (`:syncing? false`), if `reported-selected-id` is non-nil
        and differs from `active-id`, returns `:clicked-id reported-selected-id`
        and records `reported-selected-id` in `:next-synced-map`."
   ([last-synced-map bar-id active-id reported-selected-id]
    (nav-tab-step last-synced-map bar-id active-id reported-selected-id nil))
   ([last-synced-map bar-id active-id reported-selected-id explicit-sync-id]
-   (let [{:keys [syncing? select-id next-synced-map]}
-         (nav-tab-sync-plan last-synced-map bar-id active-id explicit-sync-id)
+   (let [base-map (if (map? last-synced-map) last-synced-map {})
+         {:keys [syncing? select-id next-synced-map]}
+         (nav-tab-sync-plan base-map bar-id active-id explicit-sync-id)
          clicked-id (when (and (not syncing?)
                                (some? reported-selected-id)
                                (not= reported-selected-id active-id))
                       reported-selected-id)
-         final-map  (if (some? clicked-id)
-                      (assoc next-synced-map bar-id clicked-id)
-                      next-synced-map)]
+         final-map  (cond
+                      (and syncing? (nil? reported-selected-id)) base-map
+                      (some? clicked-id) (assoc next-synced-map bar-id clicked-id)
+                      :else next-synced-map)]
      {:clicked-id      clicked-id
       :select-id       select-id
       :syncing?        syncing?

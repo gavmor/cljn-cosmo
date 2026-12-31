@@ -1,4 +1,4 @@
-(defproject org.cljn-cosmo/lein-cosmo "0.5.12"
+(defproject org.cljn-cosmo/lein-cosmo "0.5.13"
   :description "Leiningen plugin for ClojureNative -> Cosmopolitan APE builds and prebuilt kit management"
   :url "https://github.com/gavmor/cljn-cosmo"
   :license {:name "MPL-2.0"

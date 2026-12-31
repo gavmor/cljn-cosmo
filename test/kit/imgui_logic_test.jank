@@ -232,6 +232,68 @@
           (is (nil? (:select-id f)))
           (is (= :a (:active-id f))))))
 
+    (testing "external return to a previously synced tab (#38) re-emits SetSelected and stays put"
+      ;; Repro of depthcrawl-manager#31 / cljn-cosmo#38:
+      ;; 1. Start on :conflict (syncs :conflict on initial frame)
+      ;; 2. User clicks :setup tab (no SetSelected sent)
+      ;; 3. External button returns to :conflict (same id synced in step 1)
+      ;; 4. View must stay on :conflict for 8 consecutive frames without flipping back.
+      (let [s0      {:imgui-selected :setup :pending-select nil :synced-map {} :active-id :conflict}
+            init1   (run-frame s0 :mode-tabs nil)
+            init2   (run-frame init1 :mode-tabs nil)
+            ;; User clicks :setup
+            click1  (run-frame init2 :mode-tabs :setup)
+            steady1 (run-frame click1 :mode-tabs nil)
+            ;; External view change back to :conflict
+            ret0    (assoc steady1 :active-id :conflict)
+            frames  (loop [cur ret0 i 0 acc []]
+                      (if (< i 9)
+                        (let [nxt (run-frame cur :mode-tabs nil)]
+                          (recur nxt (inc i) (conj acc nxt)))
+                        acc))
+            r1      (first frames)]
+        (is (= :conflict (:select-id init1)))
+        (is (= :setup (:clicked-id click1)))
+        (is (= :setup (:active-id steady1)))
+        ;; Frame 1 after external return: re-emits SetSelected(:conflict), suppresses click
+        (is (true? (:syncing? r1)))
+        (is (= :conflict (:select-id r1)))
+        (is (nil? (:clicked-id r1)))
+        (is (= :conflict (:active-id r1)))
+        ;; Frames 2..9: ImGui settles on :conflict and never flips back to :setup
+        (doseq [f (rest frames)]
+          (is (= :conflict (:imgui-selected f)))
+          (is (false? (:syncing? f)))
+          (is (nil? (:select-id f)))
+          (is (nil? (:clicked-id f)))
+          (is (= :conflict (:active-id f))))))
+
+    (testing "unrendered syncing frame (reported nil, e.g. BeginTabBar=false) retries until drawn"
+      (let [;; Tab bar is collapsed/skipped on frame 1 after external switch :setup -> :conflict
+            f1 (logic/nav-tab-step {:mode-tabs :setup} :mode-tabs :conflict nil)
+            ;; Still collapsed on frame 2
+            f2 (logic/nav-tab-step (:next-synced-map f1) :mode-tabs :conflict nil)
+            ;; Window opens on frame 3: ImGui draws and reports stale :setup while queueing :conflict
+            f3 (logic/nav-tab-step (:next-synced-map f2) :mode-tabs :conflict :setup)
+            ;; Frame 4: ImGui settles on :conflict
+            f4 (logic/nav-tab-step (:next-synced-map f3) :mode-tabs :conflict :conflict)]
+        (is (true? (:syncing? f1)))
+        (is (= :conflict (:select-id f1)))
+        (is (nil? (:clicked-id f1)))
+        (is (= {:mode-tabs :setup} (:next-synced-map f1)))
+        (is (true? (:syncing? f2)))
+        (is (= :conflict (:select-id f2)))
+        (is (nil? (:clicked-id f2)))
+        (is (= {:mode-tabs :setup} (:next-synced-map f2)))
+        (is (true? (:syncing? f3)))
+        (is (= :conflict (:select-id f3)))
+        (is (nil? (:clicked-id f3)))
+        (is (= {:mode-tabs :conflict} (:next-synced-map f3)))
+        (is (false? (:syncing? f4)))
+        (is (nil? (:select-id f4)))
+        (is (nil? (:clicked-id f4)))
+        (is (= {:mode-tabs :conflict} (:next-synced-map f4)))))
+
     (testing "independent bars share caller-owned sync map without interfering"
       (let [s0  {:synced-map {}}
             p1  (logic/nav-tab-step (:synced-map s0) :bar-a :tab1 :tab1)

@@ -75,3 +75,51 @@ unsigned char const *pixels(long handle);
 unsigned long long generation(long handle);
 
 } // namespace image
+
+// Real forwarding namespace so AOT-compiled `kit.image` (`namespace kit::image`)
+// emits `image_bridge::*` instead of `image::*`, which C++ would resolve to `kit::image::*`.
+namespace image_bridge {
+inline long load(std::string const &path) { return ::image::load(path); }
+inline long create(long w, long h) { return ::image::create(w, h); }
+inline long width(long handle) { return ::image::width(handle); }
+inline long height(long handle) { return ::image::height(handle); }
+inline long sample(long handle, double u, double v) { return ::image::sample(handle, u, v); }
+inline void set_pixel(long handle, long x, long y, long packed) {
+  ::image::set_pixel(handle, x, y, packed);
+}
+inline bool save_png(long handle, std::string const &path) {
+  return ::image::save_png(handle, path);
+}
+inline long downscale(long handle, long max_dim) { return ::image::downscale(handle, max_dim); }
+inline long build_mip(long handle) { return ::image::build_mip(handle); }
+inline long sample_level(long handle, double u, double v, long level) {
+  return ::image::sample_level(handle, u, v, level);
+}
+inline long png_writer_open(std::string const &path, long w, long h) {
+  return ::image::png_writer_open(path, w, h);
+}
+inline bool png_writer_rows(long writer, long band_handle) {
+  return ::image::png_writer_rows(writer, band_handle);
+}
+inline bool png_writer_close(long writer) { return ::image::png_writer_close(writer); }
+inline void fill_synthetic(long handle) { ::image::fill_synthetic(handle); }
+inline long warp_create(long src_handle, long dst_w, long dst_h,
+                        long cols, long rows, double step_x, double step_y,
+                        long mip_level, long graticule_packed,
+                        double grat_step_rad, double grat_threshold) {
+  return ::image::warp_create(src_handle, dst_w, dst_h, cols, rows, step_x, step_y,
+                              mip_level, graticule_packed, grat_step_rad, grat_threshold);
+}
+inline bool warp_node(long warp, long gx, long gy, double u, double v,
+                      double lam, double phi, bool valid) {
+  return ::image::warp_node(warp, gx, gy, u, v, lam, phi, valid);
+}
+inline long warp_render(long warp) { return ::image::warp_render(warp); }
+inline void warp_release(long warp) { ::image::warp_release(warp); }
+inline double diff_mean(long a, long b) { return ::image::diff_mean(a, b); }
+inline long diff_max(long a, long b) { return ::image::diff_max(a, b); }
+inline long diff_alpha_mismatch(long a, long b) { return ::image::diff_alpha_mismatch(a, b); }
+inline void release(long handle) { ::image::release(handle); }
+inline std::string last_error() { return ::image::last_error(); }
+} // namespace image_bridge
+

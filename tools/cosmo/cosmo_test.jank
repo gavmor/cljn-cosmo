@@ -488,15 +488,17 @@
           (cache/delete-recursively! tmp))))))
 
 (deftest native-modules-inference-test
-  (testing "extract-bridge-headers scans #include directives and ignores comments and non-bridge headers"
+  (testing "extract-bridge-headers scans quoted and angle-bracket #include directives and ignores comments"
     (let [cpp-a (str "#include <vector>\n"
-                     "#include \"plot_bridge.hpp\"\n"
-                     "  #include \"implot_bridge.hpp\"\n"
+                     "#include <plot_bridge.hpp>\n"
+                     "  #include <implot_bridge.hpp>\n"
+                     "#include \"/abs/path/cpp/file_dialog_bridge.hpp\"\n"
                      "// #include \"imnodes_bridge.hpp\"\n"
-                     "const char* s = \"#include \\\"net_bridge.hpp\\\"\";\n")
+                     "const char* s = \"#include <net_bridge.hpp>\";\n")
           cpp-b (str "#include \"json_bridge.hpp\"\n"
-                     "#include \"ui_image_bridge.hpp\"\n")]
-      (is (= #{"plot_bridge.hpp" "implot_bridge.hpp" "json_bridge.hpp" "ui_image_bridge.hpp"}
+                     "#include <ui_image_bridge.hpp>\n")]
+      (is (= #{"plot_bridge.hpp" "implot_bridge.hpp" "file_dialog_bridge.hpp"
+               "json_bridge.hpp" "ui_image_bridge.hpp"}
              (modules/extract-bridge-headers [cpp-a cpp-b])))))
 
   (testing "resolve-native-modules infers GUI modules and expands transitive :implies"

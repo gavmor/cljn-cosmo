@@ -98,8 +98,9 @@
 ;; ---------- Bridge header scanning & native-module resolution ----------
 
 (defn extract-bridge-headers
-  "Pure scan of a sequence of emitted C++ source texts for `#include \"..._bridge.hpp\"`
-   directives. Returns a sorted set of header basenames."
+  "Pure scan of a sequence of emitted C++ source texts for `#include <..._bridge.hpp>`
+   and `#include \"..._bridge.hpp\"` directives (jank's `(:include \"foo_bridge.hpp\")`
+   emits `#include <foo_bridge.hpp>`). Returns a set of header basenames."
   [cpp-texts]
   (let [found (atom #{})]
     (doseq [txt cpp-texts
@@ -107,7 +108,7 @@
             line (str/split-lines txt)]
       (let [trimmed (str/trim line)]
         (when (str/starts-with? trimmed "#include")
-          (when-let [m (re-find #"\"([A-Za-z0-9_]+_bridge\.hpp)\"" trimmed)]
+          (when-let [m (re-find #"[\"<](?:[^\"<>]*/)?([A-Za-z0-9_]+_bridge\.hpp)[\">]" trimmed)]
             (swap! found conj (second m))))))
     @found))
 

@@ -3,23 +3,23 @@
    Requiring this namespace automatically links ImPlot via `bin/cosmo build`
    (zero bytes compiled when unrequired; context and palette hooks self-register)."
   (:include "implot_bridge.hpp")
-  (:refer-global :rename {implot.series_clear        raw-series-clear
-                          implot.series_push         raw-series-push
-                          implot.begin_plot          raw-begin-plot
-                          implot.plot_line           raw-plot-line
-                          implot.end_plot            raw-end-plot
-                          implot.named_series_clear  raw-named-series-clear
-                          implot.named_series_push   raw-named-series-push
-                          implot.begin_plot_ex       raw-begin-plot-ex
-                          implot.begin_plot_axes     raw-begin-plot-axes
-                          implot.plot_named_line     raw-plot-named-line
-                          implot.plot_named_segments raw-plot-named-segments
-                          implot.plot_named_bars     raw-plot-named-bars
-                          implot.plot_named_scatter  raw-plot-named-scatter
-                          implot.ohlc_clear          raw-ohlc-clear
-                          implot.ohlc_push           raw-ohlc-push
-                          implot.plot_ohlc_candles   raw-plot-ohlc-candles
-                          implot.plot_vline          raw-plot-vline}))
+  (:refer-global :rename {implot_bridge.series_clear        raw-series-clear
+                          implot_bridge.series_push         raw-series-push
+                          implot_bridge.begin_plot          raw-begin-plot
+                          implot_bridge.plot_line           raw-plot-line
+                          implot_bridge.end_plot            raw-end-plot
+                          implot_bridge.named_series_clear  raw-named-series-clear
+                          implot_bridge.named_series_push   raw-named-series-push
+                          implot_bridge.begin_plot_ex       raw-begin-plot-ex
+                          implot_bridge.begin_plot_axes     raw-begin-plot-axes
+                          implot_bridge.plot_named_line     raw-plot-named-line
+                          implot_bridge.plot_named_segments raw-plot-named-segments
+                          implot_bridge.plot_named_bars     raw-plot-named-bars
+                          implot_bridge.plot_named_scatter  raw-plot-named-scatter
+                          implot_bridge.ohlc_clear          raw-ohlc-clear
+                          implot_bridge.ohlc_push           raw-ohlc-push
+                          implot_bridge.plot_ohlc_candles   raw-plot-ohlc-candles
+                          implot_bridge.plot_vline          raw-plot-vline}))
 
 ;; ---------- Default single-series helpers ----------
 

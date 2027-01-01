@@ -6,8 +6,8 @@
   (:include "json_bridge.hpp")
   (:require [kit.edn :as edn]
             [kit.result :as r])
-  (:refer-global :rename {json.to_edn       raw-to-edn
-                          json.jsonl_to_edn raw-jsonl-to-edn}))
+  (:refer-global :rename {json_bridge.to_edn       raw-to-edn
+                          json_bridge.jsonl_to_edn raw-jsonl-to-edn}))
 
 (defn to-edn-str
   "Converts JSON text to a tagged EDN string: `\"[:ok <edn>]\"` or `\"[:err {...}]\"`."

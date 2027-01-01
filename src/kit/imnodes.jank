@@ -3,22 +3,22 @@
    Requiring this namespace automatically links ImNodes via `bin/cosmo build`
    (zero bytes compiled when unrequired; context and palette hooks self-register)."
   (:include "imnodes_bridge.hpp")
-  (:refer-global :rename {imnodes.begin_editor     raw-begin-editor
-                          imnodes.end_editor       raw-end-editor
-                          imnodes.begin_node       raw-begin-node
-                          imnodes.begin_node_static raw-begin-node-static
-                          imnodes.end_node         raw-end-node
-                          imnodes.begin_input      raw-begin-input
-                          imnodes.begin_output     raw-begin-output
-                          imnodes.link             raw-link
-                          imnodes.is_selected      raw-is-selected
-                          imnodes.select           raw-select
-                          imnodes.clear_selection  raw-clear-selection
-                          imnodes.push_title_color raw-push-title-color
-                          imnodes.pop_title_color  raw-pop-title-color
-                          imnodes.set_pos          raw-set-pos
-                          imnodes.node_width       raw-node-width
-                          imnodes.node_height      raw-node-height}))
+  (:refer-global :rename {imnodes_bridge.begin_editor      raw-begin-editor
+                          imnodes_bridge.end_editor        raw-end-editor
+                          imnodes_bridge.begin_node        raw-begin-node
+                          imnodes_bridge.begin_node_static raw-begin-node-static
+                          imnodes_bridge.end_node          raw-end-node
+                          imnodes_bridge.begin_input       raw-begin-input
+                          imnodes_bridge.begin_output      raw-begin-output
+                          imnodes_bridge.link              raw-link
+                          imnodes_bridge.is_selected       raw-is-selected
+                          imnodes_bridge.select            raw-select
+                          imnodes_bridge.clear_selection   raw-clear-selection
+                          imnodes_bridge.push_title_color  raw-push-title-color
+                          imnodes_bridge.pop_title_color   raw-pop-title-color
+                          imnodes_bridge.set_pos           raw-set-pos
+                          imnodes_bridge.node_width        raw-node-width
+                          imnodes_bridge.node_height       raw-node-height}))
 
 (defn with-editor!
   "Unconditional `BeginNodeEditor`/`EndNodeEditor` bracket."

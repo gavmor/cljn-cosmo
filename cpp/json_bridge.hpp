@@ -15,3 +15,11 @@ std::string to_edn(std::string const &s);
 std::string jsonl_to_edn(std::string const &s);
 
 } // namespace json
+
+// Real forwarding namespace so AOT-compiled `kit.json` (`namespace kit::json`)
+// emits `json_bridge::*` instead of `json::*`, which C++ would resolve to `kit::json::*`.
+namespace json_bridge {
+inline std::string to_edn(std::string const &s) { return ::json::to_edn(s); }
+inline std::string jsonl_to_edn(std::string const &s) { return ::json::jsonl_to_edn(s); }
+} // namespace json_bridge
+

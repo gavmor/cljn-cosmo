@@ -1,0 +1,399 @@
+(ns cosmo.modules
+  "Pure declarative native-module registry, emit-cpp! bridge-header inference,
+   and build-mode CLI parser (kit 0.7.0).
+
+   Single source of truth for:
+     - Optional C++ libraries auto-inferred from active emitted bridge headers
+       (zero manual :capabilities in app.edn).
+     - Cross-cutting build modes (--harness <imgui-test-engine|test-driver>,
+       --profile, --bin <name>) with strict boundary validation and isolated
+       object-cache / output paths.
+     - Loud 0.7.0 migration errors for retired :capabilities, --caps,
+       KIT_CAPABILITIES, and KIT_PALANTEER."
+  (:require [clojure.string :as str]))
+
+;; ---------- Declarative native-module table ----------
+
+(def native-modules
+  "Single declarative source of truth mapping optional native module IDs to
+   their bridge header, kit namespace, allowed binary scope, vendor/bridge
+   sources, sysroot archives, and bundled assets."
+  {:implot      {:id          :implot
+                 :header      "implot_bridge.hpp"
+                 :ns          "kit.implot"
+                 :scope       :gui
+                 :vendor-srcs ["implot/implot.cpp" "implot/implot_items.cpp"]
+                 :bridge-src  "cpp/implot_bridge.cpp"
+                 :bridge-deps ["cpp/implot_bridge.hpp" "cpp/gui_hooks.hpp"]}
+   :imnodes     {:id          :imnodes
+                 :header      "imnodes_bridge.hpp"
+                 :ns          "kit.imnodes"
+                 :scope       :gui
+                 :vendor-srcs ["imnodes/imnodes.cpp"]
+                 :bridge-src  "cpp/imnodes_bridge.cpp"
+                 :bridge-deps ["cpp/imnodes_bridge.hpp" "cpp/gui_hooks.hpp"]}
+   :file-dialog {:id          :file-dialog
+                 :header      "file_dialog_bridge.hpp"
+                 :ns          "kit.file-dialog"
+                 :scope       :gui
+                 :fetch       :gui
+                 :vendor-srcs ["imgui-file-dialog/ImGuiFileDialog.cpp"]
+                 :bridge-src  "cpp/file_dialog_bridge.cpp"
+                 :bridge-deps ["cpp/file_dialog_bridge.hpp"]}
+   :imwindow    {:id          :imwindow
+                 :header      "imwindow_bridge.hpp"
+                 :ns          "kit.imwindow"
+                 :scope       :gui
+                 :fetch       :gui
+                 :vendor-srcs ["imwindow/ImWindow/ImwContainer.cpp"
+                               "imwindow/ImWindow/ImwMenu.cpp"
+                               "imwindow/ImWindow/ImwPlatformWindow.cpp"
+                               "imwindow/ImWindow/ImwStatusBar.cpp"
+                               "imwindow/ImWindow/ImwToolBar.cpp"
+                               "imwindow/ImWindow/ImwWindow.cpp"
+                               "imwindow/ImWindow/ImwWindowManager.cpp"]
+                 :bridge-src  "cpp/imwindow_bridge.cpp"
+                 :bridge-deps ["cpp/imwindow_bridge.hpp" "cpp/gui_hooks.hpp"]}
+   :ui-image    {:id          :ui-image
+                 :header      "ui_image_bridge.hpp"
+                 :ns          "kit.imgui-image"
+                 :scope       :gui
+                 :implies     [:image]
+                 :bridge-src  "cpp/ui_image_bridge.cpp"
+                 :bridge-deps ["cpp/ui_image_bridge.hpp" "cpp/image_bridge.hpp" "cpp/plot_bridge.hpp"]}
+   :net         {:id           :net
+                 :header       "net_bridge.hpp"
+                 :ns           "kit.net"
+                 :scope        :shared
+                 :fetch        :net
+                 :bridge-src   "cpp/net_bridge.cpp"
+                 :bridge-deps  ["cpp/net_bridge.hpp"]
+                 :sysroot-libs ["libada.a" "libmbedtls.a" "libmbedx509.a" "libmbedcrypto.a"]
+                 :assets       ["cacert.pem"]}
+   :json        {:id           :json
+                 :header       "json_bridge.hpp"
+                 :ns           "kit.json"
+                 :scope        :shared
+                 :bridge-src   "cpp/json_bridge.cpp"
+                 :bridge-deps  ["cpp/json_bridge.hpp"]
+                 :sysroot-libs ["libyyjson.a"]}
+   :image       {:id          :image
+                 :header      "image_bridge.hpp"
+                 :ns          "kit.image"
+                 :scope       :shared
+                 :fetch       :image
+                 :bridge-src  "cpp/image_bridge.cpp"
+                 :bridge-deps ["cpp/image_bridge.hpp" "cpp/png_stream.hpp"]}})
+
+(def header->module
+  "Map from bridge header filename (e.g. \"implot_bridge.hpp\") to module keyword."
+  (into {} (map (fn [[k spec]] [(:header spec) k]) native-modules)))
+
+(def gui-only-headers
+  "Headers that require :kind :gui (including core Dear ImGui plot_bridge.hpp)."
+  (into #{"plot_bridge.hpp" "gui_bridge.hpp"}
+        (keep (fn [[_ spec]] (when (= :gui (:scope spec)) (:header spec)))
+              native-modules)))
+
+;; ---------- Bridge header scanning & native-module resolution ----------
+
+(defn extract-bridge-headers
+  "Pure scan of a sequence of emitted C++ source texts for `#include <..._bridge.hpp>`
+   and `#include \"..._bridge.hpp\"` directives (jank's `(:include \"foo_bridge.hpp\")`
+   emits `#include <foo_bridge.hpp>`). Returns a set of header basenames."
+  [cpp-texts]
+  (let [found (atom #{})]
+    (doseq [txt cpp-texts
+            :when (string? txt)
+            line (str/split-lines txt)]
+      (let [trimmed (str/trim line)]
+        (when (str/starts-with? trimmed "#include")
+          (when-let [m (re-find #"[\"<](?:[^\"<>]*/)?([A-Za-z0-9_]+_bridge\.hpp)[\">]" trimmed)]
+            (swap! found conj (second m))))))
+    @found))
+
+(defn resolve-native-modules
+  "Pure resolver: `(kind, detected-headers) -> sorted vector of module keywords`.
+   Expands `:implies` transitively and fails fast with `:kit/gui-module-in-console`
+   if a `:console` binary transitively includes any GUI-only bridge header."
+  [kind detected-headers]
+  (let [k (if (keyword? kind) kind (keyword (str kind)))
+        headers (set (or detected-headers #{}))]
+    (when (= k :console)
+      (let [bad (vec (sort (filter #(contains? gui-only-headers %) headers)))]
+        (when (seq bad)
+          (throw (ex-info (str "Console binary transitively includes GUI-only bridge header(s): "
+                               (str/join ", " bad)
+                               " (remove GUI requires or change :kind to :gui).")
+                          {:code :kit/gui-module-in-console
+                           :kind k
+                           :headers bad})))))
+    (let [initial (into #{} (keep #(get header->module %) headers))
+          expanded (loop [seen initial
+                          queue (vec initial)]
+                     (if (empty? queue)
+                       seen
+                       (let [cur (first queue)
+                             deps (remove #(contains? seen %) (get-in native-modules [cur :implies] []))]
+                         (recur (into seen deps)
+                                (into (subvec queue 1) deps)))))]
+      (vec (sort expanded)))))
+
+;; ---------- Build modes & CLI config parsing (pure) ----------
+
+(def valid-harnesses
+  {"imgui-test-engine" :imgui-test-engine
+   "test-driver"       :test-driver})
+
+(def harness-scopes
+  {:imgui-test-engine #{:gui}
+   :test-driver       #{:gui}})
+
+(defn harness-name [h]
+  (when h (name h)))
+
+(defn mode-slug
+  "Deterministic slug for active instrumentation modes (used to isolate object
+   cache dirs and output paths). Returns \"\" for a clean uninstrumented build."
+  [{:keys [harness profile?]}]
+  (let [parts (cond-> []
+                harness  (conj (harness-name harness))
+                profile? (conj "profile"))]
+    (str/join "+" parts)))
+
+(defn check-retired-env!
+  "Fails loudly if retired 0.6 environment variables (KIT_CAPABILITIES,
+   KIT_PALANTEER) are set."
+  [getenv-fn]
+  (let [non-blank? (fn [k]
+                     (let [v (getenv-fn k)]
+                       (and v (not (str/blank? v)) (not= "0" (str/trim v)))))]
+    (when (non-blank? "KIT_CAPABILITIES")
+      (throw (ex-info "KIT_CAPABILITIES was removed in kit 0.7.0; native libraries are auto-inferred from (:require [kit.*]) and instrumentation uses --harness / --profile."
+                      {:code :kit/retired-capabilities-env :env "KIT_CAPABILITIES"})))
+    (when (non-blank? "KIT_PALANTEER")
+      (throw (ex-info "KIT_PALANTEER was removed in kit 0.7.0; pass --profile to `bin/cosmo build` (or `build-console` / `build-gui`) instead."
+                      {:code :kit/retired-palanteer-env :env "KIT_PALANTEER"})))))
+
+(defn- parse-harness-value [raw existing]
+  (when existing
+    (throw (ex-info (str "--harness may only be specified once (got both "
+                         (name existing) " and " (or raw "<missing>")
+                         "; test harnesses are mutually exclusive).")
+                    {:code :kit/duplicate-harness :first existing :second raw})))
+  (when (or (nil? raw) (str/starts-with? (str raw) "--"))
+    (throw (ex-info "--harness requires a value: imgui-test-engine or test-driver."
+                    {:code :kit/invalid-harness :value raw})))
+  (or (get valid-harnesses raw)
+      (throw (ex-info (str "Unknown --harness value '" raw
+                           "'. Valid harnesses: " (str/join ", " (sort (keys valid-harnesses))) ".")
+                      {:code :kit/invalid-harness :value raw}))))
+
+(defn parse-build-config
+  "Pure CLI parser for `cosmo build [app-dir] [flags...]`.
+   Returns {:app-dir str-or-nil :bins [str ...] :harness kw-or-nil
+            :profile? bool :offline? bool :source-build? bool
+            :release-manifest str-or-nil :manifest-sha256 str-or-nil
+            :cache-dir str-or-nil :host str-or-nil :kit-root str-or-nil}
+   or throws ex-info with a structured :code on invalid / retired arguments."
+  [args getenv-fn]
+  (check-retired-env! getenv-fn)
+  (let [value-flags #{"--release-manifest" "--manifest-sha256" "--cache-dir"
+                      "--host" "--kit-root"}
+        bool-flags  #{"--offline" "--source-build" "--profile"}]
+    (loop [xs (seq args)
+           pos []
+           bins []
+           harness nil
+           opts {}]
+      (if-let [a (first xs)]
+        (cond
+          (= a "--caps")
+          (throw (ex-info "--caps was removed in kit 0.7.0; native libraries are auto-inferred from (:require [kit.*]) and instrumentation uses --harness / --profile."
+                          {:code :kit/retired-caps-flag}))
+
+          (= a "--bin")
+          (let [v (second xs)]
+            (when (or (nil? v) (str/blank? v) (str/starts-with? v "--"))
+              (throw (ex-info "--bin requires a binary name."
+                              {:code :kit/invalid-arg :flag "--bin"})))
+            (recur (nnext xs) pos (conj bins v) harness opts))
+
+          (= a "--harness")
+          (let [h (parse-harness-value (second xs) harness)]
+            (recur (nnext xs) pos bins h opts))
+
+          (contains? value-flags a)
+          (let [v (second xs)]
+            (when (or (nil? v) (str/starts-with? v "--"))
+              (throw (ex-info (str a " requires a value.")
+                              {:code :kit/invalid-arg :flag a})))
+            (recur (nnext xs) pos bins harness (assoc opts (keyword (subs a 2)) v)))
+
+          (contains? bool-flags a)
+          (recur (next xs) pos bins harness (assoc opts (keyword (subs a 2)) true))
+
+          (str/starts-with? a "--")
+          (throw (ex-info (str "Unknown flag for `cosmo build`: " a)
+                          {:code :kit/unknown-flag :flag a}))
+
+          :else
+          (recur (next xs) (conj pos a) bins harness opts))
+        (do
+          (when (> (count pos) 1)
+            (throw (ex-info (str "Unexpected extra positional arguments: " (str/join " " (rest pos)))
+                            {:code :kit/invalid-arg :extra (vec (rest pos))})))
+          {:app-dir          (first pos)
+           :bins             bins
+           :harness          harness
+           :profile?         (boolean (:profile opts))
+           :offline?         (boolean (:offline opts))
+           :source-build?    (boolean (:source-build opts))
+           :release-manifest (:release-manifest opts)
+           :manifest-sha256  (:manifest-sha256 opts)
+           :cache-dir        (:cache-dir opts)
+           :host             (:host opts)
+           :kit-root         (:kit-root opts)})))))
+
+(defn parse-single-build-config
+  "Pure CLI parser for `cosmo build-console` / `cosmo build-gui`."
+  [kind args getenv-fn]
+  (check-retired-env! getenv-fn)
+  (let [value-flags #{"--gen-dir" "--build-dir" "--out-bin" "--kit-root"}
+        bool-flags  #{"--profile"}]
+    (loop [xs (seq args)
+           pos []
+           harness nil
+           opts {}]
+      (if-let [a (first xs)]
+        (cond
+          (= a "--caps")
+          (throw (ex-info "--caps was removed in kit 0.7.0; native libraries are auto-inferred from emitted bridge headers and instrumentation uses --harness / --profile."
+                          {:code :kit/retired-caps-flag}))
+
+          (= a "--harness")
+          (let [h (parse-harness-value (second xs) harness)]
+            (when-not (contains? (get harness-scopes h #{}) kind)
+              (throw (ex-info (str "--harness " (name h) " requires :kind :gui, cannot be used with build-" (name kind) ".")
+                              {:code :kit/incompatible-harness :harness h :kind kind})))
+            (recur (nnext xs) pos h opts))
+
+          (contains? value-flags a)
+          (let [v (second xs)]
+            (when (or (nil? v) (str/starts-with? v "--"))
+              (throw (ex-info (str a " requires a value.")
+                              {:code :kit/invalid-arg :flag a})))
+            (recur (nnext xs) pos harness (assoc opts (keyword (subs a 2)) v)))
+
+          (contains? bool-flags a)
+          (recur (next xs) pos harness (assoc opts (keyword (subs a 2)) true))
+
+          (str/starts-with? a "--")
+          (throw (ex-info (str "Unknown flag for `cosmo build-" (name kind) "`: " a)
+                          {:code :kit/unknown-flag :flag a}))
+
+          :else
+          (recur (next xs) (conj pos a) harness opts))
+        {:entry-ns  (first pos)
+         :harness   harness
+         :profile?  (boolean (:profile opts))
+         :gen-dir   (:gen-dir opts)
+         :build-dir (:build-dir opts)
+         :out-bin   (:out-bin opts)
+         :kit-root  (:kit-root opts)}))))
+
+;; ---------- Manifest target selection & path isolation (pure) ----------
+
+(defn assert-no-retired-capabilities!
+  "Fails loudly if any binary in `manifest` still declares `:capabilities`."
+  [manifest]
+  (doseq [b (:binaries manifest)]
+    (when (contains? b :capabilities)
+      (throw (ex-info (str "Binary '" (:name b) "' declares retired :capabilities ("
+                           (pr-str (:capabilities b))
+                           "). Kit 0.7.0 auto-infers native libraries from (:require [kit.*]) and configures instrumentation via --harness / --profile; remove :capabilities from app.edn / project.clj.")
+                      {:code :kit/retired-capabilities
+                       :binary (:name b)
+                       :capabilities (:capabilities b)})))))
+
+(defn target-paths
+  "Computes isolated gen-dir, build-dir, and out-bin paths (relative to app-dir)
+   for a binary and mode config. Instrumented builds never collide with clean
+   object caches or overwrite clean target/<name>.com binaries."
+  [bname mode-cfg]
+  (let [slug (mode-slug mode-cfg)]
+    {:mode-slug slug
+     :gen-dir   (str "target/gen-" bname)
+     :build-dir (if (str/blank? slug)
+                  (str "target/obj-" bname)
+                  (str "target/obj-" bname "-" slug))
+     :out-bin   (if (str/blank? slug)
+                  (str "target/" bname ".com")
+                  (str "target/" slug "/" bname ".com"))}))
+
+(defn select-build-targets
+  "Pure target selector and harness-compatibility validator.
+   - Rejects retired `:capabilities` in `manifest`.
+   - Resolves explicit `:bins` (failing loudly on unknown binary names), or
+     selects all manifest binaries when `:bins` is empty.
+   - When `:harness` is specified, requires EVERY selected target to satisfy the
+     harness's compatible `:kind` (failing fast on mixed manifests without `--bin`
+     or on an explicit `--bin` pointing at an incompatible `:kind`).
+   Returns vector of target maps with `:name :kind :entry :harness :profile?
+   :mode-slug :gen-dir :build-dir :out-bin`."
+  [manifest {:keys [bins harness profile?] :as mode-cfg}]
+  (assert-no-retired-capabilities! manifest)
+  (let [all-bins (vec (or (:binaries manifest) []))
+        by-name  (into {} (map (fn [b] [(str (:name b)) b]) all-bins))
+        selected (if (seq bins)
+                   (let [dedup (reduce (fn [acc n]
+                                         (if (some #(= % n) acc) acc (conj acc n)))
+                                       [] bins)]
+                     (doseq [n dedup]
+                       (when-not (contains? by-name n)
+                         (throw (ex-info (str "Unknown binary '" n "' passed to --bin. Declared binaries: "
+                                              (if (seq all-bins)
+                                                (str/join ", " (map :name all-bins))
+                                                "none")
+                                              ".")
+                                         {:code :kit/unknown-binary
+                                          :binary n
+                                          :available (mapv :name all-bins)}))))
+                     (mapv #(get by-name %) dedup))
+                   all-bins)]
+    (when harness
+      (let [allowed (get harness-scopes harness #{})
+            bad (vec (remove (fn [b]
+                               (let [k (if (keyword? (:kind b)) (:kind b) (keyword (str (:kind b))))]
+                                 (contains? allowed k)))
+                             selected))]
+        (when (seq bad)
+          (let [gui-names (keep (fn [b]
+                                  (let [k (if (keyword? (:kind b)) (:kind b) (keyword (str (:kind b))))]
+                                    (when (contains? allowed k) (str (:name b)))))
+                                all-bins)
+                hint (if (and (empty? bins) (seq gui-names))
+                       (str " Pass --bin " (first gui-names) " to target a :gui binary explicitly.")
+                       "")]
+            (throw (ex-info (str "--harness " (name harness) " requires :kind "
+                                 (str/join "/" (map name (sort allowed)))
+                                 ", but target '" (:name (first bad)) "' is :kind :"
+                                 (name (if (keyword? (:kind (first bad)))
+                                         (:kind (first bad))
+                                         (keyword (str (:kind (first bad))))))
+                                 "." hint)
+                            {:code :kit/incompatible-harness
+                             :harness harness
+                             :incompatible (mapv :name bad)
+                             :compatible-binaries (vec gui-names)}))))))
+    (mapv (fn [b]
+            (let [bname (str (:name b))
+                  kind  (if (keyword? (:kind b)) (:kind b) (keyword (str (:kind b))))
+                  paths (target-paths bname mode-cfg)]
+              (merge {:name bname
+                      :kind kind
+                      :entry (str (:entry b))
+                      :harness harness
+                      :profile? (boolean profile?)}
+                     paths)))
+          selected)))

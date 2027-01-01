@@ -1,22 +1,10 @@
 #include "plot_bridge.hpp"
+#include "gui_hooks.hpp"
 #include "window_activity.hpp"
 #include "imgui.h"
-#ifdef KIT_UI_NODES
-#include "imnodes.h"
-#endif
 #include "imsearch.h"
-#ifdef KIT_MEDIA_IMAGE
-#include "image_bridge.hpp"
-#include "sokol_app.h" // must precede sokol_imgui.h
-#include "sokol_gfx.h"
-#include "util/sokol_imgui.h" // simgui_make_image / simgui_imtextureid
-#endif
 #include "imgui-knobs.h"
 #include "imgui_toggle.h"
-#ifdef KIT_UI_PLOTS
-#include "implot.h"
-#include "implot_internal.h"
-#endif
 #ifdef KIT_UI_TEST_DRIVER
 #include "imgui_internal.h" // ImGui::FindRenderedTextEnd (combo label)
 #include "kit_test_driver.hpp"
@@ -35,15 +23,6 @@
 
 namespace
 {
-struct OhlcSeries
-{
-  std::vector<double> t, o, h, l, c;
-};
-std::vector<double> series_x;
-std::vector<double> series_y;
-std::map<std::string, std::vector<double>> named_x;
-std::map<std::string, std::vector<double>> named_y;
-std::map<std::string, OhlcSeries> named_ohlc;
 int pane_color_depth = 0;
 std::deque<std::string> dropped_files;
 
@@ -201,23 +180,13 @@ void note_nil_label(char const *fn) {
 void set_light_style()
 {
   ImGui::StyleColorsLight();
-#ifdef KIT_UI_PLOTS
-  ImPlot::StyleColorsLight();
-#endif
-#ifdef KIT_UI_NODES
-  ImNodes::StyleColorsLight();
-#endif
+  kit::gui_hooks::run_style(false);
 }
 
 void set_dark_style()
 {
   ImGui::StyleColorsDark();
-#ifdef KIT_UI_PLOTS
-  ImPlot::StyleColorsDark();
-#endif
-#ifdef KIT_UI_NODES
-  ImNodes::StyleColorsDark();
-#endif
+  kit::gui_hooks::run_style(true);
 }
 
 void set_palette(bool dark, double bg_r, double bg_g, double bg_b,
@@ -304,33 +273,17 @@ void set_palette(bool dark, double bg_r, double bg_g, double bg_b,
   col[ImGuiCol_SliderGrabActive] = mix(ac, tx, 0.20f);
   col[ImGuiCol_ScrollbarBg] = sf;
   col[ImGuiCol_ScrollbarGrab] = mix(sf, ac, 0.45f);
-#ifdef KIT_UI_PLOTS
-  {
-    auto &ps = ImPlot::GetStyle();
-    ps.Colors[ImPlotCol_FrameBg] = bg;
-    ps.Colors[ImPlotCol_PlotBg] = sf;
-    ps.Colors[ImPlotCol_PlotBorder] = col[ImGuiCol_Border];
-    ps.Colors[ImPlotCol_LegendBg] = sf;
-    ps.Colors[ImPlotCol_LegendBorder] = col[ImGuiCol_Border];
-    ps.Colors[ImPlotCol_LegendText] = tx;
-    ps.Colors[ImPlotCol_TitleText] = tx;
-    ps.Colors[ImPlotCol_InlayText] = tx;
-    ps.Colors[ImPlotCol_AxisText] = tx;
-    ps.Colors[ImPlotCol_AxisGrid] = ImVec4(tx.x, tx.y, tx.z, dark ? 0.16f : 0.14f);
-    ps.Colors[ImPlotCol_AxisTick] = ImVec4(tx.x, tx.y, tx.z, 0.35f);
-  }
-#endif
-#ifdef KIT_UI_NODES
-  {
-    auto &ns = ImNodes::GetStyle();
-    ns.Colors[ImNodesCol_GridBackground] = col32(sf.x, sf.y, sf.z, 255);
-    ns.Colors[ImNodesCol_GridLine] = col32(tx.x, tx.y, tx.z, dark ? 28 : 22);
-    ns.Colors[ImNodesCol_NodeBackground] = col32(bg.x, bg.y, bg.z, 255);
-    ns.Colors[ImNodesCol_NodeBackgroundHovered] = col32(sf.x, sf.y, sf.z, 255);
-    ns.Colors[ImNodesCol_NodeBackgroundSelected] = col32(sf.x, sf.y, sf.z, 255);
-    ns.Colors[ImNodesCol_NodeOutline] = col32(ac.x, ac.y, ac.z, 180);
-  }
-#endif
+  kit::gui_hooks::Palette p{};
+  p.dark = dark;
+  p.bg[0] = bg.x; p.bg[1] = bg.y; p.bg[2] = bg.z;
+  p.sf[0] = sf.x; p.sf[1] = sf.y; p.sf[2] = sf.z;
+  p.ac[0] = ac.x; p.ac[1] = ac.y; p.ac[2] = ac.z;
+  p.tx[0] = tx.x; p.tx[1] = tx.y; p.tx[2] = tx.z;
+  p.border[0] = col[ImGuiCol_Border].x;
+  p.border[1] = col[ImGuiCol_Border].y;
+  p.border[2] = col[ImGuiCol_Border].z;
+  p.border[3] = col[ImGuiCol_Border].w;
+  kit::gui_hooks::run_palette(p);
 }
 
 double elapsed_seconds() { return gui_elapsed_seconds(); }
@@ -387,36 +340,6 @@ std::string input_text(std::string const &label, std::string const &initial)
   ImGui::InputText(label.c_str(), buf.data(), buf.size());
   return std::string(buf.data());
 }
-
-#ifdef KIT_UI_NODES
-void nodes_begin() { ImNodes::BeginNodeEditor(); }
-void nodes_end() { ImNodes::EndNodeEditor(); }
-void node_begin(int id, std::string const &title, double x, double y)
-{
-  ImNodes::SetNodeGridSpacePos(id, ImVec2((float)x, (float)y));
-  ImNodes::BeginNode(id);
-  ImNodes::BeginNodeTitleBar();
-  ImGui::TextUnformatted(title.c_str());
-  ImNodes::EndNodeTitleBar();
-}
-void node_end() { ImNodes::EndNode(); }
-void node_input(int attr_id, std::string const &label)
-{
-  ImNodes::BeginInputAttribute(attr_id);
-  ImGui::TextUnformatted(label.c_str());
-  ImNodes::EndInputAttribute();
-}
-void node_output(int attr_id, std::string const &label)
-{
-  ImNodes::BeginOutputAttribute(attr_id);
-  ImGui::TextUnformatted(label.c_str());
-  ImNodes::EndOutputAttribute();
-}
-void node_link(int link_id, int from_attr, int to_attr)
-{
-  ImNodes::Link(link_id, from_attr, to_attr);
-}
-#endif
 
 // CI smoke (KIT_SMOKE_COMBO): exercise the ImSearch path a user hits
 // opening a combo_search dropdown, which asserts without a context.
@@ -1190,195 +1113,6 @@ void set_scroll_here_y(double center_y_ratio)
   ImGui::SetScrollHereY(static_cast<float>(center_y_ratio));
 }
 
-#ifdef KIT_UI_NODES
-bool node_selected(int id) { return ImNodes::IsNodeSelected(id); }
-void node_select(int id)
-{
-  if (!ImNodes::IsNodeSelected(id)) ImNodes::SelectNode(id);
-}
-void node_clear_selection() { ImNodes::ClearNodeSelection(); }
-void node_title_color(double r, double g, double b)
-{
-  ImNodes::PushColorStyle(ImNodesCol_TitleBar,
-                          IM_COL32((int)(r*255), (int)(g*255), (int)(b*255), 255));
-}
-void node_title_color_pop() { ImNodes::PopColorStyle(); }
-void node_begin_static(int id, std::string const &title)
-{
-  ImNodes::BeginNode(id);
-  ImNodes::BeginNodeTitleBar();
-  ImGui::TextUnformatted(title.c_str());
-  ImNodes::EndNodeTitleBar();
-}
-void node_set_pos(int id, double x, double y)
-{
-  ImNodes::SetNodeGridSpacePos(id, ImVec2((float)x, (float)y));
-}
-double node_width(int id)
-{
-  return ImNodes::GetNodeDimensions(id).x;
-}
-double node_height(int id)
-{
-  return ImNodes::GetNodeDimensions(id).y;
-}
-#endif
-
-void named_series_clear(std::string const &name)
-{
-  named_x[name].clear();
-  named_y[name].clear();
-}
-
-void named_series_push(std::string const &name, double x, double y)
-{
-  named_x[name].push_back(x);
-  named_y[name].push_back(y);
-}
-
-void ohlc_clear(std::string const &name)
-{
-  auto &s = named_ohlc[name];
-  s.t.clear(); s.o.clear(); s.h.clear(); s.l.clear(); s.c.clear();
-}
-
-void ohlc_push(std::string const &name, double t, double o, double h,
-               double l, double c)
-{
-  auto &s = named_ohlc[name];
-  s.t.push_back(t); s.o.push_back(o); s.h.push_back(h);
-  s.l.push_back(l); s.c.push_back(c);
-}
-
-#ifdef KIT_UI_PLOTS
-bool begin_plot_ex(std::string const &title, double width, double height,
-                   bool log_x)
-{
-  if (!ImPlot::BeginPlot(title.c_str(), ImVec2((float)width, (float)height)))
-    return false;
-  if (log_x) ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Log10);
-  ImPlot::SetupAxes("batch", "$/unit");
-  return true;
-}
-
-bool begin_plot_axes(std::string const &title, double width, double height,
-                     std::string const &x_label, std::string const &y_label,
-                     bool time_x, bool log_x)
-{
-  if (!ImPlot::BeginPlot(title.c_str(), ImVec2((float)width, (float)height)))
-    return false;
-  if (time_x)
-    ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Time);
-  else if (log_x)
-    ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Log10);
-  ImPlot::SetupAxes(x_label.empty() ? nullptr : x_label.c_str(),
-                    y_label.empty() ? nullptr : y_label.c_str(),
-                    ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
-  return true;
-}
-
-void plot_named_line(std::string const &name, std::string const &label,
-                     double r, double g, double b, double weight)
-{
-  auto const &xs = named_x[name];
-  auto const &ys = named_y[name];
-  if (xs.empty()) return;
-  ImPlot::SetNextLineStyle(ImVec4((float)r, (float)g, (float)b, 1.0f),
-                           (float)weight);
-  ImPlot::PlotLine(label.c_str(), xs.data(), ys.data(),
-                   static_cast<int>(xs.size()));
-}
-
-void plot_named_segments(std::string const &name, std::string const &label,
-                         double r, double g, double b, double weight)
-{
-  auto const &xs = named_x[name];
-  auto const &ys = named_y[name];
-  if (xs.empty()) return;
-  ImPlot::SetNextLineStyle(ImVec4((float)r, (float)g, (float)b, 1.0f),
-                           (float)weight);
-  ImPlot::PlotLine(label.c_str(), xs.data(), ys.data(),
-                   static_cast<int>(xs.size()),
-                   ImPlotLineFlags_Segments);
-}
-
-void plot_named_bars(std::string const &name, std::string const &label,
-                     double bar_width, double r, double g, double b, double a)
-{
-  auto const &xs = named_x[name];
-  auto const &ys = named_y[name];
-  if (xs.empty()) return;
-  ImPlot::SetNextFillStyle(ImVec4((float)r, (float)g, (float)b, (float)a));
-  ImPlot::PlotBars(label.c_str(), xs.data(), ys.data(),
-                   static_cast<int>(xs.size()), bar_width);
-}
-
-void plot_named_scatter(std::string const &name, std::string const &label,
-                        double marker_size, double r, double g, double b, double a)
-{
-  auto const &xs = named_x[name];
-  auto const &ys = named_y[name];
-  if (xs.empty()) return;
-  ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, (float)marker_size,
-                             ImVec4((float)r, (float)g, (float)b, (float)a),
-                             IMPLOT_AUTO,
-                             ImVec4((float)r, (float)g, (float)b, (float)a));
-  ImPlot::PlotScatter(label.c_str(), xs.data(), ys.data(),
-                      static_cast<int>(xs.size()));
-}
-
-void plot_ohlc_candles(std::string const &name, std::string const &label,
-                       double width_pct,
-                       double up_r, double up_g, double up_b, double up_a,
-                       double dn_r, double dn_g, double dn_b, double dn_a)
-{
-  auto it = named_ohlc.find(name);
-  if (it == named_ohlc.end() || it->second.t.empty()) return;
-  auto const &s = it->second;
-  int const count = static_cast<int>(s.t.size());
-  double half_w = count > 1 ? (s.t[1] - s.t[0]) * width_pct : 0.35;
-  if (half_w <= 0.0) half_w = 0.35;
-
-  ImU32 const up_col = col32(up_r, up_g, up_b, static_cast<int>(up_a * 255.0 + 0.5));
-  ImU32 const dn_col = col32(dn_r, dn_g, dn_b, static_cast<int>(dn_a * 255.0 + 0.5));
-
-  if (ImPlot::BeginItem(label.c_str()))
-  {
-    if (ImPlot::FitThisFrame())
-    {
-      for (int i = 0; i < count; ++i)
-      {
-        ImPlot::FitPoint(ImPlotPoint(s.t[i] - half_w, s.l[i]));
-        ImPlot::FitPoint(ImPlotPoint(s.t[i] + half_w, s.h[i]));
-      }
-    }
-    ImDrawList *dl = ImPlot::GetPlotDrawList();
-    for (int i = 0; i < count; ++i)
-    {
-      ImVec2 open_pos  = ImPlot::PlotToPixels(s.t[i] - half_w, s.o[i]);
-      ImVec2 close_pos = ImPlot::PlotToPixels(s.t[i] + half_w, s.c[i]);
-      ImVec2 low_pos   = ImPlot::PlotToPixels(s.t[i], s.l[i]);
-      ImVec2 high_pos  = ImPlot::PlotToPixels(s.t[i], s.h[i]);
-      ImU32 const c = (s.c[i] >= s.o[i]) ? up_col : dn_col;
-      dl->AddLine(low_pos, high_pos, c, 1.2f);
-      float y0 = open_pos.y < close_pos.y ? open_pos.y : close_pos.y;
-      float y1 = open_pos.y > close_pos.y ? open_pos.y : close_pos.y;
-      if (y1 - y0 < 1.5f) y1 = y0 + 1.5f;
-      dl->AddRectFilled(ImVec2(open_pos.x, y0), ImVec2(close_pos.x, y1), c);
-    }
-    ImPlot::EndItem();
-  }
-}
-
-void plot_vline(double x, std::string const &label,
-                double r, double g, double b)
-{
-  ImPlot::SetNextLineStyle(ImVec4((float)r, (float)g, (float)b, 1.0f), 2.0f);
-  ImPlot::PlotInfLines(label.c_str(), &x, 1);
-}
-#endif
-
-
 namespace
 {
 ImGuiKey to_imgui_key(ui::detail::KeyCode key)
@@ -1454,95 +1188,6 @@ bool mouse_clicked(long button)
   if (button < 0 || button >= ImGuiMouseButton_COUNT) return false;
   return ImGui::IsMouseClicked(static_cast<ImGuiMouseButton>(button));
 }
-
-void series_clear()
-{
-  series_x.clear();
-  series_y.clear();
-}
-
-void series_push(double x, double y)
-{
-  series_x.push_back(x);
-  series_y.push_back(y);
-}
-
-#ifdef KIT_UI_PLOTS
-bool begin_plot(std::string const &title)
-{
-  return ImPlot::BeginPlot(title.c_str(), ImVec2(-1, 0));
-}
-
-void plot_line(std::string const &label)
-{
-  ImPlot::PlotLine(label.c_str(),
-                   series_x.data(),
-                   series_y.data(),
-                   static_cast<int>(series_x.size()));
-}
-
-void end_plot()
-{
-  ImPlot::EndPlot();
-}
-#endif
-
-#ifdef KIT_MEDIA_IMAGE
-void image(long handle, double w, double h, std::string const &label)
-{
-  note_ui_call("image", label);
-  char const *null_env = std::getenv("KIT_GUI_NULL");
-  bool null_backend = null_env && null_env[0] && std::strcmp(null_env, "0") != 0;
-  if (null_backend || !image::pixels(handle))
-  {
-    ImGui::Dummy(ImVec2(static_cast<float>(w), static_cast<float>(h)));
-#ifdef KIT_UI_RECORD_TEXT
-    ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-    record_text_widget(label, "image", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
-#endif
-    return;
-  }
-  // sokol_imgui does not take a raw sg_image id as ImTextureID: it
-  // encodes an image+sampler pair in a simgui_image_t, converted via
-  // simgui_imtextureid(). Casting sg_image.id directly rendered every
-  // ui.image white (invalid handle -> fallback texture).
-  struct Tex { sg_image img{}; simgui_image_t sim{}; unsigned long long gen = 0; int w = 0, h = 0; };
-  static std::map<long, Tex> textures;
-  Tex &tex = textures[handle];
-  int iw = static_cast<int>(image::width(handle));
-  int ih = static_cast<int>(image::height(handle));
-  if (tex.gen != image::generation(handle) || tex.w != iw || tex.h != ih)
-  {
-    if (tex.sim.id) simgui_destroy_image(tex.sim);
-    if (tex.img.id) sg_destroy_image(tex.img);
-    sg_image_desc desc{};
-    desc.width = iw;
-    desc.height = ih;
-    desc.pixel_format = SG_PIXELFORMAT_RGBA8;
-    desc.data.subimage[0][0].ptr = image::pixels(handle);
-    desc.data.subimage[0][0].size = static_cast<size_t>(iw) * ih * 4;
-    tex.img = sg_make_image(&desc);
-    simgui_image_desc_t sim_desc{};
-    sim_desc.image = tex.img; // zero sampler -> builtin linear sampler
-    tex.sim = simgui_make_image(&sim_desc);
-    tex.gen = image::generation(handle);
-    tex.w = iw;
-    tex.h = ih;
-  }
-  ImGui::Image(static_cast<ImTextureID>(simgui_imtextureid(tex.sim)),
-               ImVec2(static_cast<float>(w), static_cast<float>(h)));
-#ifdef KIT_UI_RECORD_TEXT
-  ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-  record_text_widget(label, "image", mn.x, mn.y, mx.x - mn.x, mx.y - mn.y);
-#endif
-}
-#else
-void image(long, double w, double h, std::string const &label)
-{
-  note_ui_call("image", label);
-  ImGui::Dummy(ImVec2(static_cast<float>(w), static_cast<float>(h)));
-}
-#endif
 
 void note_dropped_file(std::string const &path)
 {

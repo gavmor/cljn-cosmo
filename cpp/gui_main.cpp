@@ -17,19 +17,11 @@
 #include "imsearch.h"
 #include "plot_bridge.hpp"
 #include "gui_bridge.hpp"
+#include "gui_hooks.hpp"
 #include "palanteer_bridge.hpp"
 #include "window_activity.hpp"
 #include "fonts/b612_regular.h"
 #include "fonts/b612_bold.h"
-#ifdef KIT_UI_NODES
-#include "imnodes.h"
-#endif
-#ifdef KIT_UI_PLOTS
-#include "implot.h"
-#endif
-#ifdef KIT_UI_IMWINDOW
-#include "imwindow_bridge.hpp"
-#endif
 #ifdef KIT_UI_TEST_DRIVER
 #include "kit_test_driver.hpp"
 #include <cosmo.h>
@@ -166,12 +158,7 @@ int run_null_backend_loop()
   io.Fonts->GetTexDataAsRGBA32(&pixels, &tex_w, &tex_h);
 
   ImSearch::CreateContext();
-#ifdef KIT_UI_PLOTS
-  ImPlot::CreateContext();
-#endif
-#ifdef KIT_UI_NODES
-  ImNodes::CreateContext();
-#endif
+  kit::gui_hooks::run_init();
 
   kit::test_driver::install_hooks(ctx);
   kit::test_driver::set_screenshot_runner(nullptr); // returns :null-backend error
@@ -230,16 +217,8 @@ int run_null_backend_loop()
     std::printf("gui-null: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
   }
 
-#ifdef KIT_UI_IMWINDOW
-  imw::shutdown();
-#endif
+  kit::gui_hooks::run_shutdown();
   ImSearch::DestroyContext();
-#ifdef KIT_UI_NODES
-  ImNodes::DestroyContext();
-#endif
-#ifdef KIT_UI_PLOTS
-  ImPlot::DestroyContext();
-#endif
   ImGui::DestroyContext(ctx);
   return 0;
 }
@@ -291,12 +270,7 @@ int run_null_backend_te_loop()
   io.Fonts->GetTexDataAsRGBA32(&pixels, &tex_w, &tex_h);
 
   ImSearch::CreateContext();
-#ifdef KIT_UI_PLOTS
-  ImPlot::CreateContext();
-#endif
-#ifdef KIT_UI_NODES
-  ImNodes::CreateContext();
-#endif
+  kit::gui_hooks::run_init();
 
   te_cfg.null_backend = true;
   kit::imgui_te::init(ctx, te_cfg, nullptr);
@@ -323,13 +297,8 @@ int run_null_backend_te_loop()
 
   te_exit_code = kit::imgui_te::exit_code();
   kit::imgui_te::stop();
+  kit::gui_hooks::run_shutdown();
   ImSearch::DestroyContext();
-#ifdef KIT_UI_NODES
-  ImNodes::DestroyContext();
-#endif
-#ifdef KIT_UI_PLOTS
-  ImPlot::DestroyContext();
-#endif
   ImGui::DestroyContext(ctx);
   kit::imgui_te::destroy();
   return te_exit_code;
@@ -367,14 +336,10 @@ void init_cb()
   }
 
   // Bridge contexts after simgui_setup creates the ImGui context.
-  // ImSearch backs ui.combo_search (core capability): always create.
+  // ImSearch backs ui.combo_search (always linked in :gui); optional
+  // bridges (implot, imnodes, imwindow) self-register via kit::gui_hooks.
   ImSearch::CreateContext();
-#ifdef KIT_UI_PLOTS
-  ImPlot::CreateContext();
-#endif
-#ifdef KIT_UI_NODES
-  ImNodes::CreateContext();
-#endif
+  kit::gui_hooks::run_init();
 
 #ifdef KIT_UI_TEST_DRIVER
   if (test_driver_mode)
@@ -620,16 +585,8 @@ void cleanup_cb()
   {
     std::printf("gui: %ld frames, %.2f s elapsed\n", frame_count, elapsed);
   }
-#ifdef KIT_UI_IMWINDOW
-  imw::shutdown();
-#endif
+  kit::gui_hooks::run_shutdown();
   ImSearch::DestroyContext();
-#ifdef KIT_UI_NODES
-  ImNodes::DestroyContext();
-#endif
-#ifdef KIT_UI_PLOTS
-  ImPlot::DestroyContext();
-#endif
   simgui_shutdown();
 #ifdef KIT_UI_IMGUI_TEST_ENGINE
   kit::imgui_te::destroy();

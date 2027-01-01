@@ -9,26 +9,30 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.6.1"             ; the only version the app states
+ :kit/version "0.7.0"             ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
-  {:name "rules-sync" :kind :console :entry cli.sync
-   :capabilities #{:net/http}}
-  {:name "rules-studio" :kind :gui :entry studio.core
-   :capabilities #{:ui/core :ui/plots :ui/nodes}}]
-  :source-paths ["src"]
-  :resource-paths ["resources"]}  ; optional, default ["resources"]
+  {:name "rules-sync" :kind :console :entry cli.sync}
+  {:name "rules-studio" :kind :gui :entry studio.core}]
+ :source-paths ["src"]
+ :resource-paths ["resources"]}  ; optional, default ["resources"]
 ```
 
 - `:kind :console` — entry namespace provides `-main`.
-  `:capabilities` is optional (default `#{}`); shared capabilities
-  such as `:net/http` are allowed, while `:ui/*` capabilities are
-  rejected.
+  Shared native modules (`kit.net`, `kit.json`, `kit.image`) are auto-inferred
+  from your emitted namespace closure; transitively including any GUI-only
+  bridge header fails fast with `:kit/gui-module-in-console`.
 - `:kind :gui` — entry namespace provides `draw-frame!`.
-  `:capabilities` is an optional set, default `#{:ui/core}`;
-  `:ui/plots` compiles ImPlot, `:ui/nodes` compiles imnodes,
-  `:net/http` compiles the non-blocking HTTP/HTTPS client.
-  Unrequested capabilities are not compiled or linked.
+  Core Dear ImGui + Sokol is always included; optional GUI and shared modules
+  (`kit.implot`, `kit.imnodes`, `kit.imwindow`, `kit.file-dialog`,
+  `kit.imgui-image`, `kit.net`, `kit.json`, `kit.image`) are compiled and
+  linked automatically if and only if your active closure requires them
+  (zero bytes when unrequired; lifecycle and palette hooks self-register via
+  `cpp/gui_hooks.hpp`).
+- **Retired in 0.7.0:** `:capabilities` in `app.edn`/`project.clj`, `--caps`,
+  `KIT_CAPABILITIES`, and `KIT_PALANTEER` are rejected loudly with migration
+  messages. Cross-cutting instrumentation is passed on the CLI via
+  `--harness <imgui-test-engine|test-driver>` and `--profile`.
 - `:resource-paths` — optional vector of directories (default `["resources"]`);
   any existing files under them are DEFLATE-compressed (`zip -9`) into the APE's
   `/zip/` virtual filesystem and read portably via `kit.resource` (falling back
@@ -42,13 +46,18 @@ C++ entry points, and the `ui.*` bridge.
 Local (all via the jank CLI at `bin/cosmo` in the kit checkout; it bootstraps the pinned host jank into `.toolchain/host-jank` when none is found, and there is no Java or Leiningen prerequisite — `mise install` provides the pinned cosmocc/cmake/ninja):
 
 - `bin/cosmo doctor` — checks host prerequisites (`tar`, `g++`/libstdc++ headers, `curl`) with actionable install hints.
-- `bin/cosmo build [app-dir] [--offline] [--cache-dir <dir>] [--release-manifest <path|url>] [--manifest-sha256 <hex>]` — reads `:kit/version` from `app.edn` or `project.clj` (`:cosmo`), resolves the host-specific prebuilt archive from `kit-release.json`, verifies its SHA-256, atomically installs it into the shared cache (`~/.cache/cljn-cosmo/kits/<version>/<host>-<sha>/`) under a per-artifact file lock, and builds every declared binary.
+- `bin/cosmo build [app-dir] [--bin NAME ...] [--harness imgui-test-engine|test-driver] [--profile] [--offline] [--cache-dir <dir>] [--release-manifest <path|url>] [--manifest-sha256 <hex>]` — reads `:kit/version` from `app.edn` or `project.clj` (`:cosmo`), validates selected binaries and harness compatibility eagerly, resolves the host-specific prebuilt archive from `kit-release.json`, verifies its SHA-256, atomically installs it into the shared cache (`~/.cache/cljn-cosmo/kits/<version>/<host>-<sha>/`) under a per-artifact file lock, and builds each selected binary.
+  - `--bin <name>` (repeatable) selects specific binaries from the manifest.
+  - `--harness <imgui-test-engine|test-driver>` enables a mutually exclusive GUI test harness (`:kind :gui` only; on mixed `:console` + `:gui` manifests, pass `--bin <gui-name>` explicitly or the CLI fails fast).
+  - `--profile` enables Palanteer profiling instrumentation (`kit.prof`, works on `:console` and `:gui` and combines orthogonally with `--harness`).
+  - Instrumented builds isolate both object caches (`target/obj-<name>-<mode>`) and output binaries (`target/<mode>/<name>.com`) so CI or profiling builds never poison standard caches or overwrite clean `target/<name>.com` binaries.
 - `bin/cosmo cache list|prune` — inspects or prunes cached prebuilt kits.
 - `bin/cosmo check-ui-facade [app-dir] [src-dir]` — runs the kit-owned UI facade gate.
+- `bin/cosmo check-version [app-dir]`, `sync-version [app-dir] [NEW_VER]`, `bump-version [app-dir] <NEW_VER>` — verifies or aligns kit version pins across `app.edn`, `project.clj`, and `.github/workflows/`.
 - `bin/cosmo test [test-namespace ...]` — runs the kit and cosmo CLI host-jank test suites directly; `bin/cosmo repl` starts a host jank REPL.
 - Offline builds (`--offline`) require a warm verified cache and fail with an actionable error on cache miss; they never silently fall back to fetching sources.
 
-CI: the app's workflow calls the reusable `.github/workflows/build-app.yml`, which reads `:kit/version`, checks out that kit tag, runs `kit/bin/cosmo doctor`, caches `~/.cache/cljn-cosmo`, builds via `kit/bin/cosmo build`, and uploads `target/*.com`. Pass `source-build: true` only when an explicit source build is needed. App smoke tests and releases stay in the app repo. Upgrading the kit is bumping `:kit/version`.
+CI: the app's workflow calls the reusable `.github/workflows/build-app.yml`, which reads `:kit/version`, checks out that kit tag, runs `kit/bin/cosmo doctor`, caches `~/.cache/cljn-cosmo`, builds via `kit/bin/cosmo build` (forwarding optional `bin`, `harness`, and `profile` inputs), and uploads `target/*.com` / `target/*/*.com`. Pass `source-build: true` only when an explicit source build is needed. App smoke tests and releases stay in the app repo. Upgrading the kit is bumping `:kit/version`.
 
 ### Building the kit (kit development / explicit source builds)
 
@@ -57,7 +66,7 @@ CI: the app's workflow calls the reusable `.github/workflows/build-app.yml`, whi
 
 ## Versioning
 
-`:kit/version` versions the manifest schema, the two entry contracts, capability contents, the `kit-release.json` prebuilt artifact bundle, and the GUI bridge ABI (`KIT_GUI_BRIDGE_ABI_VERSION`). Breaking any of those is a major bump. Kit 0.6.1 adds early workflow/project kit-version drift checks in `build-app.yml` plus `bin/cosmo check-version`, `sync-version`, and `bump-version` (#37), along with `C.UTF-8` locale defaults and an `LC_ALL=C` lexer regression check (#32). Kit 0.6.0 replaces the Leiningen plugin with the jank CLI at `bin/cosmo` (dispatch: `doctor|build|cache|check-ui-facade|check-version|sync-version|bump-version|fetch|sysroot|emit|build-console|build-gui|package|test|repl`), bootstrapping host jank when absent; no Java is required to build, test, or package. Prior 0.5.13 fixed `nav-tabs!`/`nav-tab-bar!` external-return flip-back (#38); 0.5.12 added opt-in `:ui/imwindow` (forked `gavmor/ImWindow`); 0.5.11 added opt-in `:diag/palanteer` (`kit.prof`, also enabled by `KIT_PALANTEER` at build time); 0.5.10 added the render-path retired-key guard and fixed the Dear ImGui 1-frame `SetSelected` lag with caller-owned tab-sync memory.
+`:kit/version` versions the manifest schema, the two entry contracts, inferred native module contracts, the `kit-release.json` prebuilt artifact bundle, and the GUI bridge ABI (`KIT_GUI_BRIDGE_ABI_VERSION`). Breaking any of those is a version bump. Kit **0.7.0** removes `:capabilities` (`app.edn`/`project.clj`), `--caps`, `KIT_CAPABILITIES`, and `KIT_PALANTEER`; auto-infers optional native C++ modules from `emit-cpp!`'s active closure via one declarative table (`tools/cosmo/modules.jank`); decouples `gui_main.cpp` and `plot_bridge.cpp` via self-registering `cpp/gui_hooks.hpp` hooks and dedicated bridges (`implot_bridge`, `imnodes_bridge`, `ui_image_bridge`); completes the `kit.*` ClojureNative wrapper barrier (`kit.implot`, `kit.imnodes`, `kit.imgui-image`, `kit.json`, `kit.image` headless); and moves cross-cutting instrumentation to CLI flags `--bin`, `--harness <imgui-test-engine|test-driver>`, and `--profile` with isolated cache/output paths. Prior 0.6.1 added early workflow/project kit-version drift checks in `build-app.yml` plus `bin/cosmo check-version`/`sync-version`/`bump-version` (#37) and `C.UTF-8`/`LC_ALL=C` lexer checks (#32); 0.6.0 replaced the Leiningen plugin with the jank CLI at `bin/cosmo` (no Java required); 0.5.13 fixed `nav-tabs!`/`nav-tab-bar!` external-return flip-back (#38); 0.5.12 added `kit.imwindow` (forked `gavmor/ImWindow`); 0.5.11 added Palanteer `kit.prof`; 0.5.10 added the render-path retired-key guard and fixed the Dear ImGui 1-frame `SetSelected` lag.
 
 ## Kit primitives
 

@@ -73,6 +73,14 @@ jobs:
             vendor/gui/imwindow/ImWindow/ImwWindowManager.cpp cpp/imwindow_bridge.cpp \
             test/test_imwindow_bridge.cpp -o /tmp/test_imwindow_bridge
           /tmp/test_imwindow_bridge
+          g++ -std=c++20 -O2 -fno-rtti -fno-exceptions -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            -Icpp -Ivendor/gui/imgui -Ivendor/gui/implot -Ivendor/gui/imnodes \
+            vendor/gui/imgui/imgui.cpp vendor/gui/imgui/imgui_draw.cpp vendor/gui/imgui/imgui_tables.cpp vendor/gui/imgui/imgui_widgets.cpp \
+            vendor/gui/implot/implot.cpp vendor/gui/implot/implot_items.cpp \
+            vendor/gui/imnodes/imnodes.cpp \
+            cpp/implot_bridge.cpp cpp/imnodes_bridge.cpp \
+            test/test_gui_hooks.cpp -o /tmp/test_gui_hooks
+          /tmp/test_gui_hooks
 
       - name: Kit + cosmo CLI jank test suites (bin/cosmo test)
         run: ./bin/cosmo test
@@ -160,7 +168,7 @@ jobs:
             .toolchain/host-jank
           key: sysroot-v5-${{ hashFiles('mise.toml', 'tools/cosmo/fetch.jank', 'tools/cosmo/sysroot.jank') }}
 
-      - name: Build & smoke portable-app.com (offline, zero :net/http)
+      - name: Build & smoke portable-app.com (offline, zero :net)
         if: matrix.name == 'portable-app'
         run: |
           ./bin/cosmo emit portable-app.core --source-paths examples
@@ -172,19 +180,18 @@ jobs:
           ! strings target/portable-app.com | grep -q "mbedtls_ssl_handshake"
           head -c 6 target/portable-app.com | grep -q MZqFpD
 
-      - name: Build & smoke net-probe.com (opt-in :net/http)
+      - name: Build & smoke net-probe.com (auto-inferred :net)
         if: matrix.name == 'net-probe'
         run: |
           ./bin/cosmo emit net-probe.core --source-paths examples --gen-dir "$PWD/target/gen-net"
           ./bin/cosmo build-console net-probe.core \
             --gen-dir "$PWD/target/gen-net" \
             --build-dir "$PWD/target/net-obj" \
-            --out-bin "$PWD/target/net-probe.com" \
-            --caps net/http
+            --out-bin "$PWD/target/net-probe.com"
           python3 test/net/loopback_test.py ./target/net-probe.com
           head -c 6 target/net-probe.com | grep -q MZqFpD
 
-      - name: Build & smoke jank-implot.com
+      - name: Build & smoke jank-implot.com (auto-inferred :implot, zero :imnodes)
         if: matrix.name == 'jank-implot'
         run: |
           ./bin/cosmo emit app.core --source-paths examples --gen-dir "$PWD/target/gen-gui"
@@ -198,7 +205,7 @@ jobs:
           grep -q "gui: 60 frames" /tmp/gui.out
           head -c 6 target/jank-implot.com | grep -q MZqFpD
 
-      - name: Build & smoke jank-implot-td.com (:ui/test-driver + :ui/file-dialog clean GUI build)
+      - name: Build & smoke jank-implot-td.com (--harness test-driver)
         if: matrix.name == 'jank-implot-td'
         run: |
           ./bin/cosmo emit app.core --source-paths examples --gen-dir "$PWD/target/gen-gui"
@@ -206,7 +213,7 @@ jobs:
             --gen-dir "$PWD/target/gen-gui" \
             --build-dir "$PWD/target/gui-td-obj" \
             --out-bin "$PWD/target/jank-implot-td.com" \
-            --caps ui/core,ui/plots,ui/nodes,ui/test-driver,ui/file-dialog
+            --harness test-driver
           printf '[:step 3]\n[:visible-widgets]\n[:quit]\n' | timeout 60 ./target/jank-implot-td.com --test-driver --null-backend | tee /tmp/td.out
           grep -q '\[:ok {:frames 3' /tmp/td.out
           grep -q '\[:ok \[' /tmp/td.out
@@ -220,7 +227,7 @@ jobs:
             --gen-dir "$PWD/target/gen-gui" \
             --build-dir "$PWD/target/gui-te-obj" \
             --out-bin "$PWD/target/jank-implot-te.com" \
-            --caps ui/core,ui/plots,ui/nodes,ui/imgui-test-engine
+            --harness imgui-test-engine
           ./target/jank-implot-te.com --null-backend --te-smoke --te-junit target/te-smoke-junit.xml
           KIT_TE_BIN=./target/jank-implot-te.com KIT_TE_BACKEND=null \
             ./.toolchain/host-jank/usr/local/bin/jank \

@@ -1,0 +1,12 @@
+(ns kit.imgui-image
+  "GUI-only Sokol/Dear ImGui texture upload helper for `kit.image` handles (kit 0.7.0).
+   Requiring this namespace in a `:kind :gui` binary auto-infers both the
+   Sokol texture shim (`ui_image_bridge.cpp`) and headless `kit.image` (`image_bridge.cpp`)."
+  (:include "ui_image_bridge.hpp")
+  (:refer-global :rename {ui_image.draw raw-draw}))
+
+(defn draw!
+  "Draws a `kit.image` handle as an ImGui texture at `w` x `h` pixels.
+   Uploads once per handle and re-uploads whenever its generation moves."
+  [handle w h label]
+  (raw-draw (long handle) (double w) (double h) (str (or label ""))))

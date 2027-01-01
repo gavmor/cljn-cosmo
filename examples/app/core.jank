@@ -1,6 +1,7 @@
 (ns app.core
   (:include "plot_bridge.hpp")
-  (:require [kit.imgui :as ui])
+  (:require [kit.imgui :as ui]
+            [kit.implot :as plot])
   ;; Destructure the C++ surface on import: std::sin and ui::* become
   ;; plain Clojure names. This is jank's intended idiom for native
   ;; symbols (book: cpp-interop/cpp-ns), the analogue of :refer.
@@ -9,11 +10,6 @@
                           ui.end_window end-window
                           ui.text text
                           ui.slider_double slider
-                          ui.series_clear series-clear!
-                          ui.series_push series-push!
-                          ui.begin_plot begin-plot
-                          ui.plot_line plot-line
-                          ui.end_plot end-plot
                           ui.set_palette set-palette!
                           ui.button_colored button-colored
                           ui.text_strikethrough text-strikethrough
@@ -79,12 +75,12 @@
       (swap! state assoc
              :amplitude (slider "amplitude" amplitude 0.1 2.0)
              :frequency (slider "frequency" frequency 0.1 4.0))
-      (series-clear!)
+      (plot/series-clear!)
       (doseq [[x y] (series-points @state t)]
-        (series-push! x y))
-      (when (begin-plot "sin")
-        (plot-line "amplitude*sin(frequency*x + t)")
-        (end-plot))
+        (plot/series-push! x y))
+      (plot/with-plot! "sin"
+        (fn []
+          (plot/plot-line! "amplitude*sin(frequency*x + t)")))
       ;; Kit 0.4.3 smoke: 0-item clipper + 50k-row virtualized ScrollY table
       (try
         (begin-clipper 0 -1.0)

@@ -15,6 +15,7 @@
             [cosmo.build :as build]
             [cosmo.cache :as cache]
             [cosmo.fetch :as fetch]
+            [cosmo.modules :as modules]
             [cosmo.package :as pkg]
             [cosmo.plan :as plan]
             [cosmo.sh :as sh]
@@ -83,9 +84,10 @@
   (doseq [line ["Usage: cosmo <command> [args...]"
                 "Commands:"
                 "  doctor [--source-build]"
-                "  build [app-dir] [--offline] [--source-build] [--release-manifest PATH]"
-                "                  [--manifest-sha256 HEX] [--cache-dir DIR] [--host HOST]"
-                "                  [--kit-root DIR]"
+                "  build [app-dir] [--bin NAME ...] [--harness imgui-test-engine|test-driver]"
+                "                  [--profile] [--offline] [--source-build]"
+                "                  [--release-manifest PATH] [--manifest-sha256 HEX]"
+                "                  [--cache-dir DIR] [--host HOST] [--kit-root DIR]"
                 "  cache list|prune [--keep-version VER] [--cache-dir DIR]"
                 "  check-ui-facade [app-dir] [src-dir]"
                 "  check-version [app-dir]"
@@ -94,8 +96,9 @@
                 "  fetch [all|host-jank|vendor|gui|test-engine|net|json|image|palanteer] [--kit-root DIR]"
                 "  sysroot [all|base|net|json|runtime|patch] [--kit-root DIR]"
                 "  emit <main-ns> [--gen-dir DIR] [--app-dir DIR] [--source-paths A:B]"
-                "  build-console <entry-ns> [--gen-dir DIR] [--build-dir DIR] [--out-bin FILE] [--caps CAPS]"
-                "  build-gui <entry-ns> [--gen-dir DIR] [--build-dir DIR] [--out-bin FILE] [--caps CAPS]"
+                "  build-console <entry-ns> [--gen-dir DIR] [--build-dir DIR] [--out-bin FILE] [--profile]"
+                "  build-gui <entry-ns> [--gen-dir DIR] [--build-dir DIR] [--out-bin FILE]"
+                "                       [--harness imgui-test-engine|test-driver] [--profile]"
                 "  package --out-dir DIR --version VER [--host HOST] [--base-url URL] [--kit-root DIR]"
                 "  test [test-namespace ...]"
                 "  repl [jank repl args...]"]]
@@ -234,24 +237,26 @@
                               (or (nth result 2) {:code :kit/missing-release-manifest}))))))))))
 
 (defn- cmd-build [args]
-  (let [{:keys [positional opts]}
-        (parse-opts args #{"--release-manifest" "--manifest-sha256" "--cache-dir" "--host" "--kit-root"})
-        app-dir (canonical-or-self (or (first positional) "."))
-        source-build? (boolean (:source-build opts))
-        offline? (boolean (:offline opts))
-        host (or (:host opts) (plan/detect-host))
-        cache-dir (or (:cache-dir opts) (cache/default-cache-dir))
+  (let [cfg (modules/parse-build-config args sh/getenv)
+        app-dir (canonical-or-self (or (:app-dir cfg) "."))
+        source-build? (:source-build? cfg)
+        offline? (:offline? cfg)
+        host (or (:host cfg) (plan/detect-host))
+        cache-dir (or (:cache-dir cfg) (cache/default-cache-dir))
+        kit-root-opt {:kit-root (:kit-root cfg)}
         doc (check-host {:source-build? source-build?
-                         :kit-root (resolve-kit-root opts)})]
+                         :kit-root (resolve-kit-root kit-root-opt)})]
     (when-not (:ok? doc)
       (doseq [{:keys [tool ok? hint]} (:checks doc) :when (not ok?)]
         (sh/err! (str "missing " tool ": " hint)))
       (fail! "Host prerequisites missing."))
     (let [manifest (load-app-manifest app-dir)
+          ;; Validate targets & harness compatibility eagerly before any fetch/download.
+          _ (modules/select-build-targets manifest cfg)
           release-meta (load-release-meta {:source-build? source-build?
                                            :offline? offline?
                                            :manifest manifest
-                                           :opts opts})
+                                           :opts cfg})
           cache-entries (cache/scan-cache cache-dir)
           p (plan/resolve-plan {:app-manifest manifest
                                 :release-meta release-meta
@@ -264,7 +269,10 @@
           (sh/err! (str "[" (name code) "] " message))
           (when hint (sh/err! (str "  hint: " hint))))
         (fail! "Build plan failed."))
-      (let [kit-root (atom (resolve-kit-root opts))]
+      (let [kit-root (atom (resolve-kit-root kit-root-opt))
+            mode-opts {:bins (:bins cfg)
+                       :harness (:harness cfg)
+                       :profile? (:profile? cfg)}]
         (doseq [[action payload] (:actions p)]
           (case action
             :cache/use
@@ -285,12 +293,14 @@
               (sh/log! "running explicit source build for kit" (:kit-version payload))
               (fetch/fetch-all! @kit-root)
               (sysroot/build-all! @kit-root)
-              (build/build-app! {:kit-root @kit-root :app-dir app-dir
-                                 :manifest manifest :prebuilt? false}))
+              (build/build-app! (merge {:kit-root @kit-root :app-dir app-dir
+                                        :manifest manifest :prebuilt? false}
+                                       mode-opts)))
 
             :build/app
-            (build/build-app! {:kit-root @kit-root :app-dir app-dir
-                               :manifest manifest :prebuilt? true})))))))
+            (build/build-app! (merge {:kit-root @kit-root :app-dir app-dir
+                                      :manifest manifest :prebuilt? true}
+                                     mode-opts))))))))
 
 ;; ---------- cache ----------
 
@@ -383,23 +393,21 @@
                                    (join-path root "target/gen-cpp"))})))
 
 (defn- cmd-build-single [kind args]
-  (let [{:keys [positional opts]} (parse-opts args #{"--gen-dir" "--build-dir" "--out-bin" "--caps" "--kit-root"})
-        root (resolve-kit-root opts)
+  (let [cfg (modules/parse-single-build-config kind args sh/getenv)
+        root (resolve-kit-root {:kit-root (:kit-root cfg)})
         gui? (= kind :gui)
-        entry-ns (or (first positional) (if gui? "app.core" "portable-app.core"))
-        caps-str (or (:caps opts) (sh/getenv "KIT_CAPABILITIES")
-                     (if gui? "ui/core,ui/plots,ui/nodes" ""))
-        caps (vec (remove str/blank? (str/split caps-str #",")))
+        entry-ns (or (:entry-ns cfg) (if gui? "app.core" "portable-app.core"))
         params {:kit-root root
                 :sysroot (or (sh/getenv "SYSROOT") (join-path root ".cosmo-sysroot"))
-                :gen-dir (or (:gen-dir opts) (sh/getenv "GEN_DIR")
+                :gen-dir (or (:gen-dir cfg) (sh/getenv "GEN_DIR")
                              (join-path root (if gui? "target/gen-gui" "target/gen-cpp")))
-                :build-dir (or (:build-dir opts) (sh/getenv "BUILD_DIR")
+                :build-dir (or (:build-dir cfg) (sh/getenv "BUILD_DIR")
                                (join-path root (if gui? "target/gui-obj" "target/cosmo-obj")))
-                :out-bin (or (:out-bin opts) (sh/getenv "OUT_BIN")
+                :out-bin (or (:out-bin cfg) (sh/getenv "OUT_BIN")
                              (join-path root (if gui? "target/jank-implot.com" "target/portable-app.com")))
                 :entry-ns entry-ns
-                :capabilities caps}]
+                :harness (:harness cfg)
+                :profile? (:profile? cfg)}]
     (if gui?
       (build/build-gui! params)
       (build/build-console! params))))

@@ -11,6 +11,7 @@
             [cosmo.build :as build]
             [cosmo.cache :as cache]
             [cosmo.main :as main]
+            [cosmo.modules :as modules]
             [cosmo.package :as pkg]
             [cosmo.plan :as plan]
             [cosmo.sh :as sh]
@@ -486,6 +487,146 @@
                (build/cosmo-home-for-cc (join-path tmp "shims/cosmocc"))))
         (finally
           (cache/delete-recursively! tmp))))))
+
+(deftest native-modules-inference-test
+  (testing "extract-bridge-headers scans quoted and angle-bracket #include directives and ignores comments"
+    (let [cpp-a (str "#include <vector>\n"
+                     "#include <plot_bridge.hpp>\n"
+                     "  #include <implot_bridge.hpp>\n"
+                     "#include \"/abs/path/cpp/file_dialog_bridge.hpp\"\n"
+                     "// #include \"imnodes_bridge.hpp\"\n"
+                     "const char* s = \"#include <net_bridge.hpp>\";\n")
+          cpp-b (str "#include \"json_bridge.hpp\"\n"
+                     "#include <ui_image_bridge.hpp>\n")]
+      (is (= #{"plot_bridge.hpp" "implot_bridge.hpp" "file_dialog_bridge.hpp"
+               "json_bridge.hpp" "ui_image_bridge.hpp"}
+             (modules/extract-bridge-headers [cpp-a cpp-b])))))
+
+  (testing "resolve-native-modules infers GUI modules and expands transitive :implies"
+    (is (= [:implot]
+           (modules/resolve-native-modules :gui #{"plot_bridge.hpp" "implot_bridge.hpp"})))
+    (is (= [:file-dialog :imnodes :implot :imwindow]
+           (modules/resolve-native-modules :gui #{"implot_bridge.hpp" "imnodes_bridge.hpp"
+                                                  "file_dialog_bridge.hpp" "imwindow_bridge.hpp"})))
+    ;; ui_image_bridge.hpp implies headless image_bridge (:image)
+    (is (= [:image :ui-image]
+           (modules/resolve-native-modules :gui #{"ui_image_bridge.hpp"})))
+    (is (= []
+           (modules/resolve-native-modules :gui #{"plot_bridge.hpp"}))))
+
+  (testing "resolve-native-modules infers shared modules on :console and rejects GUI bridges"
+    (is (= [:image :json :net]
+           (modules/resolve-native-modules :console #{"net_bridge.hpp" "json_bridge.hpp" "image_bridge.hpp"})))
+    (is (= []
+           (modules/resolve-native-modules :console #{"fs_bridge.hpp"})))
+    (let [ed (ex-data-of #(modules/resolve-native-modules :console #{"plot_bridge.hpp" "implot_bridge.hpp"}))]
+      (is (= :kit/gui-module-in-console (:code ed)))
+      (is (= ["implot_bridge.hpp" "plot_bridge.hpp"] (:headers ed))))
+    (is (= :kit/gui-module-in-console
+           (:code (ex-data-of #(modules/resolve-native-modules :console #{"ui_image_bridge.hpp"}))))))
+
+  (testing "detect-bridge-headers scans only modules.inc active files and ignores stale .cpp files"
+    (let [tmp (sh/temp-dir "cosmo-hdrs-")]
+      (try
+        (write-file! (join-path tmp "app/core.cpp") "#include \"plot_bridge.hpp\"\n#include \"implot_bridge.hpp\"\n")
+        (write-file! (join-path tmp "kit/imnodes.cpp") "#include \"imnodes_bridge.hpp\"\n")
+        (write-file! (join-path tmp "modules.inc") "JANK_MODULE(\"app.core\", jank_load_app_core)\n")
+        (is (= #{"plot_bridge.hpp" "implot_bridge.hpp"}
+               (build/detect-bridge-headers tmp)))
+        (finally
+          (cache/delete-recursively! tmp))))))
+
+(deftest build-modes-cli-and-targets-test
+  (let [no-env (constantly nil)
+        mixed-manifest {:app/name "demo"
+                        :kit/version "0.7.0"
+                        :binaries [{:name "cli" :kind :console :entry 'demo.cli}
+                                   {:name "studio" :kind :gui :entry 'demo.studio}]}
+        gui-manifest {:app/name "demo"
+                      :kit/version "0.7.0"
+                      :binaries [{:name "studio" :kind :gui :entry 'demo.studio}]}]
+    (testing "parse-build-config parses --bin, --harness, --profile, and standard flags"
+      (let [cfg (modules/parse-build-config
+                  ["/app" "--bin" "studio" "--bin" "cli" "--harness" "imgui-test-engine"
+                   "--profile" "--offline" "--source-build"]
+                  no-env)]
+        (is (= "/app" (:app-dir cfg)))
+        (is (= ["studio" "cli"] (:bins cfg)))
+        (is (= :imgui-test-engine (:harness cfg)))
+        (is (true? (:profile? cfg)))
+        (is (true? (:offline? cfg)))
+        (is (true? (:source-build? cfg)))))
+
+    (testing "parse-build-config rejects mutually exclusive harnesses, invalid values, and retired flags/env"
+      (is (= :kit/duplicate-harness
+             (:code (ex-data-of #(modules/parse-build-config
+                                   ["--harness" "test-driver" "--harness" "imgui-test-engine"]
+                                   no-env)))))
+      (is (= :kit/invalid-harness
+             (:code (ex-data-of #(modules/parse-build-config ["--harness" "bogus"] no-env)))))
+      (is (= :kit/invalid-harness
+             (:code (ex-data-of #(modules/parse-build-config ["--harness"] no-env)))))
+      (is (= :kit/retired-caps-flag
+             (:code (ex-data-of #(modules/parse-build-config ["--caps" "ui/plots"] no-env)))))
+      (is (= :kit/unknown-flag
+             (:code (ex-data-of #(modules/parse-build-config ["--bogus"] no-env)))))
+      (is (= :kit/retired-palanteer-env
+             (:code (ex-data-of #(modules/parse-build-config [] {"KIT_PALANTEER" "1"})))))
+      (is (= :kit/retired-capabilities-env
+             (:code (ex-data-of #(modules/parse-build-config [] {"KIT_CAPABILITIES" "net/http"})))))
+      ;; KIT_PALANTEER=0 is treated as unset
+      (is (false? (:profile? (modules/parse-build-config [] {"KIT_PALANTEER" "0"})))))
+
+    (testing "parse-single-build-config rejects --harness on build-console and allows it on build-gui"
+      (is (= :kit/incompatible-harness
+             (:code (ex-data-of #(modules/parse-single-build-config
+                                   :console ["cli.core" "--harness" "test-driver"] no-env)))))
+      (let [cfg (modules/parse-single-build-config
+                  :gui ["app.core" "--harness" "test-driver" "--profile"] no-env)]
+        (is (= "app.core" (:entry-ns cfg)))
+        (is (= :test-driver (:harness cfg)))
+        (is (true? (:profile? cfg)))))
+
+    (testing "select-build-targets enforces strict boundary validation and isolates cache/output paths"
+      ;; Retired :capabilities rejected loudly
+      (is (= :kit/retired-capabilities
+             (:code (ex-data-of #(modules/select-build-targets
+                                   {:binaries [{:name "studio" :kind :gui :entry 'a.core
+                                                :capabilities #{:ui/core}}]}
+                                   {})))))
+      ;; Unknown --bin rejected
+      (is (= :kit/unknown-binary
+             (:code (ex-data-of #(modules/select-build-targets mixed-manifest {:bins ["missing"]})))))
+      ;; --harness on mixed console+gui manifest without --bin fails fast with hint
+      (let [ed (ex-data-of #(modules/select-build-targets mixed-manifest {:harness :imgui-test-engine}))]
+        (is (= :kit/incompatible-harness (:code ed)))
+        (is (= ["cli"] (:incompatible ed)))
+        (is (= ["studio"] (:compatible-binaries ed))))
+      ;; --harness on explicit console --bin fails fast
+      (is (= :kit/incompatible-harness
+             (:code (ex-data-of #(modules/select-build-targets
+                                   mixed-manifest {:bins ["cli"] :harness :test-driver})))))
+      ;; --harness on explicit GUI --bin succeeds with isolated paths
+      (let [targets (modules/select-build-targets
+                      mixed-manifest {:bins ["studio"] :harness :imgui-test-engine :profile? true})
+            t (first targets)]
+        (is (= 1 (count targets)))
+        (is (= "studio" (:name t)))
+        (is (= "imgui-test-engine+profile" (:mode-slug t)))
+        (is (= "target/obj-studio-imgui-test-engine+profile" (:build-dir t)))
+        (is (= "target/imgui-test-engine+profile/studio.com" (:out-bin t))))
+      ;; --harness on GUI-only manifest succeeds without --bin
+      (let [t (first (modules/select-build-targets gui-manifest {:harness :test-driver}))]
+        (is (= "target/obj-studio-test-driver" (:build-dir t)))
+        (is (= "target/test-driver/studio.com" (:out-bin t))))
+      ;; --profile works on mixed console+gui manifests
+      (let [targets (modules/select-build-targets mixed-manifest {:profile? true})]
+        (is (= ["cli" "studio"] (mapv :name targets)))
+        (is (= ["target/profile/cli.com" "target/profile/studio.com"] (mapv :out-bin targets))))
+      ;; Clean uninstrumented build uses standard paths
+      (let [targets (modules/select-build-targets mixed-manifest {})]
+        (is (= ["target/obj-cli" "target/obj-studio"] (mapv :build-dir targets)))
+        (is (= ["target/cli.com" "target/studio.com"] (mapv :out-bin targets)))))))
 
 (deftest version-pins-test
   (testing "check-version-pins passes when app.edn, project.clj, and workflow agree"

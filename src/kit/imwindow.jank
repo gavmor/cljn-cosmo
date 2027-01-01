@@ -1,11 +1,11 @@
 (ns kit.imwindow
   "Docking, tabbing, splitters, menus, top/left toolbars, and status bars
-   backed by the forked gavmor/ImWindow library (opt-in :ui/imwindow capability).
+   backed by the forked gavmor/ImWindow library (auto-inferred when required).
 
    Runs inside the host-owned Dear ImGui context/frame (sokol_imgui or null
    backend), so apps stay portable across Linux, macOS, Windows, and headless
-   kit.test-driver acceptance tests. Zero bytes compiled unless :ui/imwindow is
-   listed in :capabilities."
+   test harnesses. Zero bytes compiled unless kit.imwindow / imwindow_bridge.hpp
+   is referenced."
   (:include "imwindow_bridge.hpp")
   (:require [kit.imwindow-logic :as logic])
   (:refer-global :rename {imw.init                      raw-init

@@ -1,7 +1,8 @@
-// Opt-in :ui/imwindow implementation over gavmor/ImWindow (external-context
+// Auto-inferred ImWindow bridge over gavmor/ImWindow (external-context
 // single-window mode). Compiled at -Oz -fno-rtti -fno-exceptions ONLY when
-// :ui/imwindow is requested.
+// kit.imwindow / imwindow_bridge.hpp is referenced.
 #include "imwindow_bridge.hpp"
+#include "gui_hooks.hpp"
 
 #include "ImwWindowManager.h"
 
@@ -646,3 +647,8 @@ bool small_button(std::string const &label)
 }
 
 } // namespace imw
+
+namespace
+{
+kit::gui_hooks::Registrar g_imwindow_hooks({nullptr, imw::shutdown, nullptr, nullptr});
+} // namespace

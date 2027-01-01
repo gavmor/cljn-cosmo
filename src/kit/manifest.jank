@@ -6,32 +6,14 @@
 ;;   plan-builds -> build plan as data.
 ;; Shell (-main): CLI dispatch, file IO, printing, exit codes.
 ;; Manifest is data only: read-string with *read-eval* false.
+;;
+;; Kit 0.7.0: :capabilities was removed from app.edn / :cosmo manifests.
+;; Native libraries (implot, imnodes, file-dialog, imwindow, net, json, image)
+;; are auto-inferred from emit-cpp!'s active bridge-header closure, and
+;; cross-cutting instrumentation uses CLI build flags (--harness / --profile).
 
-(def kit-version "0.6.1")
+(def kit-version "0.7.0")
 (def kinds #{:console :gui})
-
-(def capability-specs
-  "Single declarative source of truth for opt-in kit capabilities."
-  {:ui/core              {:scope :gui    :define nil                        :headers ["plot_bridge.hpp" "gui_bridge.hpp"]}
-   :ui/plots             {:scope :gui    :define "KIT_UI_PLOTS"             :headers ["plot_bridge.hpp"]}
-   :ui/nodes             {:scope :gui    :define "KIT_UI_NODES"             :headers ["plot_bridge.hpp"]}
-   :ui/test-driver       {:scope :gui    :define "KIT_UI_TEST_DRIVER"       :headers ["kit_test_driver.hpp"]}
-   :ui/imgui-test-engine {:scope :gui    :define "KIT_UI_IMGUI_TEST_ENGINE" :headers ["imgui_te_bridge.hpp"]}
-   :ui/file-dialog       {:scope :gui    :define "KIT_UI_FILE_DIALOG"       :headers ["file_dialog_bridge.hpp"]}
-   :net/http             {:scope :shared :define "KIT_NET_HTTP"             :headers ["net_bridge.hpp"]}
-   :data/json            {:scope :shared :define "KIT_DATA_JSON"            :headers ["json_bridge.hpp"]}
-   :media/image          {:scope :shared :define "KIT_MEDIA_IMAGE"          :headers ["image_bridge.hpp"]}})
-
-(def ui-capabilities
-  (into #{} (keep (fn [[k {:keys [scope]}]] (when (= :gui scope) k))) capability-specs))
-
-(def shared-capabilities
-  (into #{} (keep (fn [[k {:keys [scope]}]] (when (= :shared scope) k))) capability-specs))
-
-(def capabilities (into #{} (keys capability-specs)))
-
-(def ^:private define-order
-  [:ui/plots :ui/nodes :ui/test-driver :ui/imgui-test-engine :ui/file-dialog :net/http :data/json :media/image])
 
 ;; ---------- pure core ----------
 
@@ -39,11 +21,6 @@
   (binding [*read-eval* false] (read-string s)))
 
 (defn- blank? [s] (or (not (string? s)) (empty? s) (every? #(= % \space) s)))
-
-(defn- cap-token [c]
-  (if (namespace c)
-    (str (namespace c) "/" (name c))
-    (name c)))
 
 (defn validate
   "Returns {:valid? bool :errors [string ...]} accumulating all errors."
@@ -83,36 +60,16 @@
                   (when-not (symbol? (:entry b))
                     (err! (str "binary " (:name b)
                                ": :entry must be a namespace symbol")))
-                  (when (and (contains? b :capabilities) (not (set? (:capabilities b))))
+                  (when (contains? b :capabilities)
                     (err! (str "binary " (:name b)
-                               ": :capabilities must be a set")))
-                  (when (and (= :console (:kind b)) (set? (:capabilities b)))
-                    (doseq [c (:capabilities b)]
-                      (cond
-                        (contains? ui-capabilities c)
-                        (err! (str "binary " (:name b)
-                                   ": UI capability " c " not allowed on :console"))
-                        (not (contains? shared-capabilities c))
-                        (err! (str "binary " (:name b)
-                                   ": unknown capability " c)))))
-                  (when (and (= :gui (:kind b))
-                             (or (not (contains? b :capabilities)) (set? (:capabilities b))))
-                    (doseq [c (:capabilities b #{:ui/core})]
-                      (when-not (contains? capabilities c)
-                        (err! (str "binary " (:name b)
-                                   ": unknown capability " c))))))))))))
+                               ": :capabilities was removed in kit 0.7.0 (native libraries are auto-inferred from (:require [kit.*]) and instrumentation uses --harness / --profile)"))))))))))
     {:valid? (empty? @errors) :errors @errors}))
 
 (defn normalize [m]
   (-> m
       (update :source-paths #(or % ["src"]))
       (update :resource-paths #(if (nil? %) ["resources"] %))
-      (update :binaries
-              (fn [bs] (mapv (fn [b]
-                               (if (= :gui (:kind b))
-                                 (update b :capabilities #(or % #{:ui/core}))
-                                 (update b :capabilities #(or % #{}))))
-                             bs)))))
+      (update :binaries #(vec (or % [])))))
 
 (defn- load-fn [entry]
   (str "jank_load_" (apply str (map #(if (or (= % \.) (= % \-)) \_ %) (str entry)))))
@@ -122,22 +79,14 @@
   Shell executes these; nothing here touches IO or subprocesses."
   [m]
   (mapv (fn [b]
-          (let [caps (or (:capabilities b) (if (= :gui (:kind b)) #{:ui/core} #{}))]
-            {:name (:name b)
-             :kind (:kind b)
-             :entry (:entry b)
-             :load-fn (load-fn (:entry b))
-             :entry-tu (if (= :gui (:kind b)) "cpp/gui_main.cpp" "cpp/ape_main.cpp")
-             :capabilities caps
-             :capability-flags (mapv cap-token (sort caps))
-             :defines (into []
-                            (keep (fn [c]
-                                    (when (contains? caps c)
-                                      (get-in capability-specs [c :define]))))
-                            define-order)
-             :source-paths (:source-paths m)
-             :resource-paths (:resource-paths m)
-             :out (str "target/" (:name b) ".com")}))
+          {:name (:name b)
+           :kind (:kind b)
+           :entry (:entry b)
+           :load-fn (load-fn (:entry b))
+           :entry-tu (if (= :gui (:kind b)) "cpp/gui_main.cpp" "cpp/ape_main.cpp")
+           :source-paths (:source-paths m)
+           :resource-paths (:resource-paths m)
+           :out (str "target/" (:name b) ".com")})
         (:binaries m)))
 
 ;; ---------- imperative shell ----------
@@ -169,5 +118,4 @@
                           (apply str (interpose ":" (:source-paths m)))))
             (doseq [b (plan-builds m)]
               (println (str "binary\t" (:name b) "\t" (name (:kind b)) "\t"
-                            (:entry b) "\t"
-                            (apply str (interpose "," (:capability-flags b)))))))))))
+                            (:entry b)))))))))

@@ -9,7 +9,7 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.6.0"             ; the only version the app states
+ :kit/version "0.6.1"             ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
   {:name "rules-sync" :kind :console :entry cli.sync
@@ -57,7 +57,7 @@ CI: the app's workflow calls the reusable `.github/workflows/build-app.yml`, whi
 
 ## Versioning
 
-`:kit/version` versions the manifest schema, the two entry contracts, capability contents, the `kit-release.json` prebuilt artifact bundle, and the GUI bridge ABI (`KIT_GUI_BRIDGE_ABI_VERSION`). Breaking any of those is a major bump. Kit 0.6.0 replaces the Leiningen plugin with the jank CLI at `bin/cosmo` (dispatch: `doctor|build|cache|check-ui-facade|fetch|sysroot|emit|build-console|build-gui|package|test|repl`), bootstrapping host jank when absent; no Java is required to build, test, or package. Prior 0.5.13 fixed `nav-tabs!`/`nav-tab-bar!` external-return flip-back (#38); 0.5.12 added opt-in `:ui/imwindow` (forked `gavmor/ImWindow`); 0.5.11 added opt-in `:diag/palanteer` (`kit.prof`, also enabled by `KIT_PALANTEER` at build time); 0.5.10 added the render-path retired-key guard and fixed the Dear ImGui 1-frame `SetSelected` lag with caller-owned tab-sync memory.
+`:kit/version` versions the manifest schema, the two entry contracts, capability contents, the `kit-release.json` prebuilt artifact bundle, and the GUI bridge ABI (`KIT_GUI_BRIDGE_ABI_VERSION`). Breaking any of those is a major bump. Kit 0.6.1 adds early workflow/project kit-version drift checks in `build-app.yml` plus `bin/cosmo check-version`, `sync-version`, and `bump-version` (#37), along with `C.UTF-8` locale defaults and an `LC_ALL=C` lexer regression check (#32). Kit 0.6.0 replaces the Leiningen plugin with the jank CLI at `bin/cosmo` (dispatch: `doctor|build|cache|check-ui-facade|check-version|sync-version|bump-version|fetch|sysroot|emit|build-console|build-gui|package|test|repl`), bootstrapping host jank when absent; no Java is required to build, test, or package. Prior 0.5.13 fixed `nav-tabs!`/`nav-tab-bar!` external-return flip-back (#38); 0.5.12 added opt-in `:ui/imwindow` (forked `gavmor/ImWindow`); 0.5.11 added opt-in `:diag/palanteer` (`kit.prof`, also enabled by `KIT_PALANTEER` at build time); 0.5.10 added the render-path retired-key guard and fixed the Dear ImGui 1-frame `SetSelected` lag with caller-owned tab-sync memory.
 
 ## Kit primitives
 

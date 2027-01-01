@@ -77,6 +77,12 @@ jobs:
       - name: Kit + cosmo CLI jank test suites (bin/cosmo test)
         run: ./bin/cosmo test
 
+      - name: Verify kit parses under LC_ALL=C (#32)
+        run: |
+          LC_ALL=C LANG=C ./.toolchain/host-jank/usr/local/bin/jank \
+            --module-path "src:test" -I cpp \
+            run test/kit/result_test.jank
+
       - name: Build sysroot
         run: ./bin/cosmo sysroot all
 

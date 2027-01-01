@@ -59,6 +59,36 @@ jobs:
           echo "ref=${ref:-v$version}" >> "$GITHUB_OUTPUT"
           echo "kit version $version, ref ${ref:-v$version}"
 
+      - name: Verify kit version pins match app.edn
+        if: ${{ inputs.kit-ref == '' }}
+        run: |
+          ver="${{ steps.kit.outputs.version }}"
+          expected_ref="v${ver}"
+          drift=0
+          if [[ -f app/app.edn && -f app/project.clj ]]; then
+            proj_ver="$(grep -oE ':kit(/|-)version "[^"]*"' app/project.clj | head -1 | cut -d'"' -f2 || true)"
+            if [[ -n "$proj_ver" && "$proj_ver" != "$ver" ]]; then
+              echo "::error::project.clj :kit/version ($proj_ver) disagrees with app.edn ($ver). Run 'cosmo sync-version' to align."
+              drift=1
+            fi
+          fi
+          if [[ -d app/.github/workflows ]]; then
+            for wf in app/.github/workflows/*.yml app/.github/workflows/*.yaml; do
+              [[ -f "$wf" ]] || continue
+              while IFS= read -r ref; do
+                [[ -n "$ref" ]] || continue
+                if [[ "$ref" != "$expected_ref" ]]; then
+                  echo "::error::${wf#app/} pins build-app.yml@${ref}, expected @${expected_ref} (from app.edn :kit/version \"${ver}\"). Run 'cosmo sync-version' to align."
+                  drift=1
+                fi
+              done < <(grep -oE 'gavmor/cljn-cosmo/\.github/workflows/build-app\.yml@[^[:space:]'\''"#]+' "$wf" | cut -d'@' -f2 || true)
+            done
+          fi
+          if [[ "$drift" -ne 0 ]]; then
+            exit 1
+          fi
+          echo "Kit version pins aligned on ${ver} (@${expected_ref})."
+
       - name: Checkout kit
         uses: actions/checkout@v4
         with:

@@ -22,6 +22,8 @@ JANK_SRC_DIR = "{{config_root}}/vendor/clojurenative"
 JANK_BIN = "{{config_root}}/.toolchain/host-jank/usr/local/bin/jank"
 CPLUS_INCLUDE_PATH = "{{config_root}}/cpp"
 TMPDIR = "{{config_root}}/target/tmp"
+LANG = "C.UTF-8"
+LC_ALL = "C.UTF-8"
 
 [tasks.doctor]
 description = "Check host prerequisites"

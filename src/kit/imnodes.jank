@@ -1,0 +1,67 @@
+(ns kit.imnodes
+  "Thin immediate-mode ImNodes helpers over `imnodes_bridge.hpp` (kit 0.7.0).
+   Requiring this namespace automatically links ImNodes via `bin/cosmo build`
+   (zero bytes compiled when unrequired; context and palette hooks self-register)."
+  (:include "imnodes_bridge.hpp")
+  (:refer-global :rename {imnodes.begin_editor     raw-begin-editor
+                          imnodes.end_editor       raw-end-editor
+                          imnodes.begin_node       raw-begin-node
+                          imnodes.begin_node_static raw-begin-node-static
+                          imnodes.end_node         raw-end-node
+                          imnodes.begin_input      raw-begin-input
+                          imnodes.begin_output     raw-begin-output
+                          imnodes.link             raw-link
+                          imnodes.is_selected      raw-is-selected
+                          imnodes.select           raw-select
+                          imnodes.clear_selection  raw-clear-selection
+                          imnodes.push_title_color raw-push-title-color
+                          imnodes.pop_title_color  raw-pop-title-color
+                          imnodes.set_pos          raw-set-pos
+                          imnodes.node_width       raw-node-width
+                          imnodes.node_height      raw-node-height}))
+
+(defn with-editor!
+  "Unconditional `BeginNodeEditor`/`EndNodeEditor` bracket."
+  [body-fn]
+  (raw-begin-editor)
+  (try
+    (body-fn)
+    (finally
+      (raw-end-editor))))
+
+(defn with-node!
+  "Unconditional node bracket positioned at grid coordinates `(x, y)`."
+  [id title x y body-fn]
+  (raw-begin-node (int id) (str title) (double x) (double y))
+  (try
+    (body-fn)
+    (finally
+      (raw-end-node))))
+
+(defn with-node-static!
+  "Unconditional node bracket without overriding grid position each frame."
+  [id title body-fn]
+  (raw-begin-node-static (int id) (str title))
+  (try
+    (body-fn)
+    (finally
+      (raw-end-node))))
+
+(defn with-title-color!
+  "Scoped ImNodes title-bar color push/pop bracket."
+  [[r g b] body-fn]
+  (raw-push-title-color (double r) (double g) (double b))
+  (try
+    (body-fn)
+    (finally
+      (raw-pop-title-color))))
+
+(defn input! [attr-id label] (raw-begin-input (int attr-id) (str label)))
+(defn output! [attr-id label] (raw-begin-output (int attr-id) (str label)))
+(defn link! [link-id from-attr to-attr] (raw-link (int link-id) (int from-attr) (int to-attr)))
+(defn selected? [id] (boolean (raw-is-selected (int id))))
+(defn select! [id] (raw-select (int id)))
+(defn clear-selection! [] (raw-clear-selection))
+(defn set-pos! [id x y] (raw-set-pos (int id) (double x) (double y)))
+(defn node-width [id] (double (raw-node-width (int id))))
+(defn node-height [id] (double (raw-node-height (int id))))

@@ -1,0 +1,92 @@
+(ns kit.implot
+  "Thin immediate-mode ImPlot helpers over `implot_bridge.hpp` (kit 0.7.0).
+   Requiring this namespace automatically links ImPlot via `bin/cosmo build`
+   (zero bytes compiled when unrequired; context and palette hooks self-register)."
+  (:include "implot_bridge.hpp")
+  (:refer-global :rename {implot.series_clear        raw-series-clear
+                          implot.series_push         raw-series-push
+                          implot.begin_plot          raw-begin-plot
+                          implot.plot_line           raw-plot-line
+                          implot.end_plot            raw-end-plot
+                          implot.named_series_clear  raw-named-series-clear
+                          implot.named_series_push   raw-named-series-push
+                          implot.begin_plot_ex       raw-begin-plot-ex
+                          implot.begin_plot_axes     raw-begin-plot-axes
+                          implot.plot_named_line     raw-plot-named-line
+                          implot.plot_named_segments raw-plot-named-segments
+                          implot.plot_named_bars     raw-plot-named-bars
+                          implot.plot_named_scatter  raw-plot-named-scatter
+                          implot.ohlc_clear          raw-ohlc-clear
+                          implot.ohlc_push           raw-ohlc-push
+                          implot.plot_ohlc_candles   raw-plot-ohlc-candles
+                          implot.plot_vline          raw-plot-vline}))
+
+;; ---------- Default single-series helpers ----------
+
+(defn series-clear! [] (raw-series-clear))
+(defn series-push! [x y] (raw-series-push (double x) (double y)))
+(defn plot-line! [label] (raw-plot-line (str label)))
+
+;; ---------- Named series & OHLC buffers ----------
+
+(defn named-series-clear! [name] (raw-named-series-clear (str name)))
+(defn named-series-push! [name x y] (raw-named-series-push (str name) (double x) (double y)))
+(defn ohlc-clear! [name] (raw-ohlc-clear (str name)))
+(defn ohlc-push! [name t o h l c]
+  (raw-ohlc-push (str name) (double t) (double o) (double h) (double l) (double c)))
+
+;; ---------- Conditional BeginPlot/EndPlot brackets ----------
+
+(defn with-plot!
+  "Conditional `BeginPlot`/`EndPlot` bracket (calls `EndPlot` only when
+   `BeginPlot` returns true)."
+  [title body-fn]
+  (when (raw-begin-plot (str title))
+    (try
+      (body-fn)
+      (finally
+        (raw-end-plot)))))
+
+(defn with-plot-ex!
+  "Conditional `BeginPlot` bracket with explicit width, height, and optional log-X axis."
+  [title width height log-x? body-fn]
+  (when (raw-begin-plot-ex (str title) (double width) (double height) (boolean log-x?))
+    (try
+      (body-fn)
+      (finally
+        (raw-end-plot)))))
+
+(defn with-plot-axes!
+  "Conditional `BeginPlot` bracket with explicit axes labels and time/log-X scaling."
+  [title width height x-label y-label time-x? log-x? body-fn]
+  (when (raw-begin-plot-axes (str title) (double width) (double height)
+                             (str (or x-label "")) (str (or y-label ""))
+                             (boolean time-x?) (boolean log-x?))
+    (try
+      (body-fn)
+      (finally
+        (raw-end-plot)))))
+
+;; ---------- Named plot item renderers ----------
+
+(defn plot-named-line! [name label r g b weight]
+  (raw-plot-named-line (str name) (str label) (double r) (double g) (double b) (double weight)))
+
+(defn plot-named-segments! [name label r g b weight]
+  (raw-plot-named-segments (str name) (str label) (double r) (double g) (double b) (double weight)))
+
+(defn plot-named-bars! [name label bar-width r g b a]
+  (raw-plot-named-bars (str name) (str label) (double bar-width)
+                       (double r) (double g) (double b) (double a)))
+
+(defn plot-named-scatter! [name label marker-size r g b a]
+  (raw-plot-named-scatter (str name) (str label) (double marker-size)
+                          (double r) (double g) (double b) (double a)))
+
+(defn plot-ohlc-candles! [name label width-pct up-r up-g up-b up-a dn-r dn-g dn-b dn-a]
+  (raw-plot-ohlc-candles (str name) (str label) (double width-pct)
+                         (double up-r) (double up-g) (double up-b) (double up-a)
+                         (double dn-r) (double dn-g) (double dn-b) (double dn-a)))
+
+(defn plot-vline! [x label r g b]
+  (raw-plot-vline (double x) (str label) (double r) (double g) (double b)))

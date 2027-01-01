@@ -16,20 +16,24 @@ Write `app.edn` in your app repo:
 
 ```edn
 {:app/name "my-app"
- :kit/version "0.6.0"            ; the only version you state
+ :kit/version "0.7.0"            ; the only version you state
  :binaries
  [{:name "my-app" :kind :console :entry cli.core}
-  {:name "my-studio" :kind :gui :entry studio.core
-   :capabilities #{:ui/core :ui/plots :ui/nodes}}]
+  {:name "my-studio" :kind :gui :entry studio.core}]
  :source-paths ["src"]}
 ```
 
 - `:kind :console` — entry namespace provides `-main`.
 - `:kind :gui` — entry namespace provides `draw-frame!`, called once
   per frame. State lives in an atom; widgets read and write it.
-- `:capabilities` — optional, default `#{:ui/core}`. `:ui/plots`
-  adds ImPlot, `:ui/nodes` adds the imnodes canvas. Unrequested
-  capabilities are not compiled.
+- **Auto-inferred native modules** — no `:capabilities` list in `app.edn`.
+  Requiring `kit.implot`, `kit.imnodes`, `kit.imwindow`, `kit.file-dialog`,
+  `kit.imgui-image`, `kit.net`, `kit.json`, or `kit.image` compiles and links
+  only the libraries your code actually uses (zero bytes when unrequired).
+- **Build-time instrumentation flags** — pass `--harness imgui-test-engine`,
+  `--harness test-driver`, or `--profile` (with `--bin <name>` for mixed
+  manifests) to `bin/cosmo build`; instrumented builds write to isolated
+  object caches and output paths (`target/<mode>/<name>.com`) without touching `app.edn`.
 
 Build in CI by calling the reusable workflow from your repo:
 
@@ -39,7 +43,7 @@ jobs:
     uses: gavmor/cljn-cosmo/.github/workflows/build-app.yml@main
 ```
 
-It reads `:kit/version`, checks out that kit tag, builds, and uploads `target/*.com`. Your smoke tests and releases stay in your repo. Locally: `kit/bin/cosmo build <app-dir>` (prebuilt kit) or `kit/bin/cosmo build <app-dir> --source-build` (source build). `bin/cosmo` is a jank CLI that bootstraps the pinned host jank into `.toolchain/host-jank` when none is found, so there is no Java or Leiningen prerequisite; `mise install` in the kit checkout provides the pinned cosmocc/cmake/ninja. For a REPL and host tests: `kit/bin/cosmo repl` and `kit/bin/cosmo test` (or `mise run repl` / `mise run test` in the kit checkout).
+It reads `:kit/version`, checks out that kit tag, builds, and uploads `target/*.com` (and `target/*/*.com` for instrumented builds). Your smoke tests and releases stay in your repo. Locally: `kit/bin/cosmo build <app-dir>` (prebuilt kit) or `kit/bin/cosmo build <app-dir> --source-build` (source build). `bin/cosmo` is a jank CLI that bootstraps the pinned host jank into `.toolchain/host-jank` when none is found, so there is no Java or Leiningen prerequisite; `mise install` in the kit checkout provides the pinned cosmocc/cmake/ninja. For a REPL and host tests: `kit/bin/cosmo repl` and `kit/bin/cosmo test` (or `mise run repl` / `mise run test` in the kit checkout).
 
 Full contract: [KIT.md](KIT.md).
 
@@ -58,7 +62,7 @@ Full contract: [KIT.md](KIT.md).
   CLI + Dear ImGui/ImPlot desktop workbench for Sparcero EU/UK
   MiFID II, US IEX, FX, and ISIN APIs.
 - [imwindow-showcase](https://github.com/gavmor/imwindow-showcase) —
-  dockable workspace showcase built on `:ui/imwindow` (forked
+  dockable workspace showcase built on `kit.imwindow` (forked
   `thennequin/ImWindow`): tabbed/split panels, top & left toolbars,
   menus, status bar, live tab/style editor, and 4 layout presets.
 
@@ -69,17 +73,17 @@ caller. No build machinery.
 
 - One APE per binary, x86_64 + aarch64 (or single-arch via `KIT_ARCH=x86_64|aarch64`), slimmed by default (`-Os -fno-inline` for generated jank C++, `-Oz -fno-rtti -fno-exceptions` for UI vendor code, `-DIMPLOT_CUSTOM_NUMERIC_TYPES=(double)`, `-Wl,--gc-sections`, link strip).
 - Compressed `/zip/` resource embedding via `:resource-paths` (default `["resources"]`) and `kit.resource` (`slurp-resource`, `read-edn`, `read-edn!`).
-- GUI: Dear ImGui + ImPlot + imnodes via sokol, light mode default,
+- GUI: Dear ImGui + auto-inferred `kit.implot`, `kit.imnodes`, `kit.imwindow`, `kit.file-dialog`, `kit.imgui-image` via sokol, light mode default,
   viewport-locked multi-pane layout, tables with fixed/stretch
   columns, log-x plots, node cross-highlighting.
-- `fs.list_dir` for workspace discovery, opt-in `:ui/file-dialog` in-app picker (ImGuiFileDialog; scan a
+- `fs.list_dir` for workspace discovery, `kit.file-dialog` in-app picker (ImGuiFileDialog; scan a
   directory at startup).
 - Deterministic, offline, EDN in/out. Console and GUI share the
   same pure core.
 
 ## Status
 
-Kit **v0.6.0** (the Leiningen plugin is replaced by the jank CLI at `bin/cosmo`, which bootstraps host jank — no Java anywhere in the build; v0.5.13: (fixes `nav-tabs!` / `nav-tab-bar!` external return flip-back by removing stale C++ `last_active_tab` cache in `ui.begin_tab_item` and guarding unrendered syncing frames in `kit.imgui-logic/nav-tab-step`, #38); v0.5.12: (opt-in `:ui/imwindow` capability backed by forked [`gavmor/ImWindow`](https://github.com/gavmor/ImWindow) over Dear ImGui 1.91.5: single-window dockable/splittable/tabbed panels); v0.5.11: (opt-in `:diag/palanteer` capability and `kit.prof` instrumentation); v0.5.10: (render-path retired-key guard in `kit.ui-components` / `kit.ui-facade`; fixes Dear ImGui 1-frame `SetSelected` lag in `kit.imgui/nav-tabs!` & `kit.ui-components/nav-tab-bar!`); v0.5.9: static stb symbols in `:media/image`, so it links beside `:ui/imgui-test-engine` capture; v0.5.7: (opt-in `:ui/imgui-test-engine` capability wrapping `ocornut/imgui_test_engine` `v1.91.5` over `--null-backend` and Sokol/Xvfb with host-jank `kit.imgui-te` EDN RPC, `--te-smoke` + JUnit XML export, `--te-ui`, and expanded thin `kit.imgui` window/pane/modal/layout/disclosure helpers; v0.5.6: ClojureNative pin `046a4a0`; v0.5.5: mouse pointer API `ui.mouse_x/mouse_y/mouse_down/mouse_clicked` for canvas drawing, built-in `ui.color_edit`/`ui.color_button` color picker, test-driver `drag!`; v0.5.4: stb_image_resize2 downscale/mips, miniz tdefl streaming PNG, opt-in `:ui/file-dialog` ImGuiFileDialog picker; v0.5.1 fixes `ui.image` rendering white: sokol_imgui needs `simgui_make_image`/`simgui_imtextureid`, not a raw `sg_image` id cast to `ImTextureID`; v0.5.0 (retires the `kit.ui-tree` command-opcode mini-language in favor of plain Clojure functions, gates 60Hz runtime descriptor validation behind opt-in `kit.ui-components/set-validate-frames!`, drops legacy boolean-paired shims in `kit.ui-facade`, narrows `lein cosmo check-ui-facade` `.ui-facade-views` to C++/raw-`ui.*` isolation, and introduces thin immediate-mode `kit.imgui` + pure `kit.imgui-logic` with `docs/rfc-v0.5-thin-imgui.md` benchmarks; v0.4.10–v0.4.12: `kit.ui-tree`, unified `kit.ui-components/render!`, `kit.ui-facade` sum-type encodings, stratified `.ui-facade-views` gate; v0.4.9: `kit.edn`, `kit.color`, `kit.rng`; v0.4.8: slim APE build defaults + `:resource-paths` DEFLATE `/zip/` bundling and `kit.resource` — see KIT.md). CI-verified on Linux/macOS/Windows for rules-as-data, bom-propagator, depthcrawl-manager, and plumbline; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
+Kit **v0.7.0** (removes `:capabilities`, `--caps`, `KIT_CAPABILITIES`, and `KIT_PALANTEER` in favor of auto-inferred native modules from `emit-cpp!`'s active closure, zero-`#ifdef` self-registering GUI lifecycle hooks in `cpp/gui_hooks.hpp`, complete `kit.*` wrappers `kit.implot`/`kit.imnodes`/`kit.imgui-image`/`kit.json`/`kit.image`, and explicit build-mode CLI flags `--bin`, `--harness <imgui-test-engine|test-driver>`, `--profile` with isolated object caches and output paths; v0.6.0: replaces the Leiningen plugin with the jank CLI at `bin/cosmo`, bootstrapping host jank — no Java anywhere in the build; v0.5.13: fixes `nav-tabs!` / `nav-tab-bar!` external return flip-back, #38; v0.5.12: `kit.imwindow` backed by forked [`gavmor/ImWindow`](https://github.com/gavmor/ImWindow); v0.5.11: Palanteer `kit.prof` instrumentation; v0.5.7: Dear ImGui Test Engine `kit.imgui-te`; v0.5.0: thin immediate-mode `kit.imgui` + `kit.imgui-logic` — see KIT.md). CI-verified on Linux/macOS/Windows for rules-as-data, bom-propagator, depthcrawl-manager, and plumbline; BSD X11 dispatch compiled, unrun. ClojureNative is pinned by
 commit (upstream has no versioned releases yet; alpha, beta
 upcoming). Cosmopolitan 5.1.0 — macOS users need a current APE
 loader for its `cosmo_dlopen`.

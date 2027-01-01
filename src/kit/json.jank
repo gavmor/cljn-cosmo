@@ -1,0 +1,40 @@
+(ns kit.json
+  "JSON and streaming JSONL decoding facade over `json_bridge.hpp` (kit 0.7.0).
+   Requiring this namespace automatically links yyjson via `bin/cosmo build`
+   (zero bytes compiled when unrequired). Object keys stay strings (lossless
+   for dates, ISINs, dotted tickers, and arbitrary UTF-8)."
+  (:include "json_bridge.hpp")
+  (:require [kit.edn :as edn]
+            [kit.result :as r])
+  (:refer-global :rename {json.to_edn       raw-to-edn
+                          json.jsonl_to_edn raw-jsonl-to-edn}))
+
+(defn to-edn-str
+  "Converts JSON text to a tagged EDN string: `\"[:ok <edn>]\"` or `\"[:err {...}]\"`."
+  [s]
+  (str (raw-to-edn (str (or s "")))))
+
+(defn jsonl-to-edn-str
+  "Converts newline-delimited JSONL text to a tagged EDN string."
+  [s]
+  (str (raw-jsonl-to-edn (str (or s "")))))
+
+(defn- decode-tagged-edn [edn-s]
+  (let [parsed (edn/read-str edn-s)]
+    (if (r/ok? parsed)
+      (let [v (second parsed)]
+        (if (and (vector? v) (contains? #{:ok :err} (first v)))
+          v
+          (r/err :json-parse :json "Unexpected JSON bridge result")))
+      parsed)))
+
+(defn parse
+  "Parses a JSON string into Clojure data wrapped in `kit.result`:
+   `[:ok data]` or `[:err {:code :json-parse :msg ...}]`."
+  [s]
+  (decode-tagged-edn (to-edn-str s)))
+
+(defn parse-lines
+  "Parses a newline-delimited JSONL string into `[:ok [record ...]]` or `[:err {...}]`."
+  [s]
+  (decode-tagged-edn (jsonl-to-edn-str s)))

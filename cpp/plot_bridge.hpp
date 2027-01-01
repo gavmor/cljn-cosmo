@@ -78,13 +78,6 @@ void end_window();
 void text(std::string const &s);
 double slider_double(std::string const &label, double value, double lo, double hi);
 bool button(std::string const &label);
-void nodes_begin();
-void nodes_end();
-void node_begin(int id, std::string const &title, double x, double y);
-void node_end();
-void node_input(int attr_id, std::string const &label);
-void node_output(int attr_id, std::string const &label);
-void node_link(int link_id, int from_attr, int to_attr);
 void smoke_combo_search();
 std::string combo_search(std::string const &label, std::string const &current,
                          std::string const &options_csv);
@@ -135,11 +128,6 @@ double text_width(std::string const &s);
 bool selectable(std::string const &label, bool selected);
 bool button_width(std::string const &label, double width);
 void dummy(double width, double height);
-// Draw an image:: handle (see image_bridge.hpp) at w x h. Texture is
-// uploaded once per handle and re-uploaded when its generation moves.
-// Null backend: labelled placeholder box (no GPU), still recorded for
-// the test driver. label is the accessible/test name.
-void image(long handle, double w, double h, std::string const &label);
 // Drag-and-drop (kit 0.4.15): gui_main enables sokol dragndrop and
 // queues dropped file paths; dropped_file() pops the oldest queued
 // path, or "" when none. Poll once per frame from draw-frame!.
@@ -293,46 +281,5 @@ double get_scroll_y();
 double get_scroll_max_y();
 void set_scroll_y(double y);
 void set_scroll_here_y(double center_y_ratio);
-bool node_selected(int id);
-void node_select(int id);
-void node_clear_selection();
-void node_title_color(double r, double g, double b);
-void node_title_color_pop();
-void node_begin_static(int id, std::string const &title);
-void node_set_pos(int id, double x, double y);
-// Actual rendered node size from the previous frame
-// (ImNodes::GetNodeDimensions); 0 before first render. Layout
-// code spaces columns/rows from these, never fixed guesses.
-double node_width(int id);
-double node_height(int id);
-void series_clear();
-void series_push(double x, double y);
-bool begin_plot(std::string const &title);
-void plot_line(std::string const &label);
-void end_plot();
-void named_series_clear(std::string const &name);
-void named_series_push(std::string const &name, double x, double y);
-bool begin_plot_ex(std::string const &title, double width, double height,
-                   bool log_x);
-bool begin_plot_axes(std::string const &title, double width, double height,
-                     std::string const &x_label, std::string const &y_label,
-                     bool time_x, bool log_x);
-void plot_named_line(std::string const &name, std::string const &label,
-                     double r, double g, double b, double weight);
-void plot_named_segments(std::string const &name, std::string const &label,
-                         double r, double g, double b, double weight);
-void plot_named_bars(std::string const &name, std::string const &label,
-                     double bar_width, double r, double g, double b, double a);
-void plot_named_scatter(std::string const &name, std::string const &label,
-                        double marker_size, double r, double g, double b, double a);
-void ohlc_clear(std::string const &name);
-void ohlc_push(std::string const &name, double t, double o, double h,
-               double l, double c);
-void plot_ohlc_candles(std::string const &name, std::string const &label,
-                       double width_pct,
-                       double up_r, double up_g, double up_b, double up_a,
-                       double dn_r, double dn_g, double dn_b, double dn_a);
-void plot_vline(double x, std::string const &label,
-                double r, double g, double b);
 
 } // namespace ui

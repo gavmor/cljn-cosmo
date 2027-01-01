@@ -174,18 +174,17 @@
   [src dst]
   (copy-filtered-tree! (str src) (str dst) (symlink-paths src)))
 
-(defn- detect-capabilities [kit-root]
+(defn- detect-modules [kit-root]
   (let [syslib (join-path kit-root ".cosmo-sysroot/lib")]
-    (cond-> ["ui/core"]
-      (sh/dir? (join-path kit-root "vendor/gui/implot")) (conj "ui/plots")
-      (sh/dir? (join-path kit-root "vendor/gui/imnodes")) (conj "ui/nodes")
-      (sh/file? (join-path kit-root "cpp/kit_test_driver.cpp")) (conj "ui/test-driver")
+    (cond-> []
+      (sh/dir? (join-path kit-root "vendor/gui/implot")) (conj "implot")
+      (sh/dir? (join-path kit-root "vendor/gui/imnodes")) (conj "imnodes")
+      (sh/file? (join-path kit-root "vendor/gui/imgui-file-dialog/ImGuiFileDialog.cpp")) (conj "file-dialog")
+      (sh/file? (join-path kit-root "vendor/gui/imwindow/ImWindow/ImwWindowManager.cpp")) (conj "imwindow")
       (and (sh/file? (join-path syslib "libmbedtls.a"))
-           (sh/file? (join-path syslib "libada.a"))) (conj "net/http")
-      (sh/file? (join-path syslib "libyyjson.a")) (conj "data/json")
-      (sh/file? (join-path kit-root "vendor/image/stb_image.h")) (conj "media/image")
-      (sh/file? (join-path kit-root "vendor/gui/imgui-file-dialog/ImGuiFileDialog.cpp")) (conj "ui/file-dialog")
-      (sh/file? (join-path kit-root "vendor/gui/imwindow/ImWindow/ImwWindowManager.cpp")) (conj "ui/imwindow"))))
+           (sh/file? (join-path syslib "libada.a"))) (conj "net")
+      (sh/file? (join-path syslib "libyyjson.a")) (conj "json")
+      (sh/file? (join-path kit-root "vendor/image/stb_image.h")) (conj "image"))))
 
 (defn- file-url
   "file:// URL for an absolute path, percent-encoding the characters
@@ -246,7 +245,7 @@
                                      :url url
                                      :sha256 sha
                                      :abi abi
-                                     :capabilities (detect-capabilities kit-dir)})
+                                     :modules (detect-modules kit-dir)})
                   manifest {:schema_version plan/schema-version
                             :kit_version version
                             :hosts hosts}]

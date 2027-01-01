@@ -30,6 +30,18 @@ on:
         description: "Optional expected SHA-256 of kit-release.json"
         type: string
         default: ""
+      bin:
+        description: "Optional single binary name to build (passed as --bin)"
+        type: string
+        default: ""
+      harness:
+        description: "Optional GUI test harness: imgui-test-engine or test-driver (passed as --harness)"
+        type: string
+        default: ""
+      profile:
+        description: "Enable Palanteer profiling instrumentation (passed as --profile)"
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -115,7 +127,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/target/obj-*
-          key: kit-gui-obj-${{ steps.kit.outputs.ref }}-${{ hashFiles('kit/cpp/**', 'kit/tools/cosmo/build.jank', 'app/app.edn', 'app/project.clj') }}
+          key: kit-gui-obj-${{ steps.kit.outputs.ref }}-${{ inputs.harness }}-${{ inputs.profile }}-${{ hashFiles('kit/cpp/**', 'kit/tools/cosmo/build.jank', 'kit/tools/cosmo/modules.jank', 'app/app.edn', 'app/project.clj') }}
 
       - name: Build app binaries
         working-directory: kit
@@ -125,6 +137,15 @@ jobs:
             ! -name 'gen_*' ! -name 'gui_main_*' ! -name 'plot_bridge_*' ! -name 'kit_test_driver*' ! -name 'imgui_te_bridge*' \
             -exec touch {} + 2>/dev/null || true
           args=(build "$GITHUB_WORKSPACE/app")
+          if [[ -n "${{ inputs.bin }}" ]]; then
+            args+=(--bin "${{ inputs.bin }}")
+          fi
+          if [[ -n "${{ inputs.harness }}" ]]; then
+            args+=(--harness "${{ inputs.harness }}")
+          fi
+          if [[ "${{ inputs.profile }}" == "true" ]]; then
+            args+=(--profile)
+          fi
           if [[ "${{ inputs.source-build }}" == "true" ]]; then
             args+=(--source-build --kit-root "$GITHUB_WORKSPACE/kit")
           else
@@ -154,4 +175,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.artifact-name }}
-          path: app/target/*.com
+          path: |
+            app/target/*.com
+            app/target/*/*.com

@@ -1,0 +1,83 @@
+(ns kit.image
+  "Headless image load/sample/save/warp facade over `image_bridge.hpp` (kit 0.7.0).
+   Requiring this namespace links ONLY the headless stb_image bridge (zero Sokol
+   or Dear ImGui dependency — safe in `:kind :console` binaries).
+   To draw handles as GPU textures inside Dear ImGui, also require `kit.imgui-image`."
+  (:include "image_bridge.hpp")
+  (:refer-global :rename {image.load               raw-load
+                          image.create             raw-create
+                          image.width              raw-width
+                          image.height             raw-height
+                          image.sample             raw-sample
+                          image.set_pixel          raw-set-pixel
+                          image.save_png           raw-save-png
+                          image.downscale          raw-downscale
+                          image.build_mip          raw-build-mip
+                          image.sample_level       raw-sample-level
+                          image.png_writer_open    raw-png-writer-open
+                          image.png_writer_rows    raw-png-writer-rows
+                          image.png_writer_close   raw-png-writer-close
+                          image.fill_synthetic     raw-fill-synthetic
+                          image.warp_create        raw-warp-create
+                          image.warp_node          raw-warp-node
+                          image.warp_render        raw-warp-render
+                          image.warp_release       raw-warp-release
+                          image.diff_mean          raw-diff-mean
+                          image.diff_max           raw-diff-max
+                          image.diff_alpha_mismatch raw-diff-alpha-mismatch
+                          image.release            raw-release
+                          image.last_error         raw-last-error}))
+
+(defn load! [path] (long (raw-load (str path))))
+(defn create! [w h] (long (raw-create (long w) (long h))))
+(defn width [handle] (long (raw-width (long handle))))
+(defn height [handle] (long (raw-height (long handle))))
+(defn sample [handle u v] (long (raw-sample (long handle) (double u) (double v))))
+(defn set-pixel! [handle x y packed] (raw-set-pixel (long handle) (long x) (long y) (long packed)))
+(defn save-png! [handle path] (boolean (raw-save-png (long handle) (str path))))
+(defn downscale! [handle max-dim] (long (raw-downscale (long handle) (long max-dim))))
+(defn build-mip! [handle] (long (raw-build-mip (long handle))))
+(defn sample-level [handle u v level] (long (raw-sample-level (long handle) (double u) (double v) (long level))))
+(defn png-writer-open! [path w h] (long (raw-png-writer-open (str path) (long w) (long h))))
+(defn png-writer-rows! [writer band-handle] (boolean (raw-png-writer-rows (long writer) (long band-handle))))
+(defn png-writer-close! [writer] (boolean (raw-png-writer-close (long writer))))
+(defn fill-synthetic! [handle] (raw-fill-synthetic (long handle)))
+
+(defn warp-create!
+  [src-handle dst-w dst-h cols rows step-x step-y mip-level
+   graticule-packed grat-step-rad grat-threshold]
+  (long (raw-warp-create (long src-handle) (long dst-w) (long dst-h)
+                         (long cols) (long rows) (double step-x) (double step-y)
+                         (long mip-level) (long graticule-packed)
+                         (double grat-step-rad) (double grat-threshold))))
+
+(defn warp-node! [warp gx gy u v lam phi valid?]
+  (boolean (raw-warp-node (long warp) (long gx) (long gy)
+                          (double u) (double v) (double lam) (double phi)
+                          (boolean valid?))))
+
+(defn warp-render! [warp] (long (raw-warp-render (long warp))))
+(defn warp-release! [warp] (raw-warp-release (long warp)))
+(defn diff-mean [a b] (double (raw-diff-mean (long a) (long b))))
+(defn diff-max [a b] (long (raw-diff-max (long a) (long b))))
+(defn diff-alpha-mismatch [a b] (long (raw-diff-alpha-mismatch (long a) (long b))))
+(defn release! [handle] (raw-release (long handle)))
+(defn last-error [] (str (raw-last-error)))
+
+(defn with-image!
+  "Atomic 1-resource bracket releasing `handle` in `finally` when positive."
+  [handle body-fn]
+  (try
+    (body-fn handle)
+    (finally
+      (when (and handle (pos? (long handle)))
+        (raw-release (long handle))))))
+
+(defn with-png-writer!
+  "Atomic 1-resource bracket closing streaming PNG `writer` in `finally` when positive."
+  [writer body-fn]
+  (try
+    (body-fn writer)
+    (finally
+      (when (and writer (pos? (long writer)))
+        (raw-png-writer-close (long writer))))))

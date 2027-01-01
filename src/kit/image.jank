@@ -1,7 +1,7 @@
 (ns kit.image
   "Headless image load/sample/save/warp facade over `image_bridge.hpp` (kit 0.7.0).
    Requiring this namespace links ONLY the headless stb_image bridge (zero Sokol
-   or Dear ImGui dependency — safe in `:kind :console` binaries).
+   or Dear ImGui dependency -- safe in `:kind :console` binaries).
    To draw handles as GPU textures inside Dear ImGui, also require `kit.imgui-image`."
   (:include "image_bridge.hpp")
   (:refer-global :rename {image_bridge.load                raw-load

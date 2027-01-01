@@ -16,7 +16,8 @@
             [cosmo.plan :as plan]
             [cosmo.sh :as sh]
             [cosmo.sysroot :as sysroot]
-            [cosmo.ui-facade :as ui-facade]))
+            [cosmo.ui-facade :as ui-facade]
+            [cosmo.version :as version]))
 
 ;; ---------- helpers (string paths) ----------
 
@@ -626,4 +627,48 @@
       (let [targets (modules/select-build-targets mixed-manifest {})]
         (is (= ["target/obj-cli" "target/obj-studio"] (mapv :build-dir targets)))
         (is (= ["target/cli.com" "target/studio.com"] (mapv :out-bin targets)))))))
+
+(deftest version-pins-test
+  (testing "check-version-pins passes when app.edn, project.clj, and workflow agree"
+    (let [res (version/check-version-pins
+               {:app-edn "{:app/name \"demo\" :kit/version \"0.6.1\"}"
+                :project-clj "(defproject demo \"0.1.0\" :cosmo {:kit/version \"0.6.1\"})"
+                :workflows {".github/workflows/release.yml"
+                            "uses: gavmor/cljn-cosmo/.github/workflows/build-app.yml@v0.6.1\n"}})]
+      (is (true? (:ok? res)))
+      (is (= "0.6.1" (:version res)))
+      (is (empty? (:mismatches res)))))
+
+  (testing "check-version-pins catches workflow ref and project.clj drift"
+    (let [res (version/check-version-pins
+               {:app-edn "{:app/name \"demo\" :kit/version \"0.6.1\"}"
+                :project-clj "(defproject demo \"0.1.0\" :cosmo {:kit/version \"0.5.12\"})"
+                :workflows {".github/workflows/release.yml"
+                            "uses: gavmor/cljn-cosmo/.github/workflows/build-app.yml@main\n"}})
+          kinds (set (map :kind (:mismatches res)))]
+      (is (false? (:ok? res)))
+      (is (= #{:project-clj-drift :workflow-ref-drift} kinds))))
+
+  (testing "sync-dir! aligns project.clj and workflow from app.edn or explicit new version"
+    (let [tmp (sh/temp-dir "cosmo-ver-")]
+      (try
+        (let [app-f  (join-path tmp "app.edn")
+              proj-f (join-path tmp "project.clj")
+              wf-f   (join-path tmp ".github/workflows/release.yml")]
+          (write-file! app-f "{:app/name \"demo\"\n :kit/version \"0.6.0\"}\n")
+          (write-file! proj-f "(defproject demo \"0.1.0\"\n  :cosmo {:kit/version \"0.5.12\"})\n")
+          (write-file! wf-f "jobs:\n  build:\n    uses: gavmor/cljn-cosmo/.github/workflows/build-app.yml@v0.5.12\n")
+
+          (let [s1 (version/sync-dir! tmp nil)]
+            (is (= "0.6.0" (:version s1)))
+            (is (= ["project.clj" ".github/workflows/release.yml"] (:updated s1)))
+            (is (true? (:ok? (version/check-dir tmp)))))
+
+          (let [s2 (version/sync-dir! tmp "v0.6.1")]
+            (is (= "0.6.1" (:version s2)))
+            (is (= ["app.edn" "project.clj" ".github/workflows/release.yml"] (:updated s2)))
+            (is (true? (:ok? (version/check-dir tmp))))
+            (is (str/includes? (slurp wf-f) "build-app.yml@v0.6.1"))))
+        (finally
+          (cache/delete-recursively! tmp))))))
 

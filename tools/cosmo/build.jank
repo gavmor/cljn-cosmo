@@ -519,7 +519,7 @@ static inline std::string cosmo_build_cwd() {
       nil)))
 
 (defn- compile-gui-module!
-  [m cxx kit gui bdir ui-opt gui-includes imgui-test-defs harness-defs td-suffix implot-type-defs add-obj!]
+  [{:keys [m cxx kit gui bdir ui-opt gui-includes imgui-test-defs harness-defs td-suffix implot-type-defs add-obj!]}]
   (let [spec (get modules/native-modules m)
         deps (mapv #(path kit %) (:bridge-deps spec []))]
     (case m
@@ -825,7 +825,10 @@ static inline std::string cosmo_build_cwd() {
     ;; Auto-inferred optional native modules (shared + GUI)
     (doseq [m active-mods]
       (compile-shared-module! m cxx kit sr cr bdir add-obj!)
-      (compile-gui-module! m cxx kit gui bdir ui-opt gui-includes imgui-test-defs harness-defs td-suffix implot-type-defs add-obj!))
+      (compile-gui-module! {:m m :cxx cxx :kit kit :gui gui :bdir bdir :ui-opt ui-opt
+                            :gui-includes gui-includes :imgui-test-defs imgui-test-defs
+                            :harness-defs harness-defs :td-suffix td-suffix
+                            :implot-type-defs implot-type-defs :add-obj! add-obj!}))
     ;; Generated jank C++
     (let [gen-flags (concat gui-includes jank-includes app-jank-defs
                             (if pl? ["-DKIT_PALANTEER"] [])

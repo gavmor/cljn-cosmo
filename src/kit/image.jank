@@ -44,8 +44,11 @@
 (defn fill-synthetic! [handle] (raw-fill-synthetic (long handle)))
 
 (defn warp-create!
-  [src-handle dst-w dst-h cols rows step-x step-y mip-level
-   graticule-packed grat-step-rad grat-threshold]
+  "Create a batch approximate-transformer warp from `src-handle` and a spec map
+   `{:dst-w :dst-h :cols :rows :step-x :step-y :mip-level :graticule-packed :grat-step-rad :grat-threshold}`."
+  [src-handle {:keys [dst-w dst-h cols rows step-x step-y mip-level
+                      graticule-packed grat-step-rad grat-threshold]
+               :or {mip-level 0 graticule-packed 0 grat-step-rad 0.0 grat-threshold 0.0}}]
   (long (raw-warp-create (long src-handle) (long dst-w) (long dst-h)
                          (long cols) (long rows) (double step-x) (double step-y)
                          (long mip-level) (long graticule-packed)

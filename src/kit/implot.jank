@@ -83,7 +83,9 @@
   (raw-plot-named-scatter (str name) (str label) (double marker-size)
                           (double r) (double g) (double b) (double a)))
 
-(defn plot-ohlc-candles! [name label width-pct up-r up-g up-b up-a dn-r dn-g dn-b dn-a]
+(defn plot-ohlc-candles!
+  "Render OHLC candlesticks with `[r g b a]` vectors for up and down candles."
+  [name label width-pct [up-r up-g up-b up-a] [dn-r dn-g dn-b dn-a]]
   (raw-plot-ohlc-candles (str name) (str label) (double width-pct)
                          (double up-r) (double up-g) (double up-b) (double up-a)
                          (double dn-r) (double dn-g) (double dn-b) (double dn-a)))

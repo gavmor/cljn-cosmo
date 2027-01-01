@@ -48,20 +48,20 @@
       (is (= ["resources"] (:resource-paths norm)))
       (is (every? #(not (contains? % :capabilities)) (:binaries norm)))))
 
-  (testing "plan-builds derives load-fn and standard target paths without :capabilities/:defines"
+  (testing "plan-builds derives load-fn, entry-tu, and out path without :capabilities/:defines"
     (let [plan (-> {:app/name "x" :kit/version manifest/kit-version
                     :source-paths ["src"]
                     :binaries [{:name "c" :kind :console :entry 'cli.core}
                                {:name "g" :kind :gui :entry 'g.core}]}
                    manifest/normalize manifest/plan-builds)]
       (is (= "jank_load_cli_core" (:load-fn (first plan))))
-      (is (= "target/c.com" (:out-bin (first plan))))
-      (is (= "target/obj-c" (:build-dir (first plan))))
-      (is (= "target/gen-c" (:gen-dir (first plan))))
+      (is (= "cpp/ape_main.cpp" (:entry-tu (first plan))))
+      (is (= "target/c.com" (:out (first plan))))
       (is (not (contains? (first plan) :capabilities)))
       (is (not (contains? (first plan) :defines)))
       (is (= "jank_load_g_core" (:load-fn (second plan))))
-      (is (= "target/g.com" (:out-bin (second plan)))))))
+      (is (= "cpp/gui_main.cpp" (:entry-tu (second plan))))
+      (is (= "target/g.com" (:out (second plan)))))))
 
 (defn -main [& _]
   (let [{:keys [fail error]} (run-tests 'kit.manifest-test)]

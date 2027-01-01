@@ -1,0 +1,417 @@
+(ns cosmo.sh
+  "Host-side shell and filesystem helpers for the cosmo CLI (tools/cosmo).
+   Runs on host jank only; not part of the kit runtime shipped in APEs.
+
+   All command execution goes through /bin/sh. run!/capture take an argv
+   (variadic strings, each sh-quoted) with an optional leading opts map
+   {:dir <cwd> :env {<name> <value>}}; run-shell!/capture-shell take a raw
+   shell string for pipelines and redirections. capture reads stdout only;
+   stderr is inherited. run! inherits all stdio.
+
+   Host-jank quirks encoded here: std::system returns a wait status (decoded
+   with WEXITSTATUS), println is buffered when piped (log!/err! go through
+   fputs + fflush), filesystem paths are built from (str x), and slurp of a
+   missing file throws std::exception rather than returning nil."
+  (:refer-clojure :exclude [run!])
+  (:include "algorithm" "cstdio" "cstdlib" "filesystem" "string"
+            "sys/wait.h" "system_error" "unistd.h" "vector")
+  (:require [clojure.string :as str]))
+
+(cpp/raw "
+static int cosmo_last_capture_exit = -1;
+
+static inline int cosmo_wexitstatus(int status) {
+  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static inline std::string cosmo_capture(char const *cmd) {
+  cosmo_last_capture_exit = -1;
+  std::FILE *pipe = popen(cmd, \"r\");
+  if (!pipe) {
+    return std::string();
+  }
+  std::string out;
+  char buf[4096];
+  std::size_t n = 0;
+  while ((n = std::fread(buf, 1, sizeof(buf), pipe)) > 0) {
+    out.append(buf, n);
+  }
+  int status = pclose(pipe);
+  cosmo_last_capture_exit = (status == -1) ? -1 : cosmo_wexitstatus(status);
+  return out;
+}
+
+static inline int cosmo_capture_exit() {
+  return cosmo_last_capture_exit;
+}
+
+static inline void cosmo_fputs_stdout(char const *s) {
+  std::fputs(s, stdout);
+  std::fflush(stdout);
+}
+
+static inline void cosmo_fputs_stderr(char const *s) {
+  std::fputs(s, stderr);
+  std::fflush(stderr);
+}
+
+// cpp/std.getenv and cpp/std.system do not convert a variable jank string
+// to char const * (only literals convert), so route through raw helpers.
+static inline bool cosmo_hasenv(char const *name) {
+  return std::getenv(name) != nullptr;
+}
+
+static inline std::string cosmo_getenv(char const *name) {
+  char const *v = std::getenv(name);
+  return v ? std::string(v) : std::string();
+}
+
+static inline int cosmo_system(char const *cmd) {
+  return std::system(cmd);
+}
+
+static inline void cosmo_exit(int code) {
+  std::exit(code);
+}
+
+static inline std::string cosmo_list_dir(char const *dir) {
+  namespace fs = std::filesystem;
+  std::vector<std::string> names;
+  std::error_code ec;
+  for (fs::directory_iterator it(fs::path(dir), ec), end;
+       !ec && it != end; it.increment(ec)) {
+    names.push_back(it->path().filename().generic_string());
+  }
+  std::sort(names.begin(), names.end());
+  std::string out;
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    if (i > 0) {
+      out.push_back('\\n');
+    }
+    out += names[i];
+  }
+  return out;
+}
+
+// Filesystem helpers take char const * and return plain values: a native
+// std::filesystem::path cannot be returned from a jank fn. Failures are
+// reported via error_code sentinels (false / -1 / empty string) and the
+// jank side turns them into ex-info where appropriate.
+
+static inline bool cosmo_fs_exists(char const *p) {
+  std::error_code ec;
+  return std::filesystem::exists(std::filesystem::path(p), ec);
+}
+
+static inline bool cosmo_fs_is_dir(char const *p) {
+  std::error_code ec;
+  return std::filesystem::is_directory(std::filesystem::path(p), ec);
+}
+
+static inline bool cosmo_fs_is_file(char const *p) {
+  std::error_code ec;
+  return std::filesystem::is_regular_file(std::filesystem::path(p), ec);
+}
+
+static inline bool cosmo_fs_mkdirs(char const *p) {
+  std::error_code ec;
+  std::filesystem::create_directories(std::filesystem::path(p), ec);
+  return !ec && cosmo_fs_is_dir(p);
+}
+
+static inline long long cosmo_fs_remove_all(char const *p) {
+  std::error_code ec;
+  std::uintmax_t n = std::filesystem::remove_all(std::filesystem::path(p), ec);
+  return ec ? -1 : static_cast<long long>(n);
+}
+
+static inline bool cosmo_fs_remove(char const *p) {
+  std::error_code ec;
+  std::filesystem::remove(std::filesystem::path(p), ec);
+  return !ec;
+}
+
+static inline bool cosmo_fs_copy_file(char const *src, char const *dest) {
+  std::error_code ec;
+  return std::filesystem::copy_file(std::filesystem::path(src),
+                                    std::filesystem::path(dest), ec) && !ec;
+}
+
+static inline long long cosmo_fs_file_size(char const *p) {
+  std::error_code ec;
+  std::uintmax_t n = std::filesystem::file_size(std::filesystem::path(p), ec);
+  return ec ? -1 : static_cast<long long>(n);
+}
+
+static inline std::string cosmo_fs_canonical(char const *p) {
+  std::error_code ec;
+  std::filesystem::path c = std::filesystem::canonical(std::filesystem::path(p), ec);
+  return ec ? std::string() : c.generic_string();
+}
+
+static inline std::string cosmo_fs_parent(char const *p) {
+  return std::filesystem::path(p).parent_path().generic_string();
+}
+
+static inline std::string cosmo_fs_temp_base() {
+  std::error_code ec;
+  std::filesystem::path t = std::filesystem::temp_directory_path(ec);
+  return ec ? std::string(\"/tmp\") : t.generic_string();
+}
+
+static inline std::string cosmo_mkdtemp(char const *prefix) {
+  std::string tmpl = std::string(prefix) + \"XXXXXX\";
+  std::vector<char> buf(tmpl.begin(), tmpl.end());
+  buf.push_back('\\0');
+  char *made = mkdtemp(buf.data());
+  return made ? std::string(made) : std::string();
+}
+")
+
+;; ---------- logging, environment, exit ----------
+
+(defn log!
+  "Prints parts joined by spaces plus a newline to stdout, flushed.
+   Use instead of println: println is buffered when stdout is piped."
+  [& parts]
+  (cpp/cosmo_fputs_stdout (str (str/join " " (map str parts)) "\n"))
+  nil)
+
+(defn err!
+  "Like log!, but to stderr."
+  [& parts]
+  (cpp/cosmo_fputs_stderr (str (str/join " " (map str parts)) "\n"))
+  nil)
+
+(defn getenv
+  "Environment variable value, or nil (or default) when unset.
+   An empty-but-set variable returns \"\"."
+  ([name] (cosmo.sh/getenv name nil))
+  ([name default]
+   (if (cpp/cosmo_hasenv (str name))
+     (str (cpp/cosmo_getenv (str name)))
+     default)))
+
+(defn exit!
+  "Exits the process with code (default 0)."
+  ([] (exit! 0))
+  ([code] (cpp/cosmo_exit (int code))))
+
+;; ---------- shell quoting and command construction ----------
+
+(defn sh-quote
+  "Quotes x as a single /bin/sh word. Plain safe words pass through
+   unchanged so echoed commands stay readable."
+  [x]
+  (let [s (str x)]
+    (if (re-matches #"[A-Za-z0-9_@%+=:,./-]+" s)
+      s
+      (str "'" (str/replace s "'" "'\\''") "'"))))
+
+(defn- split-opts [args]
+  (if (map? (first args))
+    [(first args) (rest args)]
+    [{} args]))
+
+(defn- shell-command
+  "Builds a shell string from opts {:dir :env} and an argv seq."
+  [opts argv]
+  (doseq [k (keys opts)]
+    (when-not (contains? #{:dir :env} k)
+      (throw (ex-info (str "cosmo.sh: unknown option " k)
+                      {:option k :opts opts}))))
+  (when (empty? argv)
+    (throw (ex-info "cosmo.sh: empty command" {:opts opts})))
+  (let [env-prefix (apply str
+                          (for [[k v] (:env opts)
+                                :let [name (if (keyword? k) (name k) (str k))]]
+                            (do (when-not (re-matches #"[A-Za-z_][A-Za-z0-9_]*" name)
+                                  (throw (ex-info (str "cosmo.sh: bad env var name " name)
+                                                  {:name name})))
+                                (str name "=" (sh-quote v) " "))))
+        cmd (str env-prefix (str/join " " (map sh-quote argv)))]
+    (if-let [dir (:dir opts)]
+      (str "cd " (sh-quote dir) " && " cmd)
+      cmd)))
+
+;; ---------- running commands ----------
+
+(defn- system-exit [cmd]
+  (int (cpp/cosmo_wexitstatus (int (cpp/cosmo_system (str cmd))))))
+
+(defn run-shell!
+  "Runs a raw shell string with inherited stdio. Returns 0 on success;
+   throws ex-info {:cmd <string> :exit <n>} on nonzero exit."
+  [cmd]
+  (let [exit (system-exit cmd)]
+    (when-not (zero? exit)
+      (throw (ex-info (str "Command failed (exit " exit "): " cmd)
+                      {:cmd (str cmd) :exit exit})))
+    exit))
+
+(defn run!
+  "Runs argv (variadic, each argument sh-quoted) with inherited stdio.
+   Optional leading opts map: {:dir <cwd> :env {<name> <value>}}.
+   Returns 0 on success; throws ex-info {:cmd <argv> :shell <string>
+   :exit <n>} on nonzero exit."
+  [& args]
+  (let [[opts argv] (split-opts args)
+        cmd (shell-command opts argv)
+        exit (system-exit cmd)]
+    (when-not (zero? exit)
+      (throw (ex-info (str "Command failed (exit " exit "): " cmd)
+                      {:cmd (vec argv) :shell cmd :exit exit})))
+    exit))
+
+(defn capture-shell
+  "Runs a raw shell string, capturing stdout (stderr inherited).
+   Returns {:exit <n> :out <string>}; never throws on nonzero exit.
+   :exit is -1 when the shell could not be started or was signaled."
+  [cmd]
+  (let [out (cpp/cosmo_capture (str cmd))]
+    {:exit (int (cpp/cosmo_capture_exit)) :out (str out)}))
+
+(defn capture
+  "Like capture-shell, but takes argv (variadic, sh-quoted) with an
+   optional leading opts map {:dir <cwd> :env {<name> <value>}}."
+  [& args]
+  (let [[opts argv] (split-opts args)]
+    (capture-shell (shell-command opts argv))))
+
+(defn which
+  "Path of an executable on PATH (via command -v), or nil."
+  [name]
+  (let [{:keys [exit out]} (capture-shell (str "command -v -- " (sh-quote name)))
+        path (str/trim out)]
+    (when (and (zero? exit) (not (str/blank? path)))
+      path)))
+
+;; ---------- filesystem ----------
+
+(defn exists?
+  "True when path exists (file, directory, or other)."
+  [p]
+  (boolean (cpp/cosmo_fs_exists (str p))))
+
+(defn dir?
+  "True when path is a directory."
+  [p]
+  (boolean (cpp/cosmo_fs_is_dir (str p))))
+
+(defn file?
+  "True when path is a regular file."
+  [p]
+  (boolean (cpp/cosmo_fs_is_file (str p))))
+
+(defn mkdirs
+  "Creates path and any missing parents; no-op when already a directory.
+   Returns path as a string; throws ex-info on failure."
+  [p]
+  (when-not (cpp/cosmo_fs_mkdirs (str p))
+    (throw (ex-info (str "Cannot create directories: " p) {:path (str p)})))
+  (str p))
+
+(defn- mkdirs-parent! [p]
+  (let [parent (str (cpp/cosmo_fs_parent (str p)))]
+    (when-not (str/blank? parent)
+      (mkdirs parent))))
+
+(defn delete-tree
+  "Recursively deletes path; no-op when missing.
+   Returns the number of entries removed (0 when missing)."
+  [p]
+  (if-not (exists? p)
+    0
+    (let [n (long (cpp/cosmo_fs_remove_all (str p)))]
+      (when (neg? n)
+        (throw (ex-info (str "Cannot delete: " p) {:path (str p)})))
+      n)))
+
+(defn copy-file
+  "Copies file src to dest, creating dest's parent directories and
+   overwriting an existing dest file. Returns dest as a string."
+  [src dest]
+  (when-not (file? src)
+    (throw (ex-info (str "copy-file: not a file: " src)
+                    {:src (str src) :dest (str dest)})))
+  (mkdirs-parent! dest)
+  (when (exists? dest)
+    (when-not (cpp/cosmo_fs_remove (str dest))
+      (throw (ex-info (str "copy-file: cannot replace existing dest: " dest)
+                      {:src (str src) :dest (str dest)}))))
+  (when-not (cpp/cosmo_fs_copy_file (str src) (str dest))
+    (throw (ex-info (str "copy-file failed: " src " -> " dest)
+                    {:src (str src) :dest (str dest)})))
+  (str dest))
+
+(defn list-dir
+  "Sorted vector of entry names (not paths) in directory p.
+   Throws ex-info when p is not a directory. Names containing newlines
+   are not supported."
+  [p]
+  (when-not (dir? p)
+    (throw (ex-info (str "list-dir: not a directory: " p) {:path (str p)})))
+  (let [raw (cpp/cosmo_list_dir (str p))]
+    (if (str/blank? raw)
+      []
+      (vec (str/split-lines raw)))))
+
+(defn file-size
+  "Size of file p in bytes. Throws ex-info when p cannot be stat'ed."
+  [p]
+  (let [n (long (cpp/cosmo_fs_file_size (str p)))]
+    (when (neg? n)
+      (throw (ex-info (str "file-size: cannot stat: " p) {:path (str p)})))
+    n))
+
+(defn canonical
+  "Canonical absolute path of p (symlinks resolved).
+   Throws ex-info when p does not exist."
+  [p]
+  (let [c (str (cpp/cosmo_fs_canonical (str p)))]
+    (when (str/blank? c)
+      (throw (ex-info (str "canonical: no such path: " p) {:path (str p)})))
+    c))
+
+(defn temp-dir
+  "Creates a fresh unique directory under the system temp directory
+   (prefix defaults to \"cosmo-\") and returns its path.
+   Caller deletes it (delete-tree) when done."
+  ([] (temp-dir "cosmo-"))
+  ([prefix]
+   (let [base (str (cpp/cosmo_fs_temp_base))
+         made (str (cpp/cosmo_mkdtemp (str base "/" prefix)))]
+     (when (str/blank? made)
+       (throw (ex-info (str "temp-dir: mkdtemp failed under " base)
+                       {:base base :prefix (str prefix)})))
+     made)))
+
+;; ---------- hashing and downloads ----------
+
+(defn sha256-file
+  "Lowercase hex SHA-256 of file p, via sha256sum or shasum -a 256."
+  [p]
+  (when-not (file? p)
+    (throw (ex-info (str "sha256-file: not a file: " p) {:path (str p)})))
+  (let [cmd (cond
+              (which "sha256sum") ["sha256sum" (str p)]
+              (which "shasum") ["shasum" "-a" "256" (str p)]
+              :else (throw (ex-info "sha256-file: neither sha256sum nor shasum on PATH"
+                                    {:path (str p)})))
+        {:keys [exit out]} (apply capture cmd)
+        digest (first (str/split (str/trim out) #"\s+"))]
+    (when-not (and (zero? exit)
+                   digest
+                   (re-matches #"[0-9a-fA-F]{64}" digest))
+      (throw (ex-info (str "sha256-file failed for " p)
+                      {:path (str p) :exit exit :out out})))
+    (str/lower-case digest)))
+
+(defn download!
+  "Downloads url to dest with curl -fsSL --retry 3, creating dest's
+   parent directories. Inherited stdio, so curl errors are visible.
+   Returns dest as a string. No checksum verification; see sha256-file."
+  [url dest]
+  (mkdirs-parent! dest)
+  (run! "curl" "-fsSL" "--retry" "3" "-o" (str dest) (str url))
+  (str dest))

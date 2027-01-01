@@ -1,0 +1,474 @@
+(ns cosmo.cache
+  "Imperative shell for verified shared cache, safe tar extraction,
+   staging downloads, and per-artifact locking.
+   Prebuilt-kit cache on host jank:
+   paths are strings instead of java.io.File, downloads go through
+   cosmo.sh/download! (curl), hashing through cosmo.sh/sha256-file,
+   the per-artifact FileChannel lock is a mkdir lock directory, and
+   atomic publish is a same-filesystem mv (rename)."
+  (:require [clojure.data.json :as json]
+            [clojure.string :as str]
+            [cosmo.sh :as sh]))
+
+;; ---------- path helpers (strings, \"/\"-separated) ----------
+
+(defn- join-path
+  "Joins path segments with \"/\". An absolute segment replaces what came
+   before it (Path.resolve semantics); empty segments are skipped."
+  [base & parts]
+  (reduce (fn [acc part]
+            (let [part (str part)]
+              (cond
+                (str/blank? part) acc
+                (str/starts-with? part "/") part
+                (str/blank? acc) part
+                (str/ends-with? acc "/") (str acc part)
+                :else (str acc "/" part))))
+          (str base)
+          parts))
+
+(defn- parent-dir
+  "Parent of path as a string: \"a/b\" -> \"a\", \"a\" -> \".\", \"/a\" -> \"/\"."
+  [path]
+  (let [p (str/replace (str path) #"/+$" "")
+        idx (str/last-index-of p "/")]
+    (cond
+      (str/blank? p) "."
+      (nil? idx) "."
+      (zero? idx) "/"
+      :else (subs p 0 idx))))
+
+(def ^:private cwd-cache (atom nil))
+
+(defn- cwd []
+  (or @cwd-cache
+      (let [{:keys [exit out]} (sh/capture "pwd")
+            dir (str/trim out)]
+        (when (and (zero? exit) (not (str/blank? dir)))
+          (reset! cwd-cache dir)
+          dir))))
+
+(defn- absolute-path
+  "Absolute form of path (relative paths resolved against the cwd).
+   Like File.getAbsolutePath: no symlink resolution, no normalization
+   of \".\" or \"..\" segments."
+  [path]
+  (let [p (str path)]
+    (if (str/starts-with? p "/")
+      p
+      (join-path (or (cwd) ".") p))))
+
+(defn- capture-with-err
+  "Runs argv capturing stdout and stderr separately.
+   Returns {:exit <n> :out <string> :err <string>}; never throws on
+   nonzero exit. (cosmo.sh/capture inherits stderr instead.)"
+  [argv]
+  (let [tmp (sh/temp-dir "cosmo-capture-")
+        err-file (join-path tmp "stderr.txt")]
+    (try
+      (let [cmd (str (str/join " " (map sh/sh-quote argv))
+                     " 2>" (sh/sh-quote err-file))
+            {:keys [exit out]} (sh/capture-shell cmd)
+            err (if (sh/file? err-file) (slurp err-file) "")]
+        {:exit exit :out out :err err})
+      (finally
+        (sh/delete-tree tmp)))))
+
+(defn- mktemp-dir
+  "Creates a unique directory <parent>/<prefix>XXXXXX via mktemp -d."
+  [parent prefix]
+  (let [{:keys [exit out err]} (capture-with-err
+                                 ["mktemp" "-d" (join-path parent (str prefix "XXXXXX"))])
+        dir (str/trim out)]
+    (when-not (and (zero? exit) (not (str/blank? dir)))
+      (throw (ex-info (str "mktemp failed under " parent ": " (str/trim err))
+                      {:code :kit/temp-dir-failed :parent (str parent)})))
+    dir))
+
+;; ---------- cache location and hashing ----------
+
+(defn default-cache-dir
+  "Cache root as a path string: $CLJN_COSMO_CACHE, else
+   $XDG_CACHE_HOME/cljn-cosmo, else $HOME/.cache/cljn-cosmo."
+  []
+  (if-let [env-dir (sh/getenv "CLJN_COSMO_CACHE")]
+    env-dir
+    (let [xdg (or (sh/getenv "XDG_CACHE_HOME")
+                  (join-path (or (sh/getenv "HOME") ".") ".cache"))]
+      (join-path xdg "cljn-cosmo"))))
+
+(defn sha256-bytes
+  "Lowercase hex SHA-256 of a string's bytes. The JVM original took a
+   byte array; host jank has no byte-array type, so this takes the
+   string whose bytes should be hashed."
+  [s]
+  (when-not (string? s)
+    (throw (ex-info "sha256-bytes: expected a string" {:value (pr-str s)})))
+  (let [tmp (sh/temp-dir "cosmo-sha256-")]
+    (try
+      (let [f (join-path tmp "data")]
+        (spit f s)
+        (sh/sha256-file f))
+      (finally
+        (sh/delete-tree tmp)))))
+
+(defn sha256-file
+  "Lowercase hex SHA-256 of the file at path."
+  [path]
+  (sh/sha256-file path))
+
+(defn delete-recursively!
+  "Recursively deletes path; no-op when missing. Returns true when
+   something was deleted. Does not follow symlinks."
+  [path]
+  (boolean (pos? (sh/delete-tree path))))
+
+;; ---------- verified entries ----------
+
+(defn verified-entry?
+  "True iff dir/.verified exists, parses as JSON, and its sha256 matches
+   expected-sha; false when .verified is unreadable or mismatched;
+   nil when dir/.verified does not exist."
+  [dir expected-sha]
+  (let [vf (join-path dir ".verified")]
+    (when (sh/file? vf)
+      (try
+        (let [data (json/read-str (slurp vf) :key-fn keyword)
+              actual (if (map? data) (:sha256 data "") "")]
+          (= (str/lower-case (str actual))
+             (str/lower-case (str expected-sha))))
+        (catch cpp/std.exception _ false)
+        (catch cpp/jank.error_ref _ false)
+        (catch cpp/jank.runtime.object_ref _ false)))))
+
+(defn scan-cache
+  "Scan cache-dir/kits/<ver>/<host>-<sha>/ and return
+   {[ver host sha] absolute-dir-path} for verified entries."
+  [cache-dir]
+  (let [kits-root (join-path cache-dir "kits")]
+    (if-not (sh/dir? kits-root)
+      {}
+      (into {}
+            (for [ver-name (sh/list-dir kits-root)
+                  :let [ver-dir (join-path kits-root ver-name)]
+                  :when (sh/dir? ver-dir)
+                  entry-name (sh/list-dir ver-dir)
+                  :let [entry-dir (join-path ver-dir entry-name)
+                        vf (join-path entry-dir ".verified")]
+                  :when (and (sh/dir? entry-dir) (sh/file? vf))
+                  :let [data (try (json/read-str (slurp vf) :key-fn keyword)
+                                  (catch cpp/std.exception _ nil)
+                                  (catch cpp/jank.error_ref _ nil)
+                                  (catch cpp/jank.runtime.object_ref _ nil))
+                        ver (when (map? data) (:kit_version data))
+                        host (when (map? data) (:host data))
+                        sha (when (and (map? data) (some? (:sha256 data)))
+                              (str/lower-case (str (:sha256 data))))]
+                  :when (and ver host sha (= ver ver-name))]
+              [[ver host sha] (absolute-path entry-dir)])))))
+
+;; ---------- safe tar extraction ----------
+
+(defn- normalize-segments
+  "Normalizes path segments, resolving \".\" and \"..\". Returns the
+   segment vector, or nil when \"..\" would escape above the root."
+  [segments]
+  (reduce (fn [acc seg]
+            (cond
+              (or (= seg "") (= seg ".")) acc
+              (= seg "..") (if (seq acc) (pop acc) (reduced nil))
+              :else (conj acc seg)))
+          []
+          segments))
+
+(defn- check-tar-safety!
+  "Inspect tarball listing before extraction:
+  - reject absolute paths and '..' traversal
+  - reject device nodes (c, b) and FIFOs (p)
+  - reject symlinks/hardlinks whose resolved target escapes extraction root."
+  [archive]
+  (let [{:keys [exit out err]} (capture-with-err ["tar" "-tvzf" (absolute-path archive)])]
+    (when-not (zero? exit)
+      (throw (ex-info (str "Failed to inspect archive " archive ": " (str/trim err))
+                      {:code :kit/corrupt-archive})))
+    (doseq [line (str/split-lines out)
+            :when (not (str/blank? line))]
+      (let [mode-char (first line)]
+        (when (#{\c \b \p} mode-char)
+          (throw (ex-info (str "Refusing unsafe special node in archive: " line)
+                          {:code :kit/unsafe-archive})))
+        ;; Standard tar -tvzf format: mode owner/group size date time name [-> target | link to target]
+        (let [parts (str/split line #"\s+" 6)
+              name-field (nth parts 5 "")
+              [entry-name link-target]
+              (cond
+                (= mode-char \l)
+                (let [[n t] (str/split name-field #" -> " 2)] [n t])
+                (= mode-char \h)
+                (let [[n t] (str/split name-field #" link to " 2)] [n t])
+                :else [name-field nil])]
+          (when (or (str/starts-with? entry-name "/")
+                    (some #(= % "..") (str/split entry-name #"/")))
+            (throw (ex-info (str "Refusing unsafe path in archive: " entry-name)
+                            {:code :kit/unsafe-archive})))
+          (when link-target
+            (when (str/starts-with? link-target "/")
+              (throw (ex-info (str "Refusing absolute link target in archive: " entry-name " -> " link-target)
+                              {:code :kit/unsafe-archive})))
+            (let [entry-segments (normalize-segments (str/split entry-name #"/"))
+                  parent-segments (when (seq entry-segments) (pop entry-segments))
+                  resolved (when entry-segments
+                             (normalize-segments
+                               (into (vec parent-segments)
+                                     (str/split link-target #"/"))))]
+              (when-not resolved
+                (throw (ex-info (str "Refusing escaping link in archive: " entry-name " -> " link-target)
+                                {:code :kit/unsafe-archive}))))))))))
+
+(defn- strip-setid-bits!
+  "Clears setuid/setgid bits on every non-symlink entry under dir.
+   chmod ug-s is a mode no-op where the bits are already clear (it
+   does update ctime); the resulting modes match the JVM original,
+   which only touched entries that had the bits set."
+  [dir]
+  (sh/run! "find" (str dir) "!" "-type" "l" "-exec" "chmod" "ug-s" "{}" "+"))
+
+(defn safe-extract-tar!
+  "Verify tarball entries for path traversal / escaping links / special nodes,
+  extract into dest-dir, and strip setuid/setgid bits. Returns dest-dir."
+  [archive dest-dir]
+  (check-tar-safety! archive)
+  (sh/mkdirs dest-dir)
+  (let [{:keys [exit err]} (capture-with-err
+                             ["tar" "-xzf" (absolute-path archive)
+                              "-C" (absolute-path dest-dir)
+                              "--no-same-owner" "--no-same-permissions"])]
+    (when-not (zero? exit)
+      (throw (ex-info (str "Failed to extract archive: " (str/trim err))
+                      {:code :kit/extract-failed}))))
+  (strip-setid-bits! dest-dir)
+  (str dest-dir))
+
+;; ---------- downloads and release manifest ----------
+
+(defn- percent-decode
+  "Decodes %XX escapes in a file: URL path. Invalid escapes pass through."
+  [s]
+  (let [hex-digit (fn [c]
+                    (cond
+                      (<= (int \0) (int c) (int \9)) (- (int c) (int \0))
+                      (<= (int \a) (int c) (int \f)) (+ 10 (- (int c) (int \a)))
+                      (<= (int \A) (int c) (int \F)) (+ 10 (- (int c) (int \A)))
+                      :else nil))]
+    (loop [chars (seq s)
+           out []]
+      (if-not chars
+        (apply str out)
+        (let [[c1 c2 c3] chars
+              hi (when (and (= c1 \%) c2) (hex-digit c2))
+              lo (when (and (= c1 \%) c3) (hex-digit c3))]
+          (if (and (some? hi) (some? lo))
+            (recur (nthnext chars 3) (conj out (char (+ (* 16 hi) lo))))
+            (recur (next chars) (conj out c1))))))))
+
+(defn- file-url->path
+  "Local path for a file: URL: file:///abs, file:/abs, file://host/abs
+   (host dropped), and file:relative forms."
+  [url]
+  (let [rest-path (subs url 5)]
+    (percent-decode
+      (if (str/starts-with? rest-path "//")
+        (let [after-slashes (subs rest-path 2)
+              slash-idx (str/index-of after-slashes "/")]
+          (if slash-idx
+            (subs after-slashes slash-idx)
+            after-slashes))
+        rest-path))))
+
+(defn download-to-file!
+  "Download http(s):// or file:// URL (or local path) to dest-file.
+   HTTP goes through curl (cosmo.sh/download!); failures throw ex-info
+   {:code :kit/download-failed :url ...} without an HTTP :status,
+   which curl does not report on this path. Returns dest-file."
+  [url dest-file]
+  (let [url (str url)
+        dest (str dest-file)]
+    (sh/mkdirs (parent-dir dest))
+    (cond
+      (or (str/starts-with? url "http://") (str/starts-with? url "https://"))
+      (try
+        (sh/download! url dest)
+        (catch cpp/jank.runtime.object_ref e
+          (throw (ex-info (str "Download failed fetching " url
+                               (when-let [msg (ex-message e)] (str ": " msg)))
+                          {:code :kit/download-failed :url url}))))
+
+      (str/starts-with? url "file:")
+      (sh/copy-file (file-url->path url) dest)
+
+      :else
+      (sh/copy-file url dest))
+    dest))
+
+(defn load-release-manifest
+  "Load kit-release.json from local path or URL; optionally verify
+   expected SHA-256. Host keys are normalized to strings."
+  [source expected-sha256]
+  (let [tmp-dir (sh/temp-dir "cljn-cosmo-manifest-")
+        tmp (join-path tmp-dir "kit-release.json")]
+    (try
+      (download-to-file! source tmp)
+      (when (and expected-sha256 (not (str/blank? expected-sha256)))
+        (let [actual (sha256-file tmp)]
+          (when-not (= (str/lower-case actual) (str/lower-case expected-sha256))
+            (throw (ex-info (str "Release manifest SHA-256 mismatch: expected "
+                                 expected-sha256 ", got " actual)
+                            {:code :kit/checksum-mismatch
+                             :expected expected-sha256
+                             :actual actual})))))
+      (let [parsed (json/read-str (slurp tmp) :key-fn keyword)]
+        (if (and (map? parsed) (map? (:hosts parsed)))
+          (update parsed :hosts #(into {} (map (fn [[k v]] [(name k) v]) %)))
+          parsed))
+      (finally
+        (sh/delete-tree tmp-dir)))))
+
+;; ---------- per-artifact mkdir lock ----------
+
+(def ^:private lock-stale-minutes
+  "A lock directory older than this is treated as abandoned by a crashed
+   holder and broken. The critical section is renames plus a small file
+   write, so a live holder never approaches this age. (The JVM original
+   used an OS file lock, released automatically on process death; a
+   mkdir lock has no such release, hence the stale break.)"
+  10)
+
+(defn- stale-lock? [lock-dir]
+  (let [{:keys [exit out]} (sh/capture "find" lock-dir "-maxdepth" "0"
+                                       "-mmin" (str "+" lock-stale-minutes))]
+    (and (zero? exit) (not (str/blank? out)))))
+
+(defn- acquire-lock!
+  "Spins until the lock directory is created (mkdir is atomic), breaking
+   locks older than lock-stale-minutes. Throws ex-info when mkdir keeps
+   failing for a reason other than an existing lock directory."
+  [lock-dir]
+  (loop [attempts 0
+         missing 0]
+    (let [{:keys [exit]} (sh/capture-shell
+                           (str "mkdir " (sh/sh-quote lock-dir) " 2>/dev/null"))]
+      (cond
+        (zero? exit)
+        lock-dir
+
+        (not (sh/dir? lock-dir))
+        (if (>= missing 10)
+          (throw (ex-info (str "Cannot acquire cache lock: " lock-dir)
+                          {:code :kit/lock-failed :lock-dir lock-dir}))
+          (do (sh/capture "sleep" "0.1")
+              (recur (inc attempts) (inc missing))))
+
+        (and (zero? (mod attempts 50))
+             (stale-lock? lock-dir))
+        (do (sh/delete-tree lock-dir)
+            (recur (inc attempts) 0))
+
+        :else
+        (do (sh/capture "sleep" "0.1")
+            (recur (inc attempts) 0))))))
+
+(defn- with-mkdir-lock [lock-dir f]
+  (acquire-lock! lock-dir)
+  (try
+    (f)
+    (finally
+      (sh/delete-tree lock-dir))))
+
+;; ---------- install, list, prune ----------
+
+(defn target-dir-for
+  "Cache entry directory for an artifact, as a path string."
+  [cache-dir kit-version host sha256]
+  (join-path cache-dir "kits" kit-version
+             (str host "-" (subs (str/lower-case (str sha256)) 0 12))))
+
+(defn install-artifact-atomically!
+  "Download to private staging dir, verify SHA-256, safe-extract, acquire
+  narrow per-artifact mkdir lock, double-check .verified, clean any
+  unverified leftover dir, and mv (rename) into cache. Returns the
+  absolute installed path."
+  [cache-dir {:keys [kit-version host url sha256]}]
+  (let [expected-sha (str/lower-case (str sha256))
+        target-dir (target-dir-for cache-dir kit-version host expected-sha)
+        locks-dir (join-path cache-dir "locks")
+        staging-root (join-path cache-dir "staging")]
+    (sh/mkdirs locks-dir)
+    (sh/mkdirs staging-root)
+    (sh/mkdirs (parent-dir target-dir))
+    (let [stage-dir (mktemp-dir staging-root "stage-")]
+      (try
+        (let [archive (join-path stage-dir "kit.tar.gz")
+              unpacked (join-path stage-dir "unpacked")]
+          (download-to-file! url archive)
+          (let [actual-sha (sha256-file archive)]
+            (when-not (= actual-sha expected-sha)
+              (throw (ex-info (str "Artifact SHA-256 mismatch for " url
+                                   ": expected " expected-sha ", got " actual-sha)
+                              {:code :kit/checksum-mismatch
+                               :expected expected-sha
+                               :actual actual-sha}))))
+          (safe-extract-tar! archive unpacked)
+          ;; Flatten single top-level kit/ directory if present.
+          (let [top-kit (join-path unpacked "kit")
+                install-src (if (sh/dir? top-kit) top-kit unpacked)
+                lock-dir (join-path locks-dir (str expected-sha ".lockdir"))]
+            (with-mkdir-lock lock-dir
+              (fn []
+                (if (verified-entry? target-dir expected-sha)
+                  (absolute-path target-dir)
+                  (let [sibling-tmp (mktemp-dir (parent-dir target-dir) ".installing-")]
+                    (try
+                      ;; Move install-src into sibling-tmp so final move is
+                      ;; a same-filesystem rename.
+                      (sh/delete-tree sibling-tmp)
+                      (sh/run! "mv" install-src sibling-tmp)
+                      ;; Write .verified inside sibling-tmp before publishing.
+                      ;; (spit silently no-ops if the parent is missing;
+                      ;; sibling-tmp exists, having just been moved in.)
+                      (spit (join-path sibling-tmp ".verified")
+                            (json/write-str {:kit_version kit-version
+                                             :host host
+                                             :sha256 expected-sha
+                                             :url url}))
+                      ;; Clean any unverified leftover target-dir
+                      ;; (avoids ENOTEMPTY on POSIX rename).
+                      (when (sh/exists? target-dir)
+                        (let [stale (mktemp-dir (parent-dir target-dir) ".stale-")]
+                          (sh/delete-tree stale)
+                          (sh/run! "mv" target-dir stale)
+                          (sh/delete-tree stale)))
+                      (sh/run! "mv" sibling-tmp target-dir)
+                      (absolute-path target-dir)
+                      (finally
+                        (when (sh/exists? sibling-tmp)
+                          (sh/delete-tree sibling-tmp))))))))))
+        (finally
+          (sh/delete-tree stage-dir))))))
+
+(defn list-cache
+  "Verified cache entries as a seq of [[ver host sha] path], sorted by
+   version then host."
+  [cache-dir]
+  (sort-by (juxt first second) (scan-cache cache-dir)))
+
+(defn prune-cache!
+  "Remove cached kit entries except those whose version is in
+   keep-versions. Returns a vector of removed paths."
+  [cache-dir keep-versions]
+  (let [keep-set (set keep-versions)
+        removed (atom [])]
+    (doseq [[[ver _host _sha] path] (scan-cache cache-dir)]
+      (when-not (contains? keep-set ver)
+        (delete-recursively! path)
+        (swap! removed conj path)))
+    @removed))

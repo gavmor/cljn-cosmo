@@ -1,6 +1,6 @@
 (ns kit.transport-sm
   "Pure effect-returning HTTP slot state machine + generic UI status projections.
-   Zero atoms, zero sockets, zero disk I/O — 100% deterministically unit-testable.
+   Zero atoms, zero sockets, zero disk I/O -- 100% deterministically unit-testable.
    Handles slot supersede/cancel, ETag If-None-Match / 304 Not Modified cache reuse,
    :optional-404? non-error absence, offline sample fallback, and secret-scrubbed
    error diagnostics."

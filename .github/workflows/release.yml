@@ -23,7 +23,6 @@ env:
   SEQUENTIAL: "1"
   JOBS: "4"
   JANK_COSMO_OPT: "-Os"
-  MISE_DISABLE_TOOLS: "leiningen"
 
 jobs:
   prepare:
@@ -37,26 +36,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libstdc++-14-dev gcc-14 g++-14 libxml2
 
-      - name: Install Leiningen 2.11.2 (GitHub mirror)
-        run: |
-          mkdir -p "$HOME/.lein/self-installs"
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/technomancy/leiningen/2.11.2/bin/lein -o /tmp/lein
-          sudo install -m 0755 /tmp/lein /usr/local/bin/lein
-          curl -fsSL --retry 3 https://github.com/technomancy/leiningen/releases/download/2.11.2/leiningen-2.11.2-standalone.jar \
-            -o "$HOME/.lein/self-installs/leiningen-2.11.2-standalone.jar"
-
-      - name: Install mise + pinned toolchain (cmake, ninja, java, cosmocc)
+      - name: Install mise + pinned toolchain (cmake, ninja, cosmocc)
         uses: jdx/mise-action@v2
         with:
           install: true
           cache: true
           cache_key_prefix: mise-v1
-
-      - name: Test & install lein-cosmo plugin
-        working-directory: lein-cosmo
-        run: |
-          mise exec -- lein test
-          mise exec -- lein install
 
       - name: Cache sysroot, vendor, host jank
         uses: actions/cache@v4
@@ -65,10 +50,10 @@ jobs:
             .cosmo-sysroot
             vendor
             .toolchain/host-jank
-          key: sysroot-v4-${{ hashFiles('mise.toml', 'lein-cosmo/src/leiningen/cosmo/fetch.clj', 'lein-cosmo/src/leiningen/cosmo/sysroot.clj') }}
+          key: sysroot-v5-${{ hashFiles('mise.toml', 'tools/cosmo/fetch.jank', 'tools/cosmo/sysroot.jank') }}
 
       - name: Fetch host jank, vendor, GUI, net, and json deps
-        run: mise exec -- lein cosmo fetch all
+        run: ./bin/cosmo fetch all
 
       - name: C++ bridge tests
         run: |
@@ -89,11 +74,11 @@ jobs:
             test/test_imwindow_bridge.cpp -o /tmp/test_imwindow_bridge
           /tmp/test_imwindow_bridge
 
-      - name: Kit jank test suite (lein test)
-        run: mise exec -- lein test
+      - name: Kit + cosmo CLI jank test suites (bin/cosmo test)
+        run: ./bin/cosmo test
 
       - name: Build sysroot
-        run: mise exec -- lein cosmo sysroot all
+        run: ./bin/cosmo sysroot all
 
       - name: Package prebuilt kit artifact (linux-x86_64)
         run: |
@@ -104,7 +89,7 @@ jobs:
             rel_tag="main-${GITHUB_SHA::7}"
           fi
           base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${rel_tag}"
-          mise exec -- lein cosmo package \
+          ./bin/cosmo package \
             --kit-root "$PWD" \
             --out-dir "$PWD/target/kit-dist" \
             --version "$kit_ver" \
@@ -153,24 +138,12 @@ jobs:
           fi
           sudo apt-get install -y -qq $pkgs
 
-      - name: Install Leiningen 2.11.2 (GitHub mirror)
-        run: |
-          mkdir -p "$HOME/.lein/self-installs"
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/technomancy/leiningen/2.11.2/bin/lein -o /tmp/lein
-          sudo install -m 0755 /tmp/lein /usr/local/bin/lein
-          curl -fsSL --retry 3 https://github.com/technomancy/leiningen/releases/download/2.11.2/leiningen-2.11.2-standalone.jar \
-            -o "$HOME/.lein/self-installs/leiningen-2.11.2-standalone.jar"
-
-      - name: Install mise + pinned toolchain (cmake, ninja, java, cosmocc)
+      - name: Install mise + pinned toolchain (cmake, ninja, cosmocc)
         uses: jdx/mise-action@v2
         with:
           install: true
           cache: true
           cache_key_prefix: mise-v1
-
-      - name: Install lein-cosmo plugin
-        working-directory: lein-cosmo
-        run: mise exec -- lein install
 
       - name: Restore sysroot, vendor, host jank cache
         uses: actions/cache/restore@v4
@@ -179,13 +152,13 @@ jobs:
             .cosmo-sysroot
             vendor
             .toolchain/host-jank
-          key: sysroot-v4-${{ hashFiles('mise.toml', 'lein-cosmo/src/leiningen/cosmo/fetch.clj', 'lein-cosmo/src/leiningen/cosmo/sysroot.clj') }}
+          key: sysroot-v5-${{ hashFiles('mise.toml', 'tools/cosmo/fetch.jank', 'tools/cosmo/sysroot.jank') }}
 
       - name: Build & smoke portable-app.com (offline, zero :net/http)
         if: matrix.name == 'portable-app'
         run: |
-          mise exec -- lein cosmo emit portable-app.core --source-paths examples
-          mise exec -- lein cosmo build-console portable-app.core
+          ./bin/cosmo emit portable-app.core --source-paths examples
+          ./bin/cosmo build-console portable-app.core
           ./target/portable-app.com CI | tee /tmp/portable.out
           grep -q "Hello from portable jank on CI!" /tmp/portable.out
           grep -q "2 + 40 = 42" /tmp/portable.out
@@ -196,8 +169,8 @@ jobs:
       - name: Build & smoke net-probe.com (opt-in :net/http)
         if: matrix.name == 'net-probe'
         run: |
-          mise exec -- lein cosmo emit net-probe.core --source-paths examples --gen-dir "$PWD/target/gen-net"
-          mise exec -- lein cosmo build-console net-probe.core \
+          ./bin/cosmo emit net-probe.core --source-paths examples --gen-dir "$PWD/target/gen-net"
+          ./bin/cosmo build-console net-probe.core \
             --gen-dir "$PWD/target/gen-net" \
             --build-dir "$PWD/target/net-obj" \
             --out-bin "$PWD/target/net-probe.com" \
@@ -208,8 +181,8 @@ jobs:
       - name: Build & smoke jank-implot.com
         if: matrix.name == 'jank-implot'
         run: |
-          mise exec -- lein cosmo emit app.core --source-paths examples --gen-dir "$PWD/target/gen-gui"
-          mise exec -- lein cosmo build-gui app.core \
+          ./bin/cosmo emit app.core --source-paths examples --gen-dir "$PWD/target/gen-gui"
+          ./bin/cosmo build-gui app.core \
             --gen-dir "$PWD/target/gen-gui" \
             --build-dir "$PWD/target/gui-obj" \
             --out-bin "$PWD/target/jank-implot.com"
@@ -222,8 +195,8 @@ jobs:
       - name: Build & smoke jank-implot-td.com (:ui/test-driver + :ui/file-dialog clean GUI build)
         if: matrix.name == 'jank-implot-td'
         run: |
-          mise exec -- lein cosmo emit app.core --source-paths examples --gen-dir "$PWD/target/gen-gui"
-          mise exec -- lein cosmo build-gui app.core \
+          ./bin/cosmo emit app.core --source-paths examples --gen-dir "$PWD/target/gen-gui"
+          ./bin/cosmo build-gui app.core \
             --gen-dir "$PWD/target/gen-gui" \
             --build-dir "$PWD/target/gui-td-obj" \
             --out-bin "$PWD/target/jank-implot-td.com" \
@@ -235,9 +208,9 @@ jobs:
       - name: Build & run Dear ImGui Test Engine acceptance suite (jank-implot-te.com)
         if: matrix.name == 'jank-implot-te'
         run: |
-          mise exec -- lein cosmo fetch test-engine
-          mise exec -- lein cosmo emit app.core --source-paths examples --gen-dir "$PWD/target/gen-gui"
-          KIT_ARCH=x86_64 mise exec -- lein cosmo build-gui app.core \
+          ./bin/cosmo fetch test-engine
+          ./bin/cosmo emit app.core --source-paths examples --gen-dir "$PWD/target/gen-gui"
+          KIT_ARCH=x86_64 ./bin/cosmo build-gui app.core \
             --gen-dir "$PWD/target/gen-gui" \
             --build-dir "$PWD/target/gui-te-obj" \
             --out-bin "$PWD/target/jank-implot-te.com" \

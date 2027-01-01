@@ -1,0 +1,539 @@
+(ns cosmo.main
+  "cosmo CLI entrypoint (host jank; launched by bin/cosmo).
+   Dispatches the kit subcommands with paths as strings.
+
+   This CLI reads app.edn in the app directory, else parses the
+   defproject form in
+   project.clj (read-string, *read-eval* false) and extracts its :cosmo
+   map and :version. Kit root resolution: --kit-root, else $KIT_ROOT
+   (set by bin/cosmo to its own location), else the current directory.
+   App directory defaults to the current directory.
+
+   Subcommands include test (kit suite plus
+   tools/cosmo tests via kit.test-runner subprocesses) and repl."
+  (:require [clojure.string :as str]
+            [cosmo.build :as build]
+            [cosmo.cache :as cache]
+            [cosmo.fetch :as fetch]
+            [cosmo.package :as pkg]
+            [cosmo.plan :as plan]
+            [cosmo.sh :as sh]
+            [cosmo.sysroot :as sysroot]
+            [cosmo.ui-facade :as ui-facade]))
+
+;; ---------- path helpers (strings, "/"-separated) ----------
+
+(defn- join-path
+  "Joins path segments with \"/\". An absolute segment replaces what came
+   before it; empty segments are skipped."
+  [base & parts]
+  (reduce (fn [acc part]
+            (let [part (str part)]
+              (cond
+                (str/blank? part) acc
+                (str/starts-with? part "/") part
+                (str/blank? acc) part
+                (str/ends-with? acc "/") (str acc part)
+                :else (str acc "/" part))))
+          (str base)
+          parts))
+
+(defn- parent-dir [path]
+  (let [p (str/replace (str path) #"/+$" "")
+        idx (str/last-index-of p "/")]
+    (cond
+      (nil? idx) "."
+      (zero? idx) "/"
+      :else (subs p 0 idx))))
+
+(defn- canonical-or-self [path]
+  (if (sh/exists? path)
+    (sh/canonical path)
+    (str path)))
+
+(defn- executable? [path]
+  (zero? (:exit (sh/capture "test" "-x" (str path)))))
+
+;; ---------- option parsing and failure ----------
+
+(defn- parse-opts
+  "Simple flag parser returning {:positional [...] :opts {:flag val}}.
+   Flags in value-flags consume the next argument; other --flags are
+   boolean true. Boolean flags consume no argument."
+  [args value-flags]
+  (loop [xs (seq args) pos [] opts {}]
+    (if-let [a (first xs)]
+      (cond
+        (contains? value-flags a)
+        (recur (nnext xs) pos (assoc opts (keyword (subs a 2)) (second xs)))
+
+        (str/starts-with? a "--")
+        (recur (next xs) pos (assoc opts (keyword (subs a 2)) true))
+
+        :else
+        (recur (next xs) (conj pos a) opts))
+      {:positional pos :opts opts})))
+
+(defn- fail! [msg]
+  (sh/err! msg)
+  (sh/exit! 1))
+
+(defn- usage! []
+  (doseq [line ["Usage: cosmo <command> [args...]"
+                "Commands:"
+                "  doctor [--source-build]"
+                "  build [app-dir] [--offline] [--source-build] [--release-manifest PATH]"
+                "                  [--manifest-sha256 HEX] [--cache-dir DIR] [--host HOST]"
+                "                  [--kit-root DIR]"
+                "  cache list|prune [--keep-version VER] [--cache-dir DIR]"
+                "  check-ui-facade [app-dir] [src-dir]"
+                "  fetch [all|host-jank|vendor|gui|test-engine|net|json|image|palanteer] [--kit-root DIR]"
+                "  sysroot [all|base|net|json|runtime|patch] [--kit-root DIR]"
+                "  emit <main-ns> [--gen-dir DIR] [--app-dir DIR] [--source-paths A:B]"
+                "  build-console <entry-ns> [--gen-dir DIR] [--build-dir DIR] [--out-bin FILE] [--caps CAPS]"
+                "  build-gui <entry-ns> [--gen-dir DIR] [--build-dir DIR] [--out-bin FILE] [--caps CAPS]"
+                "  package --out-dir DIR --version VER [--host HOST] [--base-url URL] [--kit-root DIR]"
+                "  test [test-namespace ...]"
+                "  repl [jank repl args...]"]]
+    (sh/err! line))
+  (sh/exit! 1))
+
+(defn- resolve-kit-root
+  "Kit root from --kit-root, else $KIT_ROOT, else the current directory."
+  [opts]
+  (canonical-or-self (or (:kit-root opts) (sh/getenv "KIT_ROOT") ".")))
+
+;; ---------- project.clj / app manifest loading ----------
+
+(defn parse-project-clj
+  "Parse the defproject form in the project.clj at path.
+   Returns {:name <artifact name string> :version <string or nil>
+            :project <keyword map from the defproject body, with :name
+                      and :version assoc'ed>},
+   or nil when path is not a file. Throws ex-info when the file exists
+   but does not hold a readable defproject form. Only parse trusted
+   local files: this is read-string, not an EDN reader."
+  [path]
+  (when (sh/file? path)
+    (let [form (try
+                 (binding [*read-eval* false]
+                   (read-string (slurp (str path))))
+                 (catch cpp/jank.error_ref _
+                   (throw (ex-info (str "Failed to parse " path)
+                                   {:code :kit/invalid-project :path (str path)})))
+                 (catch cpp/std.exception e
+                   (throw (ex-info (str "Failed to parse " path ": " (.what e))
+                                   {:code :kit/invalid-project :path (str path)}))))]
+      (when-not (and (seq? form) (= 'defproject (first form)))
+        (throw (ex-info (str "No defproject form in " path)
+                        {:code :kit/invalid-project :path (str path)})))
+      (let [[_ proj-name version & kvs] form
+            project (try
+                      (apply hash-map kvs)
+                      (catch cpp/jank.runtime.object_ref _
+                        (throw (ex-info (str "Malformed defproject body in " path)
+                                        {:code :kit/invalid-project :path (str path)}))))
+            artifact (when (symbol? proj-name) (name proj-name))]
+        {:name artifact
+         :version (when (string? version) version)
+         :project (assoc project :name artifact :version version)}))))
+
+(defn load-app-manifest
+  "App manifest for app-dir: app.edn when present, else the :cosmo map
+   from app-dir/project.clj, else ex-info :kit/missing-manifest."
+  [app-dir]
+  (let [app-edn (join-path app-dir "app.edn")
+        project-clj (join-path app-dir "project.clj")]
+    (cond
+      (sh/file? app-edn)
+      (plan/parse-app-edn (slurp app-edn))
+
+      :else
+      (let [parsed (parse-project-clj project-clj)]
+        (if (and parsed (:cosmo (:project parsed)))
+          (plan/extract-manifest (:project parsed))
+          (throw (ex-info (str "No app.edn in " (canonical-or-self app-dir)
+                               " and no :cosmo map in project.clj")
+                          {:code :kit/missing-manifest})))))))
+
+(defn- default-release-manifest-url [kit-version]
+  (str "https://github.com/gavmor/cljn-cosmo/releases/download/v"
+       kit-version "/kit-release.json"))
+
+;; ---------- doctor ----------
+
+(defn check-host
+  "Check required host tools. Returns {:ok? bool :host str :checks [...]}
+   with {:tool :ok? :path :hint} per check.
+   The default which-fn also accepts the kit-bundled cosmocc toolchain
+   under kit-root/.toolchain/cosmocc/bin, so cosmoc++ counts even when
+   it is not on PATH."
+  [{:keys [source-build? which-fn kit-root]}]
+  (let [root (or kit-root (resolve-kit-root {}))
+        which-fn (or which-fn
+                     (fn [tool]
+                       (or (sh/which tool)
+                           (let [bundled (join-path root ".toolchain/cosmocc/bin" tool)]
+                             (when (executable? bundled) bundled)))))
+        required (cond-> [{:name "tar" :hint "Install GNU tar (apt install tar / brew install gnu-tar)."}
+                          {:name "g++" :hint "Install GCC 14 + libstdc++-14-dev (apt install g++-14 libstdc++-14-dev)."}
+                          {:name "curl" :hint "Install curl (apt install curl)."}]
+                   source-build?
+                   (into [{:name "git" :hint "Install git (apt install git)."}
+                          {:name "cmake" :hint "Install CMake >= 3.28 (mise install)."}
+                          {:name "cosmoc++" :hint "Install cosmocc 5.1.0 (mise install)."}]))
+        checks (mapv (fn [{:keys [name hint]}]
+                       (let [p (which-fn name)]
+                         {:tool name
+                          :ok? (boolean p)
+                          :path p
+                          :hint (when-not p hint)}))
+                     required)]
+    {:ok? (every? :ok? checks)
+     :host (plan/detect-host)
+     :checks checks}))
+
+(defn- cmd-doctor [args]
+  (let [{:keys [opts]} (parse-opts args #{"--kit-root"})
+        res (check-host {:source-build? (boolean (:source-build opts))
+                         :kit-root (resolve-kit-root opts)})]
+    (sh/log! (str "host: " (:host res)))
+    (doseq [{:keys [tool ok? path hint]} (:checks res)]
+      (if ok?
+        (sh/log! (str "  [ok] " tool " (" path ")"))
+        (sh/log! (str "  [missing] " tool " -- " hint))))
+    (when-not (:ok? res)
+      (fail! "Host prerequisites missing."))))
+
+;; ---------- build ----------
+
+(defn- load-release-meta
+  "Release metadata for a prebuilt build, or nil in source mode, when no
+   source is known, or when loading fails under --offline."
+  [{:keys [source-build? offline? manifest opts]}]
+  (when-not source-build?
+    (let [kit-ver (:kit/version manifest)
+          src (or (:release-manifest opts)
+                  (sh/getenv "CLJN_COSMO_RELEASE_MANIFEST")
+                  (when kit-ver (default-release-manifest-url kit-ver)))]
+      (when src
+        (let [result (try
+                       [:ok (cache/load-release-manifest src (:manifest-sha256 opts))]
+                       (catch cpp/jank.runtime.object_ref e
+                         [:error (ex-message e) (ex-data e)])
+                       (catch cpp/std.exception e
+                         [:error (.what e) nil]))]
+          (if (= :ok (first result))
+            (second result)
+            (when-not offline?
+              (throw (ex-info (or (second result) "Failed to load release manifest")
+                              (or (nth result 2) {:code :kit/missing-release-manifest}))))))))))
+
+(defn- cmd-build [args]
+  (let [{:keys [positional opts]}
+        (parse-opts args #{"--release-manifest" "--manifest-sha256" "--cache-dir" "--host" "--kit-root"})
+        app-dir (canonical-or-self (or (first positional) "."))
+        source-build? (boolean (:source-build opts))
+        offline? (boolean (:offline opts))
+        host (or (:host opts) (plan/detect-host))
+        cache-dir (or (:cache-dir opts) (cache/default-cache-dir))
+        doc (check-host {:source-build? source-build?
+                         :kit-root (resolve-kit-root opts)})]
+    (when-not (:ok? doc)
+      (doseq [{:keys [tool ok? hint]} (:checks doc) :when (not ok?)]
+        (sh/err! (str "missing " tool ": " hint)))
+      (fail! "Host prerequisites missing."))
+    (let [manifest (load-app-manifest app-dir)
+          release-meta (load-release-meta {:source-build? source-build?
+                                           :offline? offline?
+                                           :manifest manifest
+                                           :opts opts})
+          cache-entries (cache/scan-cache cache-dir)
+          p (plan/resolve-plan {:app-manifest manifest
+                                :release-meta release-meta
+                                :host host
+                                :cache-entries cache-entries
+                                :mode (if source-build? :source :prebuilt)
+                                :offline? offline?})]
+      (when-not (:ok? p)
+        (doseq [{:keys [code message hint]} (:errors p)]
+          (sh/err! (str "[" (name code) "] " message))
+          (when hint (sh/err! (str "  hint: " hint))))
+        (fail! "Build plan failed."))
+      (let [kit-root (atom (resolve-kit-root opts))]
+        (doseq [[action payload] (:actions p)]
+          (case action
+            :cache/use
+            (do
+              (sh/log! "using cached prebuilt kit:" (:path payload))
+              (reset! kit-root (:path payload)))
+
+            :artifact/download-and-install
+            (do
+              (sh/log! (str "installing prebuilt kit " (:kit-version payload)
+                            " (" (:host payload) ")..."))
+              (let [installed (cache/install-artifact-atomically! cache-dir payload)]
+                (sh/log! "installed kit at:" installed)
+                (reset! kit-root installed)))
+
+            :source/build
+            (do
+              (sh/log! "running explicit source build for kit" (:kit-version payload))
+              (fetch/fetch-all! @kit-root)
+              (sysroot/build-all! @kit-root)
+              (build/build-app! {:kit-root @kit-root :app-dir app-dir
+                                 :manifest manifest :prebuilt? false}))
+
+            :build/app
+            (build/build-app! {:kit-root @kit-root :app-dir app-dir
+                               :manifest manifest :prebuilt? true})))))))
+
+;; ---------- cache ----------
+
+(defn- cmd-cache [args]
+  (let [[sub & rest-args] args
+        {:keys [opts]} (parse-opts rest-args #{"--cache-dir" "--keep-version"})
+        cache-dir (or (:cache-dir opts) (cache/default-cache-dir))]
+    (case sub
+      "list"
+      (let [entries (cache/list-cache cache-dir)]
+        (if (empty? entries)
+          (sh/log! "cache empty:" (canonical-or-self cache-dir))
+          (doseq [[[ver host sha] path] entries]
+            (sh/log! (str ver "  " host "  " (subs sha 0 12) "  " path)))))
+
+      "prune"
+      (let [keep (when-let [k (:keep-version opts)] [k])
+            removed (cache/prune-cache! cache-dir keep)]
+        (sh/log! (str "pruned " (count removed) " cached kit(s)")))
+
+      (fail! "Usage: cosmo cache list|prune [--keep-version VER] [--cache-dir DIR]"))))
+
+;; ---------- check-ui-facade ----------
+
+(defn- cmd-check-ui-facade [args]
+  ;; Reusable workflow runs the CLI from the kit checkout, so the
+  ;; app root must be explicit or the gate scans kit src.
+  (let [[app-root src-rel]
+        (cond
+          (>= (count args) 2) [(first args) (second args)]
+          (and (= 1 (count args))
+               (sh/dir? (first args))
+               (or (sh/file? (join-path (first args) "app.edn"))
+                   (sh/file? (join-path (first args) ".ui-facade-allow"))))
+          [(first args) "src"]
+          :else ["." (or (first args) "src")])
+        {:keys [ok? violations]} (ui-facade/check-dir app-root src-rel)]
+    (if ok?
+      (sh/log! "UI facade gate: ok")
+      (do
+        (doseq [{:keys [rule file line text]} violations]
+          (sh/log! (str "UI facade gate [" (name rule) "] " file ":" line ": " text)))
+        (fail! "UI facade gate failed.")))))
+
+;; ---------- fetch / sysroot ----------
+
+(defn- cmd-fetch [args]
+  (let [{:keys [positional opts]} (parse-opts args #{"--kit-root"})
+        root (resolve-kit-root opts)
+        what (or (first positional) "all")]
+    (case what
+      "all" (fetch/fetch-all! root)
+      "host-jank" (fetch/fetch-host-jank! root)
+      "vendor" (fetch/fetch-vendor! root)
+      "gui" (fetch/fetch-gui! root)
+      "test-engine" (fetch/fetch-test-engine! root)
+      "net" (fetch/fetch-net! root)
+      "json" (fetch/fetch-json! root)
+      "image" (fetch/fetch-image! root)
+      "palanteer" (fetch/fetch-palanteer! root)
+      (fail! (str "Unknown fetch target: " what)))))
+
+(defn- cmd-sysroot [args]
+  (let [{:keys [positional opts]} (parse-opts args #{"--kit-root"})
+        root (resolve-kit-root opts)
+        what (or (first positional) "all")]
+    (case what
+      "all" (sysroot/build-all! root)
+      "base" (sysroot/build-base-sysroot! root)
+      "net" (sysroot/build-net! root)
+      "json" (sysroot/build-json! root)
+      "patch" (sysroot/patch-vendor! (join-path root "vendor/clojurenative/compiler+runtime"))
+      "runtime" (sysroot/build-runtime! root (join-path root ".cosmo-sysroot")
+                                        (join-path root "vendor/clojurenative/compiler+runtime"))
+      (fail! (str "Unknown sysroot target: " what)))))
+
+;; ---------- emit / build-console / build-gui ----------
+
+(defn- cmd-emit [args]
+  (let [{:keys [positional opts]} (parse-opts args #{"--gen-dir" "--app-dir" "--source-paths" "--kit-root"})
+        main-ns (first positional)
+        root (resolve-kit-root opts)]
+    (when-not main-ns (fail! "Usage: cosmo emit <main-ns> [--gen-dir DIR]"))
+    (build/emit-cpp! {:kit-root root
+                      :app-dir (or (:app-dir opts) root)
+                      :main-ns main-ns
+                      :source-paths (when-let [sp (:source-paths opts)]
+                                      (str/split sp #":"))
+                      :gen-dir (or (:gen-dir opts) (sh/getenv "GEN_DIR")
+                                   (join-path root "target/gen-cpp"))})))
+
+(defn- cmd-build-single [kind args]
+  (let [{:keys [positional opts]} (parse-opts args #{"--gen-dir" "--build-dir" "--out-bin" "--caps" "--kit-root"})
+        root (resolve-kit-root opts)
+        gui? (= kind :gui)
+        entry-ns (or (first positional) (if gui? "app.core" "portable-app.core"))
+        caps-str (or (:caps opts) (sh/getenv "KIT_CAPABILITIES")
+                     (if gui? "ui/core,ui/plots,ui/nodes" ""))
+        caps (vec (remove str/blank? (str/split caps-str #",")))
+        params {:kit-root root
+                :sysroot (or (sh/getenv "SYSROOT") (join-path root ".cosmo-sysroot"))
+                :gen-dir (or (:gen-dir opts) (sh/getenv "GEN_DIR")
+                             (join-path root (if gui? "target/gen-gui" "target/gen-cpp")))
+                :build-dir (or (:build-dir opts) (sh/getenv "BUILD_DIR")
+                               (join-path root (if gui? "target/gui-obj" "target/cosmo-obj")))
+                :out-bin (or (:out-bin opts) (sh/getenv "OUT_BIN")
+                             (join-path root (if gui? "target/jank-implot.com" "target/portable-app.com")))
+                :entry-ns entry-ns
+                :capabilities caps}]
+    (if gui?
+      (build/build-gui! params)
+      (build/build-console! params))))
+
+;; ---------- package ----------
+
+(defn- cmd-package [args]
+  (let [{:keys [opts]} (parse-opts args #{"--kit-root" "--out-dir" "--version" "--host" "--base-url" "--abi"})
+        root (resolve-kit-root opts)
+        out-dir (or (:out-dir opts) (join-path root "target/kit-dist"))
+        version (or (:version opts)
+                    (:version (parse-project-clj (join-path root "project.clj")))
+                    (:version (parse-project-clj "project.clj")))
+        host (or (:host opts) (plan/detect-host))]
+    (when-not version
+      (fail! "Usage: cosmo package --version VER (no :version found in project.clj)"))
+    (let [res (pkg/package-kit! {:kit-root root
+                                 :out-dir out-dir
+                                 :version version
+                                 :host host
+                                 :base-url (:base-url opts)
+                                 :abi (or (:abi opts) "gui-bridge-v1")})]
+      (sh/log! "packaged:" (:archive res))
+      (sh/log! "manifest:" (:manifest res))
+      (sh/log! "sha256:  " (:sha256 res)))))
+
+;; ---------- host jank subprocesses (test / repl) ----------
+
+(defn- host-jank
+  "Host jank binary: $JANK_BIN, else the kit toolchain copy, else PATH."
+  [kit-root]
+  (let [env-bin (sh/getenv "JANK_BIN")
+        bundled (join-path kit-root ".toolchain/host-jank/usr/local/bin/jank")]
+    (cond
+      (and env-bin (executable? env-bin)) env-bin
+      (executable? bundled) bundled
+      :else (or (sh/which "jank")
+                (throw (ex-info (str "Host jank not found (looked at $JANK_BIN, "
+                                     bundled ", and PATH); run: cosmo fetch host-jank")
+                                {:code :kit/missing-host-jank}))))))
+
+(defn- jank-include-dir
+  "Include dir next to the jank binary (<prefix>/lib/jank/0.1/include),
+   falling back to the kit toolchain layout; nil when neither exists."
+  [kit-root jank]
+  (let [candidate (join-path (parent-dir (parent-dir jank)) "lib/jank/0.1/include")
+        fallback (join-path kit-root ".toolchain/host-jank/usr/local/lib/jank/0.1/include")]
+    (cond
+      (sh/dir? candidate) candidate
+      (sh/dir? fallback) fallback
+      :else nil)))
+
+(defn- run-inherit!
+  "Runs argv with inherited stdio; returns the exit code instead of
+   throwing, so test/repl can propagate the subprocess status."
+  [opts argv]
+  (try
+    (apply sh/run! opts argv)
+    0
+    (catch cpp/jank.runtime.object_ref e
+      (let [exit (:exit (ex-data e))]
+        (if (and (number? exit) (not (zero? exit)))
+          (int exit)
+          (throw (ex-info (or (ex-message e) "Command failed")
+                          (or (ex-data e) {}))))))))
+
+(defn- cmd-test [args]
+  (let [{:keys [positional opts]} (parse-opts args #{"--kit-root"})
+        root (resolve-kit-root opts)
+        jank (host-jank root)
+        include-dir (jank-include-dir root jank)
+        module-path (str/join ":" (map #(join-path root %)
+                                       ["src" "test" "examples" "tools"]))
+        ;; Namespace filters route by prefix: cosmo.* to the tools suite,
+        ;; everything else to the kit suite. No filters runs both whole.
+        kit-args (vec (remove #(str/starts-with? % "cosmo.") positional))
+        cosmo-args (vec (filter #(str/starts-with? % "cosmo.") positional))
+        suites (cond-> []
+                 (or (empty? positional) (seq kit-args))
+                 (conj ["kit" (join-path root "test") kit-args])
+                 (or (empty? positional) (seq cosmo-args))
+                 (conj ["cosmo" (join-path root "tools") cosmo-args]))]
+    (doseq [[label test-dir ns-args] suites]
+      (sh/log! (str "==> cosmo test: " label " suite (" test-dir ")"))
+      (let [argv (vec (concat [jank]
+                              (when include-dir ["-I" include-dir])
+                              ;; Kit namespaces include bridge headers
+                              ;; (plot_bridge.hpp et al.) from cpp/.
+                              ["-I" (join-path root "cpp")
+                               "--module-path" module-path
+                               "run-main" "kit.test-runner" "--"]
+                              ns-args))
+            exit (run-inherit! {:dir root
+                                :env {"KIT_TEST_DIR" test-dir
+                                      "KIT_ROOT" root
+                                      "JANK_BIN" jank}}
+                               argv)]
+        (when-not (zero? exit)
+          (sh/err! (str "cosmo test: " label " suite failed (exit " exit ")"))
+          (sh/exit! exit))))))
+
+(defn- cmd-repl [args]
+  (let [root (resolve-kit-root {})
+        jank (host-jank root)
+        include-dir (jank-include-dir root jank)
+        module-path (str/join ":" (map #(join-path root %)
+                                       ["tools" "src" "test" "examples"]))
+        argv (vec (concat [jank]
+                          (when include-dir ["-I" include-dir])
+                          ["-I" (join-path root "cpp")
+                           "--module-path" module-path "repl"]
+                          args))
+        exit (run-inherit! {:env {"KIT_ROOT" root "JANK_BIN" jank}} argv)]
+    (when-not (zero? exit)
+      (sh/exit! exit))))
+
+;; ---------- dispatch ----------
+
+(defn -main [& args]
+  (try
+    (let [[sub & rest-args] args]
+      (case sub
+        "doctor" (cmd-doctor rest-args)
+        "build" (cmd-build rest-args)
+        "cache" (cmd-cache rest-args)
+        "check-ui-facade" (cmd-check-ui-facade rest-args)
+        "fetch" (cmd-fetch rest-args)
+        "sysroot" (cmd-sysroot rest-args)
+        "emit" (cmd-emit rest-args)
+        "build-console" (cmd-build-single :console rest-args)
+        "build-gui" (cmd-build-single :gui rest-args)
+        "package" (cmd-package rest-args)
+        "test" (cmd-test rest-args)
+        "repl" (cmd-repl rest-args)
+        (usage!)))
+    (catch cpp/jank.runtime.object_ref e
+      (fail! (str "error: " (or (ex-message e) "command failed"))))
+    (catch cpp/jank.error_ref _
+      (fail! "error: unexpected jank error"))
+    (catch cpp/std.exception e
+      (fail! (str "error: " (.what e))))))

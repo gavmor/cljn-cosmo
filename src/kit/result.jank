@@ -6,7 +6,7 @@
       combine-valid, validate-all, decode-batch (plus partition-batch for partial recovery)
    4. Writer-style non-fatal warnings ({:value v :warnings [...]} vector monoid):
       with-warnings, warn-entry, warn, merge-warnings, wbind.
-   100% pure jank — zero C++ FFI, zero JVM interop.")
+   100% pure jank -- zero C++ FFI, zero JVM interop.")
 
 ;; ---------- 1. Core Two-Track Values & Predicates ----------
 

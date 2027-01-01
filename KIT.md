@@ -9,7 +9,7 @@ C++ entry points, and the `ui.*` bridge.
 
 ```edn
 {:app/name "rules-as-data"
- :kit/version "0.4.10"             ; the only version the app states
+ :kit/version "0.6.0"             ; the only version the app states
  :binaries
  [{:name "rules" :kind :console :entry cli.core}
   {:name "rules-sync" :kind :console :entry cli.sync
@@ -39,35 +39,25 @@ C++ entry points, and the `ui.*` bridge.
 
 ### Using the kit (prebuilt, default)
 
-Local:
+Local (all via the jank CLI at `bin/cosmo` in the kit checkout; it bootstraps the pinned host jank into `.toolchain/host-jank` when none is found, and there is no Java or Leiningen prerequisite — `mise install` provides the pinned cosmocc/cmake/ninja):
 
-- `lein cosmo doctor` — checks host prerequisites (`tar`, `g++`/libstdc++ headers, `curl`) with actionable install hints.
-- `lein cosmo build [app-dir] [--offline] [--cache-dir <dir>] [--release-manifest <path|url>] [--manifest-sha256 <hex>]` — reads `:kit/version` from `project.clj` (`:cosmo`) or `app.edn` without requiring host jank, resolves the host-specific prebuilt archive from `kit-release.json`, verifies its SHA-256, atomically installs it into the shared cache (`~/.cache/cljn-cosmo/kits/<version>/<host>-<sha>/`) under a per-artifact file lock, and builds every declared binary.
-- `lein cosmo cache list|prune` — inspects or prunes cached prebuilt kits.
-- `lein cosmo check-ui-facade [src-dir]` — runs the kit-owned UI facade gate.
-- `lein test` (via `org.jank-lang/lein-jank` in `project.clj`) — runs host-native jank tests directly.
+- `bin/cosmo doctor` — checks host prerequisites (`tar`, `g++`/libstdc++ headers, `curl`) with actionable install hints.
+- `bin/cosmo build [app-dir] [--offline] [--cache-dir <dir>] [--release-manifest <path|url>] [--manifest-sha256 <hex>]` — reads `:kit/version` from `app.edn` or `project.clj` (`:cosmo`), resolves the host-specific prebuilt archive from `kit-release.json`, verifies its SHA-256, atomically installs it into the shared cache (`~/.cache/cljn-cosmo/kits/<version>/<host>-<sha>/`) under a per-artifact file lock, and builds every declared binary.
+- `bin/cosmo cache list|prune` — inspects or prunes cached prebuilt kits.
+- `bin/cosmo check-ui-facade [app-dir] [src-dir]` — runs the kit-owned UI facade gate.
+- `bin/cosmo test [test-namespace ...]` — runs the kit and cosmo CLI host-jank test suites directly; `bin/cosmo repl` starts a host jank REPL.
 - Offline builds (`--offline`) require a warm verified cache and fail with an actionable error on cache miss; they never silently fall back to fetching sources.
 
-CI: the app's workflow calls the reusable
-`.github/workflows/build-app.yml`, which reads `:kit/version`,
-runs `bin/cljn-cosmo doctor`, caches `~/.cache/cljn-cosmo`, builds
-via `bin/cljn-cosmo build`, and uploads `target/*.com`. Pass
-`source-build: true` only when an explicit source build is needed.
-App smoke tests and releases stay in the app repo. Upgrading the kit
-is bumping `:kit/version`.
+CI: the app's workflow calls the reusable `.github/workflows/build-app.yml`, which reads `:kit/version`, checks out that kit tag, runs `kit/bin/cosmo doctor`, caches `~/.cache/cljn-cosmo`, builds via `kit/bin/cosmo build`, and uploads `target/*.com`. Pass `source-build: true` only when an explicit source build is needed. App smoke tests and releases stay in the app repo. Upgrading the kit is bumping `:kit/version`.
 
 ### Building the kit (kit development / explicit source builds)
 
-- Install local plugin: `cd lein-cosmo && lein install`.
-- Explicit source build: `lein cosmo build [app-dir] --source-build` (or step by step: `lein cosmo fetch all`, `lein cosmo sysroot all`).
-- Release packaging: `lein cosmo package --version <ver> --host linux-x86_64 --out-dir target/kit-dist` produces `cljn-cosmo-kit-<ver>-<host>.tar.gz` (stripping `.git` and scratch trees) and `kit-release.json`.
+- Explicit source build: `bin/cosmo build [app-dir] --source-build` (or step by step: `bin/cosmo fetch all`, `bin/cosmo sysroot all`).
+- Release packaging: `bin/cosmo package --version <ver> --host linux-x86_64 --out-dir target/kit-dist` produces `cljn-cosmo-kit-<ver>-<host>.tar.gz` (stripping `.git` and scratch trees) and `kit-release.json`.
 
 ## Versioning
 
-`:kit/version` versions the manifest schema, the two entry
-contracts, capability contents, the `kit-release.json` prebuilt
-artifact bundle, and the GUI bridge ABI (`KIT_GUI_BRIDGE_ABI_VERSION`).
-Breaking any of those is a major bump.
+`:kit/version` versions the manifest schema, the two entry contracts, capability contents, the `kit-release.json` prebuilt artifact bundle, and the GUI bridge ABI (`KIT_GUI_BRIDGE_ABI_VERSION`). Breaking any of those is a major bump. Kit 0.6.0 replaces the Leiningen plugin with the jank CLI at `bin/cosmo` (dispatch: `doctor|build|cache|check-ui-facade|fetch|sysroot|emit|build-console|build-gui|package|test|repl`), bootstrapping host jank when absent; no Java is required to build, test, or package. Prior 0.5.13 fixed `nav-tabs!`/`nav-tab-bar!` external-return flip-back (#38); 0.5.12 added opt-in `:ui/imwindow` (forked `gavmor/ImWindow`); 0.5.11 added opt-in `:diag/palanteer` (`kit.prof`, also enabled by `KIT_PALANTEER` at build time); 0.5.10 added the render-path retired-key guard and fixed the Dear ImGui 1-frame `SetSelected` lag with caller-owned tab-sync memory.
 
 ## Kit primitives
 
@@ -193,8 +183,8 @@ Controls are descriptors built by smart constructors (`nav-tab`, `benign`/`state
 - **`kit.ui-tree`:** Pure, zero-C++ Hiccup tree normalization (`tagged-node?`, `facade-map?`, `split-attrs`, `flatten-nodes`), simplified 2-arity `resolve-cmd` (plain static command values or plain Clojure `fn`/`partial`/`cmd-with`/`update-cmd` callbacks — the `default-cmd-resolvers` / `:extra-cmd-resolvers` opcode mini-language is retired), tag-directed tree interpreter (`interpret`, `interpret-seq`), and pure catamorphism folds (`fold-tree`, `collect-descriptors`, `collect-surfaces`) for display-free headless CI validation.
 - **`kit.ui-components`:** Standalone descriptor renderers (`nav-tab-bar!`, `render-action!`, `render-toggle!`, `render-selection!` with `:labels`, `render-bounded-numeric!`, `render-text-input!`, `invalid-badge!`), Hiccup + `kit.ui-facade` interpreter (`render!`, `default-handlers`, `render-facade-descriptor!`, `render-surface!`, `render-node!`, `render-seq!`), and `with-list-clipper!`. Per-frame runtime validation (`check-descriptor` / `check-surface`) is **opt-in** via `set-validate-frames!` (`validate-frames?` atom, default `false`) or per-call `(:validate? ctx)`, eliminating 60Hz schema-check overhead in release builds.
 
-### `lein cosmo check-ui-facade`
-`lein cosmo check-ui-facade` enforces a **graduated opt-in ladder** (ignoring `;` comments and string literals):
+### `bin/cosmo check-ui-facade`
+`bin/cosmo check-ui-facade` enforces a **graduated opt-in ladder** (ignoring `;` comments and string literals):
 - **Global (all `src/**/*.jank`):** Bans `TabItemButton`, raw tab widgets outside `.ui-facade-allow`, and raw `{:kind :action ...}` descriptor literals.
 - **Path 2 (`.ui-facade-panes`, optional):** Allows layout/text `ui.*` primitives while banning raw interactive widgets (`ui.button`, `ui.checkbox`, `ui.combo`, `ui.input_*`, `ui.slider_*`).
 - **Path 1 (`.ui-facade-views`, opt-in):** Enforces C++/header isolation — bans `(:include ...)`, `(:refer-global ...)`, `cpp/`, `kit.ui-components`, and all `ui.*` calls (standard Clojure closures and control flow like `for`/`doseq`/`case` are allowed). Unlisted shell / `app-handlers` namespaces remain unrestricted for native rendering.
@@ -208,7 +198,7 @@ All `src/kit/*` namespaces (`lib -> src` compat symlink) sit on `--module-path` 
   - Applicative `Validated` accumulation (`TraverseA`, intentionally no `rbind`): `combine-valid`, `validate-all`, `decode-batch`, plus `partition-batch` for partial-recovery feeds.
   - Writer-style non-fatal warnings (`{:value v :warnings [...]}` vector monoid): `with-warnings`, `warn-entry`, `warn`, `merge-warnings`, `wbind`.
 - **`kit.edn` (kit 0.4.9):** Safe EDN string & file I/O (`read-str`, `read-str!`, `read-file`, `read-file!`, `read-lines`, `read-lines-or-empty`, `write-file!`, `append-line!`). Always disables `*read-eval*` and catches `jank::error_ref`, `std::exception`, and `jank::runtime::object_ref` into structured `kit.result` values.
-- **`kit.resource` (kit 0.4.8):** Portable resource loader for DEFLATE-compressed APE `/zip/` bundles and host-jank dev/test (`slurp-resource`, `read-edn`, `read-edn!`). Searches `/zip/<rel>` first (transparently decompressed by Cosmopolitan `zipos`), then colon-separated `KIT_RESOURCE_DIR` (automatically set by `lein cosmo build` during out-of-CWD `compile-module`), then `resources/<rel>` and `<rel>` on disk. Delegates EDN parsing to `kit.edn`.
+- **`kit.resource` (kit 0.4.8):** Portable resource loader for DEFLATE-compressed APE `/zip/` bundles and host-jank dev/test (`slurp-resource`, `read-edn`, `read-edn!`). Searches `/zip/<rel>` first (transparently decompressed by Cosmopolitan `zipos`), then colon-separated `KIT_RESOURCE_DIR` (automatically set by `bin/cosmo build` during out-of-CWD `compile-module`), then `resources/<rel>` and `<rel>` on disk. Delegates EDN parsing to `kit.edn`.
 - **`kit.color` (kit 0.4.9):** Pure, zero-C++, host-loadable perceptual color math (`hsv->rgb`, `rgb->hsv`, `invert-neutral`, `luminance`, `contrast`, `ensure-contrast`, `value-floor`, `mix`) plus canonical Dear ImGui 1.91.5 `imgui-col` slot indices.
 - **`kit.rng` (kit 0.4.9):** Pure deterministic seed-threaded 31-bit LCG (`lcg-step`, `next-unit`) and `State[RNG, A]` generator combinators (`state-unit`, `state-map`, `state-flat-map`, `run-gen`, `gen-unit`, `gen-map`, `gen-flat-map`, `gen-int`, `gen-one-of`, `gen-shuffle`, `gen-sequence`).
 - **`kit.time`:** Zero-JVM Howard Hinnant UTC calendar math (`epoch-sec->iso-date`, `epoch-sec->iso-utc`, `epoch-sec->iso-utc-us`, `epoch-sec->hms-us`, `iso->epoch-sec`, `iso-date?`) and pure finite number parsing (`finite-num?`, `parse-double-str`).
@@ -220,5 +210,5 @@ All `src/kit/*` namespaces (`lib -> src` compat symlink) sit on `--module-path` 
 
 - **Directory layout:** Distributable kit namespaces live under `src/kit/` (with `lib -> src` kept as a compatibility symlink for existing CI `test-command` callers), unit tests under `test/`, and sample/probe binaries under `examples/`.
 - **`deps.edn`, `.clj-kondo/config.edn`, `.standard-clj.edn`:** Standard Clojure/ClojureNative project metadata so editors (`clojure-lsp`, CIDER, Calva, Conjure), `clojure -A:delete-clojure:test -Spath`, `clj-kondo`, and `standard-clj` work out of the box (and are wired into `lefthook.yml`).
-- **REPL / nREPL:** Run `mise run repl` or `./scripts/repl.sh` (or `./scripts/repl.sh --app <app-dir> --port 7888`) to start a host `jank` terminal + nREPL session with `CPLUS_INCLUDE_PATH=$KIT/cpp` and all `kit.*` namespaces on `--module-path`.
-- **Unified test runner:** Run `mise run test` or `./scripts/test.sh` (or `./scripts/test.sh kit.time-test`) to auto-discover and run all `*_test.jank` `clojure.test` suites under `test/` via `kit.test-runner`, plus the Python launcher and C++ GUI bridge unit tests.
+- **REPL:** Run `mise run repl` or `./bin/cosmo repl` to start a host `jank` REPL with all `kit.*` and `cosmo.*` namespaces on `--module-path`.
+- **Unified test runner:** Run `mise run test` or `./bin/cosmo test` (or `./bin/cosmo test kit.time-test`) to run the kit suites under `test/` and the cosmo CLI suites under `tools/` via `kit.test-runner`; `mise run test` also runs the C++ GUI bridge unit tests.

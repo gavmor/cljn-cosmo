@@ -2,7 +2,7 @@ pre-commit:
   parallel: true
   commands:
     shellcheck:
-      glob: "{scripts/*.sh,bin/*.sh,bin/cljn-cosmo}"
+      glob: "{bin/cosmo}"
       run: shellcheck {staged_files}
     cpp-format:
       glob: "cpp/*.{cpp,hpp}"

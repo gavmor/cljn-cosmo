@@ -1,0 +1,474 @@
+(ns cosmo.cosmo-test
+  "cosmo CLI tests on host jank:
+   string paths instead of java.io.File, cosmo.sh instead of
+   clojure.java.io/shell, and concurrent cache installs as parallel
+   host-jank subprocesses instead of a JVM thread pool.
+   Run via: cosmo test cosmo.cosmo-test
+   (kit.test-runner with KIT_TEST_DIR=tools)."
+  (:require [clojure.data.json :as json]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [cosmo.build :as build]
+            [cosmo.cache :as cache]
+            [cosmo.main :as main]
+            [cosmo.package :as pkg]
+            [cosmo.plan :as plan]
+            [cosmo.sh :as sh]
+            [cosmo.sysroot :as sysroot]
+            [cosmo.ui-facade :as ui-facade]))
+
+;; ---------- helpers (string paths) ----------
+
+(defn- join-path [base & parts]
+  (reduce (fn [acc part]
+            (let [part (str part)]
+              (cond
+                (str/blank? part) acc
+                (str/starts-with? part "/") part
+                (str/blank? acc) part
+                (str/ends-with? acc "/") (str acc part)
+                :else (str acc "/" part))))
+          (str base)
+          parts))
+
+(defn- parent-dir [path]
+  (let [p (str/replace (str path) #"/+$" "")
+        idx (str/last-index-of p "/")]
+    (cond
+      (nil? idx) "."
+      (zero? idx) "/"
+      :else (subs p 0 idx))))
+
+(defn- write-file! [path text]
+  (sh/mkdirs (parent-dir path))
+  (spit (str path) text)
+  (str path))
+
+(defn- executable? [path]
+  (zero? (:exit (sh/capture "test" "-x" (str path)))))
+
+(defn- throws-ex-info?
+  "True when f throws ex-info (an object_ref carrying ex-data)."
+  [f]
+  (try
+    (f)
+    false
+    (catch cpp/jank.runtime.object_ref e
+      (some? (ex-data e)))))
+
+(defn- throws-with-msg?
+  "True when f throws ex-info whose message matches regex."
+  [regex f]
+  (try
+    (f)
+    false
+    (catch cpp/jank.runtime.object_ref e
+      (boolean (and (some? (ex-data e))
+                    (ex-message e)
+                    (re-find regex (ex-message e)))))))
+
+(defn- ex-data-of
+  "ex-data of the ex-info f throws, or nil when f returns normally."
+  [f]
+  (try
+    (f)
+    nil
+    (catch cpp/jank.runtime.object_ref e
+      (ex-data e))))
+
+(defn- make-fake-kit! [root]
+  (doseq [rel ["src/kit/manifest.jank"
+               "src/kit/gui_events.jank"
+               "tools/cosmo/main.jank"
+               "bin/cosmo"
+               "cpp/gui_bridge.hpp"
+               ".toolchain/host-jank/usr/local/bin/jank"
+               ".cosmo-sysroot/lib/libjank-static-runtime.a"
+               ".cosmo-sysroot/lib/libgc.a"
+               ".cosmo-sysroot/lib/libcpptrace.a"]]
+    (write-file! (join-path root rel) (str "stub:" rel)))
+  (sh/run! "chmod" "+x" (join-path root ".toolchain/host-jank/usr/local/bin/jank"))
+  (sh/run! "chmod" "+x" (join-path root "bin/cosmo"))
+  root)
+
+(defn- host-jank
+  "Host jank for subprocess tests: $JANK_BIN (set by cosmo test), else
+   $KIT_ROOT toolchain, else ./toolchain relative to the cwd, else PATH."
+  []
+  (let [candidates [(sh/getenv "JANK_BIN")
+                    (when-let [root (sh/getenv "KIT_ROOT")]
+                      (join-path root ".toolchain/host-jank/usr/local/bin/jank"))
+                    ".toolchain/host-jank/usr/local/bin/jank"]]
+    (or (first (filter #(and % (executable? %)) candidates))
+        (sh/which "jank"))))
+
+(defn- tools-dir []
+  (if-let [root (sh/getenv "KIT_ROOT")]
+    (join-path root "tools")
+    "tools"))
+
+(defn- concurrent-installs!
+  "Install artifact into cache-dir from n parallel host-jank subprocesses
+   running a generated cosmo.install-worker. Returns the vector of
+   installed paths the workers printed. Throws when any worker fails."
+  [tmp cache-dir artifact n]
+  (let [jank (host-jank)
+        worker-root (join-path tmp "worker")]
+    (when-not jank
+      (throw (ex-info "host jank not found for concurrent install test" {})))
+    (write-file! (join-path worker-root "cosmo/install_worker.jank")
+                 (str "(ns cosmo.install-worker\n"
+                      "  (:require [cosmo.cache :as cache]\n"
+                      "            [cosmo.sh :as sh]))\n"
+                      "(defn -main [cache-dir url sha]\n"
+                      "  (sh/log! (cache/install-artifact-atomically!\n"
+                      "             cache-dir\n"
+                      "             {:kit-version \"0.4.4\" :host \"linux-x86_64\"\n"
+                      "              :url url :sha256 sha})))\n"))
+    (let [include-dir (let [candidate (join-path (parent-dir (parent-dir jank)) "lib/jank/0.1/include")]
+                        (when (sh/dir? candidate) candidate))
+          argv (vec (concat [jank]
+                            (when include-dir ["-I" include-dir])
+                            ["--module-path" (str (tools-dir) ":" worker-root)
+                             "run-main" "cosmo.install-worker" "--"
+                             cache-dir (:url artifact) (:sha256 artifact)]))
+          cmd (str/join " " (map sh/sh-quote argv))
+          ;; Background n workers, wait on each pid, fail if any failed.
+          script (str "pids=''\n"
+                      "i=1\n"
+                      "while [ $i -le " n " ]; do\n"
+                      "  " cmd " > " (sh/sh-quote (join-path tmp "worker-out-")) "$i.txt"
+                      " 2> " (sh/sh-quote (join-path tmp "worker-err-")) "$i.txt &\n"
+                      "  pids=\"$pids $!\"\n"
+                      "  i=$((i + 1))\n"
+                      "done\n"
+                      "fail=0\n"
+                      "for p in $pids; do wait $p || fail=1; done\n"
+                      "exit $fail\n")]
+      (try
+        (sh/run-shell! script)
+        (catch cpp/jank.runtime.object_ref _
+          (throw (ex-info (str "concurrent install worker failed:\n"
+                               (str/join "\n"
+                                         (map (fn [i]
+                                                (let [err-file (join-path tmp (str "worker-err-" i ".txt"))]
+                                                  (str "worker " i ": "
+                                                       (when (sh/file? err-file)
+                                                         (slurp err-file)))))
+                                              (range 1 (inc n)))))
+                          {}))))
+      (mapv (fn [i]
+              (str/trim (slurp (join-path tmp (str "worker-out-" i ".txt")))))
+            (range 1 (inc n))))))
+
+;; ---------- tests ----------
+
+(deftest parse-app-edn-test
+  (testing "parses valid EDN without host jank"
+    (let [m (plan/parse-app-edn "{:app/name \"demo\" :kit/version \"0.4.4\" :binaries [{:name \"demo\" :kind :console :entry demo.core}]}")]
+      (is (= "0.4.4" (:kit/version m)))
+      (is (= "demo" (:app/name m)))))
+  (testing "rejects #= reader eval"
+    (is (throws-ex-info?
+          #(plan/parse-app-edn "{:kit/version #=(str \"0.4.4\")}"))))
+  (testing "extracts manifest from project.clj :cosmo map"
+    (let [m (plan/extract-manifest {:name "my-app"
+                                    :source-paths ["src"]
+                                    :resource-paths ["resources"]
+                                    :cosmo {:kit-version "0.4.4"
+                                            :binaries [{:name "app" :kind :gui :entry 'my-app.core}]}})]
+      (is (= "0.4.4" (:kit/version m)))
+      (is (= "my-app" (:app/name m)))
+      (is (= ["src"] (:source-paths m)))
+      (is (= ["resources"] (:resource-paths m))))))
+
+(deftest manifest-loading-test
+  (let [tmp (sh/temp-dir "cosmo-manifest-")]
+    (try
+      (testing "app.edn wins over project.clj :cosmo"
+        (let [app (join-path tmp "app")]
+          (write-file! (join-path app "app.edn")
+                       "{:app/name \"demo\" :kit/version \"1.2.3\" :binaries []}")
+          (write-file! (join-path app "project.clj")
+                       "(defproject com.example/demo \"2.0.0\" :cosmo {:kit/version \"9.9.9\"})")
+          (is (= "1.2.3" (:kit/version (main/load-app-manifest app))))))
+      (testing "project.clj defproject fallback extracts :cosmo, :version, :name"
+        (let [app (join-path tmp "legacy")]
+          (write-file! (join-path app "project.clj")
+                       (str "(defproject com.example/my-app \"2.0.0\"\n"
+                            "  :source-paths [\"src\"]\n"
+                            "  :cosmo {:kit-version \"0.4.4\"\n"
+                            "          :binaries [{:name \"app\" :kind :gui :entry my-app.core}]})"))
+          (let [m (main/load-app-manifest app)
+                parsed (main/parse-project-clj (join-path app "project.clj"))]
+            (is (= "0.4.4" (:kit/version m)))
+            (is (= "my-app" (:app/name m)))
+            (is (= ["src"] (:source-paths m)))
+            (is (= "2.0.0" (:version parsed)))
+            (is (= "my-app" (:name parsed))))))
+      (testing "missing manifest and missing project.clj"
+        (let [app (join-path tmp "empty")]
+          (sh/mkdirs app)
+          (is (= :kit/missing-manifest
+                 (:code (ex-data-of #(main/load-app-manifest app)))))
+          (is (nil? (main/parse-project-clj (join-path app "project.clj"))))))
+      (finally
+        (cache/delete-recursively! tmp)))))
+
+(deftest resolve-plan-test
+  (let [good-sha (apply str (repeat 64 "a"))
+        meta-map {:schema_version 1
+                  :kit_version "0.4.4"
+                  :hosts {"linux-x86_64" {:url "https://example.invalid/kit.tar.gz"
+                                          :sha256 good-sha}}}]
+    (testing "accumulates independent errors"
+      (let [res (plan/resolve-plan {:app-manifest {:kit/version ""}
+                                    :release-meta {:kit_version "0.4.4" :hosts {}}
+                                    :host "darwin-aarch64"
+                                    :cache-entries {}
+                                    :mode :prebuilt
+                                    :offline? false})
+            codes (set (map :code (:errors res)))]
+        (is (false? (:ok? res)))
+        (is (contains? codes :kit/missing-version))
+        (is (contains? codes :kit/unsupported-host))))
+
+    (testing "rejects malformed sha256 in release metadata"
+      (let [res (plan/resolve-plan {:app-manifest {:kit/version "0.4.4"}
+                                    :release-meta {:kit_version "0.4.4"
+                                                   :hosts {"linux-x86_64" {:url "https://x/y.tgz" :sha256 "not-hex"}}}
+                                    :host "linux-x86_64"
+                                    :cache-entries {}
+                                    :mode :prebuilt
+                                    :offline? false})]
+        (is (false? (:ok? res)))
+        (is (some #(= :kit/invalid-release-manifest (:code %)) (:errors res)))))
+
+    (testing "uses warm cache offline"
+      (let [res (plan/resolve-plan {:app-manifest {:kit/version "0.4.4"}
+                                    :release-meta meta-map
+                                    :host "linux-x86_64"
+                                    :cache-entries {["0.4.4" "linux-x86_64" good-sha] "/cache/kit"}
+                                    :mode :prebuilt
+                                    :offline? true})]
+        (is (true? (:ok? res)))
+        (is (= [:cache/use :build/app] (mapv first (:actions res))))))
+
+    (testing "offline cache miss fails without falling back to source build"
+      (let [res (plan/resolve-plan {:app-manifest {:kit/version "0.4.4"}
+                                    :release-meta meta-map
+                                    :host "linux-x86_64"
+                                    :cache-entries {}
+                                    :mode :prebuilt
+                                    :offline? true})]
+        (is (false? (:ok? res)))
+        (is (= :kit/offline-cache-miss (:code (first (:errors res)))))))
+
+    (testing "cold online cache emits download-and-install then build/app"
+      (let [res (plan/resolve-plan {:app-manifest {:kit/version "0.4.4"}
+                                    :release-meta meta-map
+                                    :host "linux-x86_64"
+                                    :cache-entries {}
+                                    :mode :prebuilt
+                                    :offline? false})]
+        (is (true? (:ok? res)))
+        (is (= [:artifact/download-and-install :build/app] (mapv first (:actions res))))))
+
+    (testing "explicit :source mode succeeds without release-meta"
+      (let [res (plan/resolve-plan {:app-manifest {:kit/version "0.4.4"}
+                                    :release-meta nil
+                                    :host "darwin-aarch64"
+                                    :cache-entries {}
+                                    :mode :source
+                                    :offline? false})]
+        (is (true? (:ok? res)))
+        (is (= [:source/build] (mapv first (:actions res))))))))
+
+(deftest package-cache-install-and-prune-test
+  (let [tmp (sh/temp-dir "cosmo-test-")]
+    (try
+      (let [src-kit (make-fake-kit! (join-path tmp "src-kit"))
+            dist-dir (join-path tmp "dist")
+            cache-dir (join-path tmp "cache")
+            packaged (pkg/package-kit! {:kit-root src-kit
+                                        :out-dir dist-dir
+                                        :version "0.4.4"
+                                        :host "linux-x86_64"})
+            rel-meta (cache/load-release-manifest (:manifest packaged) nil)
+            artifact (assoc (get-in rel-meta [:hosts "linux-x86_64"])
+                            :kit-version "0.4.4"
+                            :host "linux-x86_64")]
+        (testing "cold install populates verified cache"
+          (let [installed (cache/install-artifact-atomically! cache-dir artifact)]
+            (is (sh/file? (join-path installed ".verified")))
+            (is (sh/file? (join-path installed "cpp/gui_bridge.hpp")))
+            (is (= {["0.4.4" "linux-x86_64" (:sha256 packaged)] installed}
+                   (cache/scan-cache cache-dir)))
+            ;; The bundle carries the CLI itself: launcher + tools.
+            (is (sh/file? (join-path installed "tools/cosmo/main.jank")))
+            (is (executable? (join-path installed "bin/cosmo")))))
+
+        (testing "corrupted checksum is rejected without poisoning cache"
+          (let [bad-cache (join-path tmp "bad-cache")]
+            (is (throws-with-msg? #"SHA-256 mismatch"
+                                  #(cache/install-artifact-atomically!
+                                     bad-cache
+                                     (assoc artifact :sha256 (apply str (repeat 64 "0"))))))
+            (is (empty? (cache/scan-cache bad-cache)))))
+
+        (testing "recovers from unverified non-empty leftover target_dir"
+          (let [rec-cache (join-path tmp "rec-cache")
+                tdir (cache/target-dir-for rec-cache "0.4.4" "linux-x86_64" (:sha256 packaged))]
+            (sh/mkdirs tdir)
+            (write-file! (join-path tdir "leftover.txt") "crashed")
+            (let [installed (cache/install-artifact-atomically! rec-cache artifact)]
+              (is (not (sh/exists? (join-path installed "leftover.txt"))))
+              (is (cache/verified-entry? installed (:sha256 packaged))))))
+
+        (testing "corrupted .verified JSON sha256 triggers reinstall"
+          (let [corrupt-cache (join-path tmp "corrupt-cache")
+                tdir (cache/target-dir-for corrupt-cache "0.4.4" "linux-x86_64" (:sha256 packaged))]
+            (sh/mkdirs tdir)
+            (write-file! (join-path tdir ".verified")
+                         (json/write-str {:sha256 (apply str (repeat 64 "f"))}))
+            (is (false? (cache/verified-entry? tdir (:sha256 packaged))))
+            (let [installed (cache/install-artifact-atomically! corrupt-cache artifact)]
+              (is (true? (cache/verified-entry? installed (:sha256 packaged)))))))
+
+        (testing "concurrent cold-cache installs converge cleanly"
+          (let [conc-cache (join-path tmp "conc-cache")
+                paths (concurrent-installs! tmp conc-cache artifact 4)]
+            (is (= 1 (count (set paths))))
+            (is (cache/verified-entry? (first paths) (:sha256 packaged)))))
+
+        (testing "prune removes unkept versions"
+          (let [removed (cache/prune-cache! cache-dir ["9.9.9"])]
+            (is (= 1 (count removed)))
+            (is (empty? (cache/scan-cache cache-dir))))))
+      (finally
+        (cache/delete-recursively! tmp)))))
+
+(deftest safe-extract-tar-security-test
+  (let [tmp (sh/temp-dir "cosmo-tar-")]
+    (try
+      (testing "rejects path traversal entries"
+        (let [evil (join-path tmp "evil.tar.gz")
+              src (join-path tmp "payload.txt")]
+          (write-file! src "boom")
+          (sh/run! "tar" "-czf" evil "-P" "--transform" "s|.*|../escape.txt|" src)
+          (is (throws-with-msg? #"unsafe path"
+                                #(cache/safe-extract-tar! evil (join-path tmp "out1"))))))
+      (testing "rejects escaping symlink entries"
+        (let [evil (join-path tmp "sym.tar.gz")
+              sdir (join-path tmp "sdir")
+              link (join-path sdir "kit/badlink")]
+          (sh/mkdirs (parent-dir link))
+          (sh/run! "ln" "-s" "../../../../etc/passwd" link)
+          (sh/run! "tar" "-czf" evil "-C" sdir "kit")
+          (is (throws-with-msg? #"escaping link"
+                                #(cache/safe-extract-tar! evil (join-path tmp "out2"))))))
+      (finally
+        (cache/delete-recursively! tmp)))))
+
+(deftest doctor-diagnostics-test
+  (let [res (main/check-host {:which-fn #(when (= % "tar") "/usr/bin/tar")})]
+    (is (false? (:ok? res)))
+    (is (some #(and (= "g++" (:tool %)) (not (:ok? %)) (str/includes? (:hint %) "libstdc++-14-dev"))
+              (:checks res)))))
+
+(deftest ui-facade-gate-test
+  (let [tmp (sh/temp-dir "cosmo-facade-")]
+    (try
+      (let [src (join-path tmp "src")]
+        (sh/mkdirs src)
+        (write-file! (join-path src "good.jank") "(ns good)\n(defn view [] (ui/text \"ok\"))")
+        (is (:ok? (ui-facade/check-dir tmp "src")))
+
+        (write-file! (join-path src "bad.jank") "(ns bad)\n(ui/tab_item_button \"+\")\n{:kind :action}\n(begin-tab-bar \"x\")")
+        (let [res (ui-facade/check-dir tmp "src")
+              rules (set (map :rule (:violations res)))]
+          (is (false? (:ok? res)))
+          (is (contains? rules :tab-item-button-banned))
+          (is (contains? rules :raw-descriptor-literal))
+          (is (contains? rules :raw-tab-outside-allowlist))))
+      (finally
+        (cache/delete-recursively! tmp))))
+
+  (testing "stratified .ui-facade-views vs .ui-facade-panes vs unlisted shell"
+    (let [tmp (sh/temp-dir "cosmo-stratified-")]
+      (try
+        (let [src (join-path tmp "src/studio")]
+          (sh/mkdirs src)
+          ;; Unlisted Path 2 shell/app-handlers: full native C++, ui.*, case/doseq allowed
+          (write-file! (join-path src "core.jank")
+                       (str "(ns studio.core\n"
+                            "  (:require [kit.ui-components :as uic])\n"
+                            "  (:include \"plot_bridge.hpp\"))\n"
+                            "(defn draw-plot! [xs] (doseq [x xs] (ui.text (str x))))\n"))
+          ;; Path 2 imperative pane: allows ui.text + doseq, bans raw interactive ui.button
+          (write-file! (join-path src "legacy_pane.jank")
+                       (str "(ns studio.legacy-pane)\n"
+                            "(defn draw! [xs] (doseq [x xs] (ui.text (str x))))\n"))
+          ;; Path 1 pure view: mentions banned forms only in docstring/comments,
+          ;; and uses closures + for/doseq/case -> must PASS
+          (write-file! (join-path src "views.jank")
+                       (str "(ns studio.views\n"
+                            "  \"Pure Path 1 view: zero plot_bridge.hpp / (:include ...) / ui.text.\"\n"
+                            "  (:require [kit.ui-facade :as facade]))\n"
+                            ";; (:include \"plot_bridge.hpp\") (ui.button \"nope\")\n"
+                            "(defn view-main [s]\n"
+                            "  (doseq [x (:log s)] x)\n"
+                            "  [:row (facade/benign :go \"Go\" {:cmd (fn [v] v) :on-change #(inc %)})\n"
+                            "        (case (:mode s) :a \"A\" \"B\")\n"
+                            "        (vec (for [p (:pts s)] [:text (str p)]))\n"
+                            "        [:app/plot {:pts (:pts s)}]])\n"))
+          (write-file! (join-path tmp ".ui-facade-panes") "# Path 2 pane\nsrc/studio/legacy_pane.jank\n")
+          (write-file! (join-path tmp ".ui-facade-views") "# Path 1 pure view\nsrc/studio/views.jank\n")
+
+          (let [res (ui-facade/check-dir tmp "src")]
+            (is (:ok? res) (pr-str (:violations res))))
+
+          ;; Violating Path 2 pane with raw ui.button fails :raw-widget-in-pane
+          (write-file! (join-path src "legacy_pane.jank")
+                       "(ns studio.legacy-pane)\n(defn draw! [] (ui.button \"raw\"))\n")
+          (let [res (ui-facade/check-dir tmp "src")]
+            (is (false? (:ok? res)))
+            (is (= #{:raw-widget-in-pane} (set (map :rule (:violations res))))))
+
+          ;; Restore Path 2 pane, then inject architectural violations alongside
+          ;; allowed closures and for/doseq/case into views.jank
+          (write-file! (join-path src "legacy_pane.jank")
+                       "(ns studio.legacy-pane)\n(defn draw! [] (ui.text \"ok\"))\n")
+          (write-file! (join-path src "views.jank")
+                       (str "(ns studio.views\n"
+                            "  (:include \"plot_bridge.hpp\"))\n"
+                            "(defn bad [xs k]\n"
+                            "  (ui.text \"oops\")\n"
+                            "  (for [x xs] x)\n"
+                            "  (doseq [x xs] x)\n"
+                            "  (case k :a 1 2)\n"
+                            "  {:kind :action :cmd (fn [v] v) :on-change #(inc %)})\n"))
+          (let [res (ui-facade/check-dir tmp "src")
+                rules (set (map :rule (:violations res)))]
+            (is (false? (:ok? res)))
+            (is (= #{:native-interop-in-view :raw-ui-in-view :raw-descriptor-literal}
+                   rules))))
+        (finally
+          (cache/delete-recursively! tmp))))))
+
+(deftest sysroot-and-build-helpers-test
+  (testing "extract-cmake-list parses parenthesised sources and strips comments"
+    (let [cmake "add_library(\n  jank_common_lib STATIC\n  # comment foo.cpp\n  src/a.cpp\n  src/b.c\n)"
+          files (sysroot/extract-cmake-list cmake "add_library(\n  jank_common_lib STATIC")]
+      (is (= ["src/a.cpp" "src/b.c"] files))))
+  (testing "write-modules-inc! maps generated cpp paths to JANK_MODULE entries"
+    (let [tmp (sh/temp-dir "cosmo-mod-")]
+      (try
+        (write-file! (join-path tmp "clojure/core.cpp") "")
+        (write-file! (join-path tmp "portable_app/core.cpp") "")
+        (build/write-modules-inc! tmp)
+        (let [inc-text (slurp (join-path tmp "modules.inc"))]
+          (is (str/includes? inc-text "JANK_MODULE(\"clojure.core\", jank_load_clojure_core)"))
+          (is (str/includes? inc-text "JANK_MODULE(\"portable-app.core\", jank_load_portable_app_core)")))
+        (finally
+          (cache/delete-recursively! tmp))))))

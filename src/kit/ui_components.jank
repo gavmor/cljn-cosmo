@@ -562,7 +562,7 @@
 (def default-handlers
   "Minimal, domain-agnostic layout, stack-hygiene, display, and `kit.ui-facade`
    handlers using the uniform 3-arg signature `(fn [attrs children ctx] ...)`.
-   Interactive controls are NEVER duplicated as custom tags here — drop
+   Interactive controls are NEVER duplicated as custom tags here -- drop
    `kit.ui-facade` descriptor/surface maps directly into any container."
   {:descriptor   render-facade-descriptor!
    :surface      render-surface!
@@ -616,10 +616,10 @@
 (defn render!
   "Interprets a unified layout + `kit.ui-facade` UI tree against Dear ImGui.
    Arities:
-     (render! tree ctx)        — Service Handle map `{:emit! ... :handlers ... :confirm-armed ... :validate? ...}`
+     (render! tree ctx)        -- Service Handle map `{:emit! ... :handlers ... :confirm-armed ... :validate? ...}`
                                  (defaults `:handlers` to `default-handlers`)
-     (render! tree emit!)      — Convenience wrapper binding `emit!` with `default-handlers`
-     (render! tree emit! opts) — `opts` may supply `:handlers` or `:extra-renderers` and `:ctx`"
+     (render! tree emit!)      -- Convenience wrapper binding `emit!` with `default-handlers`
+     (render! tree emit! opts) -- `opts` may supply `:handlers` or `:extra-renderers` and `:ctx`"
   ([tree ctx-or-emit]
    (if (map? ctx-or-emit)
      (when tree

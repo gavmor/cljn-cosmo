@@ -1,0 +1,162 @@
+#!/bin/sh
+# cosmo CLI launcher: finds (or bootstraps) host jank, then runs
+# tools/cosmo/main.jank (ns cosmo.main) on it with KIT_ROOT set.
+#
+# Host jank lookup order: $JANK_BIN, then
+# $KIT_ROOT/.toolchain/host-jank/usr/local/bin/jank, then jank on PATH.
+# When none is found, the pinned host jank .deb is downloaded from
+# ppa.jank-lang.org, SHA-256 verified against the PPA Packages index,
+# and extracted into .toolchain/host-jank (same pinned .deb and
+# SHA-256 verification as tools/cosmo/fetch.jank fetch-host-jank!).
+# Bootstrap chatter goes to stderr; stdout belongs to the CLI.
+set -eu
+
+# Resolve kit root: parent of this script's directory, following symlinks.
+script=$0
+case $script in
+  */*) ;;
+  *) script=$(command -v -- "$script") ;;
+esac
+hops=0
+while [ -L "$script" ] && [ "$hops" -lt 40 ]; do
+  link=$(readlink "$script")
+  case $link in
+    /*) script=$link ;;
+    *) script=$(dirname -- "$script")/$link ;;
+  esac
+  hops=$((hops + 1))
+done
+bin_dir=$(CDPATH= cd -- "$(dirname -- "$script")" && pwd)
+kit_root=$(dirname -- "$bin_dir")
+
+toolchain_jank=$kit_root/.toolchain/host-jank/usr/local/bin/jank
+
+find_jank() {
+  if [ -n "${JANK_BIN:-}" ] && [ -x "$JANK_BIN" ]; then
+    printf '%s\n' "$JANK_BIN"
+  elif [ -x "$toolchain_jank" ]; then
+    printf '%s\n' "$toolchain_jank"
+  elif command -v jank >/dev/null 2>&1; then
+    command -v jank
+  else
+    return 1
+  fi
+}
+
+bootstrap_jank() {
+  codename=${JANK_PPA_CODENAME:-noble}
+  dest=$kit_root/.toolchain/host-jank
+  index_url=https://ppa.jank-lang.org/dists/$codename/main/binary-amd64/Packages
+
+  for tool in curl awk; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "cosmo: cannot bootstrap host jank: $tool not on PATH" >&2
+      exit 1
+    fi
+  done
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256_of() { sha256sum "$1" | awk '{print $1}'; }
+  elif command -v shasum >/dev/null 2>&1; then
+    sha256_of() { shasum -a 256 "$1" | awk '{print $1}'; }
+  else
+    echo "cosmo: cannot bootstrap host jank: neither sha256sum nor shasum on PATH" >&2
+    exit 1
+  fi
+
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/cosmo-bootstrap.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT INT TERM
+
+  echo "cosmo: host jank not found; downloading from ppa.jank-lang.org ($codename)" >&2
+  curl -fsSL --retry 3 -o "$tmp/Packages" "$index_url"
+  filename=$(awk '/^Filename:/ {print $2; exit}' "$tmp/Packages")
+  expected=$(awk '/^SHA256:/ {print $2; exit}' "$tmp/Packages")
+  if [ -z "$filename" ] || [ -z "$expected" ]; then
+    echo "cosmo: could not parse jank PPA Packages index: $index_url" >&2
+    exit 1
+  fi
+
+  curl -fsSL --retry 3 -o "$tmp/jank-host.deb" "https://ppa.jank-lang.org/$filename"
+  actual=$(sha256_of "$tmp/jank-host.deb")
+  if [ "$actual" != "$expected" ]; then
+    echo "cosmo: SHA-256 mismatch for $filename: expected $expected, got $actual" >&2
+    exit 1
+  fi
+
+  mkdir -p "$dest"
+  if command -v dpkg-deb >/dev/null 2>&1; then
+    if ! dpkg-deb -x "$tmp/jank-host.deb" "$dest"; then
+      rm -rf "$dest"
+      echo "cosmo: dpkg-deb failed to extract $filename" >&2
+      exit 1
+    fi
+  elif command -v ar >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
+    (cd "$tmp" && ar x jank-host.deb)
+    # data.tar.* may be .xz/.gz/.zst depending on the deb; tar shells out
+    # to the matching decompressor, so check for it up front.
+    set -- "$tmp"/data.tar.*
+    if [ ! -f "$1" ]; then
+      rm -rf "$dest"
+      echo "cosmo: no data.tar.* inside $filename" >&2
+      exit 1
+    fi
+    case $1 in
+      *.zst)
+        if ! command -v zstd >/dev/null 2>&1 && ! command -v unzstd >/dev/null 2>&1; then
+          rm -rf "$dest"
+          echo "cosmo: cannot extract $filename: data.tar.zst needs zstd (or dpkg-deb)" >&2
+          exit 1
+        fi
+        ;;
+      *.xz)
+        if ! command -v xz >/dev/null 2>&1; then
+          rm -rf "$dest"
+          echo "cosmo: cannot extract $filename: data.tar.xz needs xz (or dpkg-deb)" >&2
+          exit 1
+        fi
+        ;;
+    esac
+    if ! tar -xf "$1" -C "$dest"; then
+      rm -rf "$dest"
+      echo "cosmo: tar failed to extract $filename" >&2
+      exit 1
+    fi
+  else
+    rm -rf "$dest"
+    echo "cosmo: cannot extract $filename: need dpkg-deb, or ar + tar" >&2
+    exit 1
+  fi
+
+  if [ ! -x "$toolchain_jank" ]; then
+    echo "cosmo: bootstrap failed: $toolchain_jank not executable after extract" >&2
+    exit 1
+  fi
+  "$toolchain_jank" print-binary-version >&2
+  echo "cosmo: host jank ready: $toolchain_jank" >&2
+}
+
+jank=$(find_jank) || {
+  bootstrap_jank
+  jank=$toolchain_jank
+}
+
+# Include dir next to the jank binary (<prefix>/lib/jank/0.1/include);
+# fall back to the toolchain layout.
+jank_prefix=$(dirname -- "$(dirname -- "$jank")")
+include_dir=$jank_prefix/lib/jank/0.1/include
+if [ ! -d "$include_dir" ]; then
+  include_dir=$kit_root/.toolchain/host-jank/usr/local/lib/jank/0.1/include
+fi
+
+KIT_ROOT=$kit_root
+export KIT_ROOT
+JANK_BIN=$jank
+export JANK_BIN
+# cosmo.build requires kit.manifest, so the kit sources ride along:
+# src in a checkout (and in the prebuilt bundle), lib when only the
+# lib -> src symlink layout is present.
+kit_src=$kit_root/src
+if [ ! -d "$kit_src" ]; then
+  kit_src=$kit_root/lib
+fi
+exec "$jank" -I "$include_dir" --module-path "$kit_root/tools:$kit_src" \
+  run-main cosmo.main -- "$@"

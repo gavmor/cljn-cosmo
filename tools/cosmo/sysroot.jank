@@ -1,0 +1,538 @@
+(ns cosmo.sysroot
+  "Cross-compile target-side static runtime and opt-in capability archives into .cosmo-sysroot
+   (replaces scripts/patch-vendor.py,
+   scripts/build_runtime.py, and scripts/build-{sysroot,net,json}.sh).
+
+   Paths are plain strings (root is a directory path string, relative or
+   absolute). The JVM thread pool for runtime TUs becomes xargs -P over
+   per-TU shell commands (JOBS env, else nproc), each TU logging to
+   <sysroot>/obj/.logs/<obj>.log with its exit code in a .status file;
+   results are then reported in source order and failures retried at -O0
+   sequentially, as before. Without xargs (or with JOBS=1) TUs compile
+   sequentially. JOBS also feeds the cmake -j flags."
+  (:require [clojure.string :as str]
+            [cosmo.fetch :as fetch]
+            [cosmo.sh :as sh])
+  (:include "chrono" "filesystem" "string" "system_error"))
+
+(cpp/raw "
+static inline long long cosmo_sysroot_mtime_ns(char const *p) {
+  std::error_code ec;
+  auto t = std::filesystem::last_write_time(std::filesystem::path(p), ec);
+  if (ec) {
+    return -1;
+  }
+  return static_cast<long long>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          t.time_since_epoch())
+          .count());
+}
+")
+
+(def jank-includes
+  ["include/cpp"
+   "third-party/nanobench/include"
+   "third-party/folly"
+   "third-party/bdwgc/include"
+   "third-party/immer"
+   "third-party/zip/src"
+   "third-party/cpptrace/include"
+   "third-party/boost-preprocessor/include"
+   "third-party/boost-multiprecision/include"
+   "third-party/boost-process/include"
+   "third-party/stduuid/include"
+   "third-party/json/include"])
+
+(def jank-defs
+  ["-DJANK_VERSION=\"jank-0.1-alpha\""
+   "-DJANK_RESOURCE_DIR=\"../lib/jank/0.1\""
+   "-DGC_THREADS"
+   "-DPOINTER_MASK=0x0000FFFFFFFFFFFF"
+   "-DIMMER_HAS_LIBGC=1"
+   "-DIMMER_TAGGED_NODE=0"
+   "-DHAVE_CXX14=1"
+   "-DFOLLY_HAVE_JEMALLOC=0"
+   "-DFOLLY_HAVE_TCMALLOC=0"
+   "-DFOLLY_ASSUME_NO_JEMALLOC=1"
+   "-DFOLLY_ASSUME_NO_TCMALLOC=1"
+   "-DCPPTRACE_STATIC_DEFINE"
+   "-DJANK_CLANG_MAJOR_VERSION=\"23\""
+   "-DNDEBUG"])
+
+(def heavy-tus #{"math.cpp" "range.cpp"})
+
+;; ---------- path helpers (paths are strings) ----------
+
+(defn- join-path [base & parts]
+  (reduce (fn [acc part] (str acc "/" part)) (str base) parts))
+
+(defn- base-name [path]
+  (last (str/split (str path) #"/")))
+
+(defn- parent-of [path]
+  (let [p (str path)
+        parent (str/join "/" (drop-last (str/split p #"/")))]
+    (cond
+      (not (str/blank? parent)) parent
+      (str/starts-with? p "/") "/"
+      :else ".")))
+
+(defn- executable? [path]
+  (zero? (:exit (sh/capture "test" "-x" (str path)))))
+
+(defn- jobs-count
+  "Parallel job count: JOBS env when set (must parse as an integer),
+   else nproc, else 4. Always at least 1."
+  []
+  (let [env-jobs (sh/getenv "JOBS")
+        n (if env-jobs
+            (let [parsed (parse-long (str/trim env-jobs))]
+              (when-not parsed
+                (throw (ex-info (str "JOBS is not an integer: " env-jobs) {})))
+              parsed)
+            (let [{:keys [exit out]} (sh/capture "nproc")]
+              (or (when (zero? exit) (parse-long (str/trim out))) 4)))]
+    (if (< n 1) 1 n)))
+
+(defn- resolve-tool [root env-key default-name]
+  (or (sh/getenv env-key)
+      (sh/which default-name)
+      (let [fallback (join-path root ".toolchain/cosmocc/bin" default-name)]
+        (when (executable? fallback) fallback))
+      (throw (ex-info (str "Required tool not found: " default-name " (run `mise install`)") {}))))
+
+(defn- run-cmd!
+  "Runs argv (vector), capturing stdout (stderr inherited, so it stays
+   visible); optional env-map of extra environment variables. Returns
+   stdout; throws ex-info {:cmd :exit} on nonzero exit."
+  [cmd & [env-map]]
+  (let [{:keys [exit out]} (if env-map
+                             (apply sh/capture {:env env-map} cmd)
+                             (apply sh/capture cmd))]
+    (when-not (zero? exit)
+      (throw (ex-info (str "Command failed (" exit "): " (str/join " " cmd) "\n" out)
+                      {:cmd (vec cmd) :exit exit})))
+    out))
+
+(defn extract-cmake-list
+  "Pull .cpp/.c paths out of the parenthesised CMake block after anchor."
+  [cmake-text anchor]
+  (let [i (str/index-of cmake-text anchor)]
+    (when-not i
+      (throw (ex-info (str "Anchor not found in CMakeLists: " anchor) {})))
+    (let [j (str/index-of cmake-text "(" i)]
+      (loop [k j depth 0]
+        (let [ch (nth cmake-text k)
+              d (cond (= ch \() (inc depth)
+                      (= ch \)) (dec depth)
+                      :else depth)]
+          (if (zero? d)
+            (let [block (-> (subs cmake-text j k)
+                            (str/replace #"#.*" ""))]
+              (vec (re-seq #"[\w./+-]+\.(?:cpp|c)\b" block)))
+            (recur (inc k) d)))))))
+
+(defn- patch-file! [f guard-str replace-pairs label]
+  (when (sh/file? f)
+    (let [s (slurp f)]
+      (when-not (and guard-str (str/includes? s guard-str))
+        (let [s2 (reduce (fn [acc [old new]] (str/replace acc old new)) s replace-pairs)]
+          (when-not (= s s2)
+            (spit f s2)
+            (sh/log! "patched" label)))))))
+
+(defn patch-vendor!
+  "Apply idempotent Cosmopolitan compatibility patches to vendored clojurenative."
+  [cr]
+  (patch-file! (join-path cr "third-party/cpptrace/src/platform/platform.hpp")
+               "__COSMOPOLITAN__"
+               [["#elif defined(__linux)" "#elif defined(__linux) || defined(__COSMOPOLITAN__)"]]
+               "cpptrace platform.hpp")
+  (patch-file! (join-path cr "include/cpp/jank/runtime/core.hpp")
+               "using delay_ref"
+               [["    using atom_ref = oref<struct atom>;"
+                 "    using atom_ref = oref<struct atom>;\n    using delay_ref = oref<struct delay>;"]]
+               "jank runtime/core.hpp (delay_ref)")
+  (patch-file! (join-path cr "src/cpp/jank/util/environment.cpp")
+               "__COSMOPOLITAN__"
+               [["#elif defined(__linux__)" "#elif defined(__linux__) || defined(__COSMOPOLITAN__)"]]
+               "jank util/environment.cpp (process_path)")
+  (patch-file! (join-path cr "third-party/folly/folly/lang/SafeAssert.cpp")
+               nil
+               [["constexpr std::pair<int, const char*> errors[]"
+                 "const std::pair<int, const char*> errors[]"]]
+               "folly SafeAssert.cpp (constexpr errors)")
+  (patch-file! (join-path cr "src/cpp/jank/runtime/core.cpp")
+               "__COSMOPOLITAN__"
+               [["      if constexpr(jtl::current_platform != jtl::platform::macos_like)\n      {\n        GC_stack_base sb{};\n        GC_get_stack_base(&sb);\n        GC_register_my_thread(&sb);\n      }"
+                 "#ifndef __COSMOPOLITAN__\n      if constexpr(jtl::current_platform != jtl::platform::macos_like)\n      {\n        GC_stack_base sb{};\n        GC_get_stack_base(&sb);\n        GC_register_my_thread(&sb);\n      }\n#endif"]
+                ["        if constexpr(jtl::current_platform != jtl::platform::macos_like)\n        {\n          GC_unregister_my_thread();\n        }"
+                 "#ifndef __COSMOPOLITAN__\n        if constexpr(jtl::current_platform != jtl::platform::macos_like)\n        {\n          GC_unregister_my_thread();\n        }\n#endif"]]
+               "jank runtime/core.cpp (GC thread registration)")
+  (patch-file! (join-path cr "src/cpp/jank/codegen/api.cpp")
+               nil
+               [["    trans.assoc_in_place(va_arg(args, jank::runtime::object *),\n                         /* NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) */\n                         va_arg(args, jank::runtime::object *));"
+                 "    auto *const k{ va_arg(args, jank::runtime::object *) };\n    auto *const v{ va_arg(args, jank::runtime::object *) };\n    trans.assoc_in_place(k, v);"]]
+               "codegen/api.cpp (va_arg evaluation order)")
+  (patch-file! (join-path cr "src/cpp/jank/c_api.cpp")
+               nil
+               [["      trans.assoc_in_place(reinterpret_cast<object *>(va_arg(args, jank_object_ref)),\n                           /* NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) */\n                           reinterpret_cast<object *>(va_arg(args, jank_object_ref)));"
+                 "      auto *const k{ reinterpret_cast<object *>(va_arg(args, jank_object_ref)) };\n      auto *const v{ reinterpret_cast<object *>(va_arg(args, jank_object_ref)) };\n      trans.assoc_in_place(k, v);"]]
+               "c_api.cpp (va_arg evaluation order)")
+  (let [gc-priv (join-path cr "third-party/bdwgc/include/private/gc_priv.h")]
+    (when (sh/file? gc-priv)
+      (let [s (-> (slurp gc-priv)
+                  (str/replace "#ifndef SIGRTMIN\n#define SIGRTMIN 34 /* COSMO_SIGRTMIN_FALLBACK */\n#endif\n" ""))]
+        (if-not (str/includes? s "COSMO_SIG_SUSPEND_FALLBACK")
+          (do (spit gc-priv (str "#define SIG_SUSPEND SIGUSR1 /* COSMO_SIG_SUSPEND_FALLBACK */\n" s))
+              (sh/log! "patched bdwgc gc_priv.h (SIG_SUSPEND=SIGUSR1)"))
+          (spit gc-priv s)))))
+  (patch-file! (join-path cr "include/cpp/jank/read/reparse.hpp")
+               "using persistent_hash_map_ref"
+               [["  using persistent_vector_sequence_ref = oref<struct persistent_vector_sequence>;"
+                 "  using persistent_vector_sequence_ref = oref<struct persistent_vector_sequence>;\n  using persistent_array_map_ref = oref<struct persistent_array_map>;\n  using persistent_hash_map_ref = oref<struct persistent_hash_map>;"]]
+               "jank read/reparse.hpp (map ref aliases)"))
+
+(defn- runtime-sources [root cr]
+  (let [cmake (slurp (join-path cr "CMakeLists.txt"))
+        folly (slurp (join-path cr "cmake/dependency/folly.cmake"))
+        rel (->> (concat (extract-cmake-list cmake "add_library(\n  jank_common_lib STATIC")
+                         (extract-cmake-list cmake "add_library(\n  jank_static_lib STATIC")
+                         (extract-cmake-list folly "set(\n  folly_sources")
+                         ["third-party/nanobench/src/nanobench.cpp"
+                          "third-party/zip/src/zip.c"])
+                 (remove #(= % "third-party/folly/folly/concurrency/CacheLocality.cpp"))
+                 distinct
+                 (map #(join-path cr %)))
+        all (conj (vec rel) (join-path root "cpp/cache_locality_stub.cpp"))
+        missing (filter #(not (sh/file? %)) all)]
+    (when (seq missing)
+      (throw (ex-info (str "Missing runtime sources (submodules fetched?):\n"
+                           (str/join "\n" missing)) {})))
+    all))
+
+(defn- obj-for-src [root cr objdir src]
+  (let [sp (sh/canonical src)
+        crp (sh/canonical cr)
+        rp (sh/canonical root)
+        rel (cond
+              (str/starts-with? sp (str crp "/")) (subs sp (inc (count crp)))
+              (str/starts-with? sp (str rp "/")) (subs sp (inc (count rp)))
+              :else sp)]
+    (join-path objdir (str (str/replace rel "/" "__") ".o"))))
+
+(defn- shell-argv
+  "Shell string for argv with TMPDIR set, each word sh-quoted."
+  [tmpdir argv]
+  (str "TMPDIR=" (sh/sh-quote tmpdir) " "
+       (str/join " " (map sh/sh-quote argv))))
+
+(defn- tu-plan
+  "Plan one runtime TU compile: {:src :obj :cached? :shell}. :shell is
+   nil when cached; otherwise a shell string compiling the TU (both
+   arch wrappers joined with && under SEQUENTIAL, one fat cosmocc
+   invocation otherwise), with TMPDIR set as in the original."
+  [root cr objdir cc cxx opt src]
+  (let [obj (obj-for-src root cr objdir src)
+        aarch-obj (join-path objdir ".aarch64" (base-name obj))]
+    (if (and (sh/file? obj) (sh/file? aarch-obj)
+             (>= (long (cpp/cosmo_sysroot_mtime_ns obj))
+                 (long (cpp/cosmo_sysroot_mtime_ns src))))
+      {:src src :obj obj :cached? true :shell nil}
+      (let [eff-opt (if (and (heavy-tus (base-name src)) (not= opt "-O0")) "-O0" opt)
+            c? (str/ends-with? (base-name src) ".c")
+            extra (remove str/blank? (str/split (or (sh/getenv "EXTRA_CXXFLAGS") "") #"\s+"))
+            base-flags (cond-> [eff-opt "-ffunction-sections" "-fdata-sections" "-w" "-fno-common"]
+                         (seq extra) (into extra)
+                         (not c?) (into ["-std=gnu++20" "-frtti" "-fexceptions"
+                                         "-include" (join-path root "cpp/cosmo_shim.hpp")])
+                         true (into jank-defs)
+                         true (conj (str "-I" (join-path root "cpp/stubs")))
+                         true (into (map #(str "-I" (join-path cr %)) jank-includes))
+                         true (into ["-c" src "-o"]))
+            tmpdir (or (sh/getenv "TMPDIR") (join-path root "target/tmp"))]
+        (sh/mkdirs tmpdir)
+        (sh/mkdirs (parent-of aarch-obj))
+        {:src src
+         :obj obj
+         :cached? false
+         :shell (if (seq (sh/getenv "SEQUENTIAL"))
+                  (let [bindir (parent-of cxx)]
+                    (str/join " && "
+                              (for [[arch out] [["x86_64" obj] ["aarch64" aarch-obj]]]
+                                (shell-argv tmpdir
+                                            (into [(join-path bindir (str arch "-unknown-cosmo-" (if c? "cc" "c++")))
+                                                   "-U__linux__"]
+                                                  (conj base-flags out))))))
+                  (shell-argv tmpdir
+                              (into [(if c? cc cxx)] (conj base-flags obj))))}))))
+
+(defn- tail-4000 [s]
+  (if (> (count s) 4000)
+    (subs s (- (count s) 4000))
+    s))
+
+(defn- execute-plan
+  "Runs one tu-plan sequentially; returns {:obj :ok? :log} with the
+   combined stdout+stderr tail as :log on failure, \"cached\" when
+   cached, \"\" on success."
+  [plan]
+  (if (:cached? plan)
+    {:obj (:obj plan) :ok? true :log "cached"}
+    (let [{:keys [exit out]} (sh/capture-shell (str "( " (:shell plan) " ) 2>&1"))]
+      {:obj (:obj plan)
+       :ok? (zero? exit)
+       :log (if (zero? exit) "" (tail-4000 out))})))
+
+(defn- compile-runtime-tu [root cr objdir cc cxx opt src]
+  (execute-plan (tu-plan root cr objdir cc cxx opt src)))
+
+(defn- run-plans-parallel
+  "Runs non-cached plans through xargs -P jobs. Each plan's shell runs
+   in a subshell logging to objdir/.logs/<obj>.log, exit code to the
+   sibling .status file. Returns result maps in plan order."
+  [objdir jobs plans]
+  (let [logdir (join-path objdir ".logs")]
+    (sh/mkdirs logdir)
+    (let [entries (mapv (fn [plan]
+                          (let [stem (base-name (:obj plan))
+                                log-file (join-path logdir (str stem ".log"))
+                                status-file (join-path logdir (str stem ".status"))]
+                            (sh/delete-tree status-file)
+                            {:plan plan
+                             :log-file log-file
+                             :status-file status-file
+                             :line (str "( " (:shell plan) " ) >"
+                                        (sh/sh-quote log-file)
+                                        " 2>&1; echo $? >"
+                                        (sh/sh-quote status-file))}))
+                        plans)
+          commands-file (join-path logdir "commands.txt")]
+      (spit commands-file (str (str/join "\n" (map :line entries)) "\n"))
+      ;; Each line is one xargs item (newline-delimited, no quote
+      ;; processing); sh -c 'eval "$1"' runs it. xargs' own exit is
+      ;; ignored: per-TU status files carry the real exit codes.
+      (sh/capture "xargs" "-a" commands-file "-d" "\n"
+                  "-P" (str jobs) "-n1" "sh" "-c" "eval \"$1\"" "sh")
+      (mapv (fn [{:keys [plan log-file status-file]}]
+              (let [status (when (sh/file? status-file)
+                             (parse-long (str/trim (slurp status-file))))
+                    log-text (if (sh/file? log-file) (slurp log-file) "")]
+                {:obj (:obj plan)
+                 :ok? (= 0 status)
+                 :log (cond
+                        (= 0 status) ""
+                        (nil? status) (tail-4000 (str log-text
+                                                      "\n(no exit status recorded; xargs run incomplete)"))
+                        :else (tail-4000 log-text))}))
+            entries))))
+
+(defn build-runtime! [root sysroot cr]
+  (let [objdir (join-path sysroot "obj")
+        libdir (join-path sysroot "lib")
+        cc (resolve-tool root "COSMOCC" "cosmocc")
+        cxx (resolve-tool root "COSMOCXX" "cosmoc++")
+        ar (resolve-tool root "COSMOAR" "cosmoar")
+        opt (or (sh/getenv "JANK_COSMO_OPT") "-Os")
+        jobs (jobs-count)
+        srcs (runtime-sources root cr)]
+    (sh/mkdirs objdir)
+    (sh/mkdirs libdir)
+    (sh/log! (str "runtime: " (count srcs) " TUs, " cxx " " opt ", -j" jobs))
+    (let [plans (mapv #(tu-plan root cr objdir cc cxx opt %) srcs)
+          to-compile (filterv #(not (:cached? %)) plans)
+          compiled (if (and (> jobs 1) (seq to-compile) (sh/which "xargs"))
+                     (run-plans-parallel objdir jobs to-compile)
+                     (mapv execute-plan to-compile))
+          by-obj (into {} (map (fn [plan result] [(:obj plan) result])
+                               to-compile compiled))
+          results (mapv (fn [plan]
+                          (assoc (if (:cached? plan)
+                                   {:obj (:obj plan) :ok? true :log "cached"}
+                                   (get by-obj (:obj plan)))
+                                 :src (:src plan)))
+                        plans)
+          objs (atom [])
+          failures (atom [])]
+      (doseq [[idx {:keys [obj ok? log src]}] (map-indexed vector results)]
+        (if ok?
+          (do (swap! objs conj obj)
+              (when-not (= log "cached")
+                (sh/log! (str "[" (inc idx) "/" (count srcs) "] " (base-name obj)))))
+          (do (swap! failures conj {:src src :obj obj :log log})
+              (sh/log! (str "[" (inc idx) "/" (count srcs) "] FAILED " (base-name obj) "\n" log)))))
+      (let [still (atom [])]
+        (doseq [{:keys [src obj]} @failures]
+          (sh/log! "retrying" (base-name obj) "at -O0")
+          (let [{:keys [ok? log]} (compile-runtime-tu root cr objdir cc cxx "-O0" src)]
+            (if ok? (swap! objs conj obj) (swap! still conj [obj log]))))
+        (when (seq @still)
+          (throw (ex-info (str (count @still) " runtime TU(s) failed") {}))))
+      (let [lib (join-path libdir "libjank-static-runtime.a")
+            aarch-lib (join-path libdir ".aarch64/libjank-static-runtime.a")]
+        (sh/delete-tree lib)
+        (sh/delete-tree aarch-lib)
+        (run-cmd! (into [ar "qc" lib] @objs))
+        (sh/log! (str "built " lib " (" (quot (sh/file-size lib) 1024)
+                      " KiB, " (count @objs) " objects)"))))))
+
+(defn build-base-sysroot! [root]
+  (let [sysroot (or (sh/getenv "SYSROOT") (join-path root ".cosmo-sysroot"))
+        jank-src (or (sh/getenv "JANK_SRC_DIR") (join-path root "vendor/clojurenative"))
+        cr (join-path jank-src "compiler+runtime")
+        cc (resolve-tool root "COSMOCC" "cosmocc")
+        cxx (resolve-tool root "COSMOCXX" "cosmoc++")
+        ar (resolve-tool root "COSMOAR" "cosmoar")
+        force? (= "1" (sh/getenv "FORCE"))
+        jobs (str (jobs-count))]
+    (sh/mkdirs (join-path sysroot "lib/.aarch64"))
+    (sh/mkdirs (join-path root "target/tmp"))
+    (sh/log! "cosmoc++:" cxx)
+    (patch-vendor! cr)
+    ;; 1. bdwgc
+    (when (or force? (not (sh/file? (join-path sysroot "lib/libgc.a"))))
+      (sh/log! "==> bdwgc")
+      (let [bdir (join-path root "target/bdwgc-build")]
+        (run-cmd! ["cmake" "-S" (join-path cr "third-party/bdwgc") "-B" bdir
+                   (str "-DCMAKE_C_COMPILER=" cc) (str "-DCMAKE_CXX_COMPILER=" cxx)
+                   (str "-DCMAKE_AR=" ar) "-DCMAKE_RANLIB=/bin/true"
+                   (str "-DCMAKE_C_COMPILER_AR=" ar) (str "-DCMAKE_CXX_COMPILER_AR=" ar)
+                   "-DCMAKE_C_COMPILER_RANLIB=/bin/true" "-DCMAKE_CXX_COMPILER_RANLIB=/bin/true"
+                   "-DCMAKE_BUILD_TYPE=Release" "-DBUILD_SHARED_LIBS=OFF"
+                   "-DGC_BUILD_SHARED_LIBS=OFF" "-Denable_cplusplus=ON" "-Dbuild_cord=OFF"
+                   "-Denable_docs=OFF" "-Denable_threads=ON" "-Denable_threads_discovery=OFF"
+                   "-Denable_parallel_mark=OFF" "-Denable_large_config=ON"
+                   "-Denable_throw_bad_alloc_library=ON"
+                   "-DCMAKE_C_FLAGS=-w -DPOINTER_MASK=0x0000FFFFFFFFFFFF"
+                   "-DCMAKE_CXX_FLAGS=-w -DPOINTER_MASK=0x0000FFFFFFFFFFFF"])
+        (run-cmd! ["cmake" "--build" bdir (str "-j" jobs) "--target" "gc" "gctba"])
+        (doseq [lib ["libgc.a" "libgctba.a"]]
+          (sh/copy-file (join-path bdir lib) (join-path sysroot "lib" lib))
+          (sh/copy-file (join-path bdir ".aarch64" lib) (join-path sysroot "lib/.aarch64" lib)))))
+    ;; 2. cpptrace subset
+    (when (or force? (not (sh/file? (join-path sysroot "lib/libcpptrace.a"))))
+      (sh/log! "==> cpptrace (subset)")
+      (let [objdir (join-path root "target/cpptrace-obj")
+            _ (sh/mkdirs objdir)
+            srcs ["src/cpptrace.cpp" "src/ctrace.cpp" "src/exceptions.cpp" "src/formatting.cpp"
+                  "src/from_current.cpp" "src/logging.cpp" "src/options.cpp" "src/utils.cpp"
+                  "src/prune_symbol.cpp" "src/demangle/demangle_with_cxxabi.cpp"
+                  "src/binary/safe_dl.cpp" "src/snippets/snippet.cpp"
+                  "src/symbols/symbols_core.cpp" "src/symbols/symbols_with_nothing.cpp"
+                  "src/unwind/unwind_with_unwind.cpp"
+                  "src/utils/io/file.cpp" "src/utils/io/memory_file_view.cpp"
+                  "src/utils/error.cpp" "src/utils/microfmt.cpp" "src/utils/replace_all.cpp"
+                  "src/utils/string_view.cpp" "src/utils/utils.cpp"
+                  "src/platform/memory_mapping.cpp"]
+            objs (mapv (fn [rel]
+                         (let [obj (join-path objdir (str (str/replace rel "/" "_") ".o"))]
+                           (run-cmd! [cxx "-std=c++20" "-O1" "-w"
+                                      "-DCPPTRACE_STATIC_DEFINE" "-DCPPTRACE_NO_STD_FORMAT"
+                                      "-DCPPTRACE_GET_SYMBOLS_WITH_NOTHING" "-DCPPTRACE_UNWIND_WITH_UNWIND"
+                                      "-DCPPTRACE_DEMANGLE_WITH_CXXABI"
+                                      (str "-I" (join-path cr "third-party/cpptrace/include"))
+                                      (str "-I" (join-path cr "third-party/cpptrace/src"))
+                                      "-c" (join-path cr "third-party/cpptrace" rel)
+                                      "-o" obj])
+                           obj))
+                       srcs)
+            stub-obj (join-path objdir "cpptrace_stubs.o")]
+        (run-cmd! [cxx "-std=c++20" "-O1" "-w" "-DCPPTRACE_STATIC_DEFINE"
+                   (str "-I" (join-path cr "third-party/cpptrace/include"))
+                   "-c" (join-path root "cpp/cpptrace_stubs.cpp")
+                   "-o" stub-obj])
+        (sh/delete-tree (join-path sysroot "lib/libcpptrace.a"))
+        (sh/delete-tree (join-path sysroot "lib/.aarch64/libcpptrace.a"))
+        (run-cmd! (into [ar "qc" (join-path sysroot "lib/libcpptrace.a")]
+                        (conj objs stub-obj)))))
+    ;; 3. jank static runtime
+    (sh/log! "==> jank static runtime")
+    (build-runtime! root sysroot cr)))
+
+(defn build-net! [root]
+  (let [sysroot (or (sh/getenv "SYSROOT") (join-path root ".cosmo-sysroot"))
+        net-dir (join-path root "vendor/net")
+        cc (resolve-tool root "COSMOCC" "cosmocc")
+        cxx (resolve-tool root "COSMOCXX" "cosmoc++")
+        ar (resolve-tool root "COSMOAR" "cosmoar")
+        bindir (parent-of cxx)
+        force? (= "1" (sh/getenv "FORCE"))
+        jobs (str (jobs-count))]
+    (sh/mkdirs (join-path sysroot "lib/.aarch64"))
+    (sh/mkdirs (join-path sysroot "include"))
+    (when-not (sh/file? (join-path net-dir "mbedtls/include/mbedtls/ssl.h"))
+      (fetch/fetch-net! root))
+    (let [cfg (join-path sysroot "include/mbedtls_user_config.h")]
+      (spit cfg "#pragma once\n#define MBEDTLS_THREADING_C\n#define MBEDTLS_THREADING_PTHREAD\n")
+      (when (or force?
+                (not (sh/file? (join-path sysroot "lib/libmbedtls.a")))
+                (not (sh/file? (join-path sysroot "lib/.aarch64/libmbedtls.a"))))
+        (sh/log! "==> mbedtls (MBEDTLS_THREADING_C)")
+        (let [bdir (join-path root "target/mbedtls-build")]
+          (run-cmd! ["cmake" "-S" (join-path net-dir "mbedtls") "-B" bdir
+                     (str "-DCMAKE_C_COMPILER=" cc)
+                     (str "-DCMAKE_AR=" ar) "-DCMAKE_RANLIB=/bin/true"
+                     (str "-DCMAKE_C_COMPILER_AR=" ar) "-DCMAKE_C_COMPILER_RANLIB=/bin/true"
+                     "-DCMAKE_BUILD_TYPE=Release"
+                     "-DENABLE_TESTING=OFF" "-DENABLE_PROGRAMS=OFF" "-DUSE_SHARED_MBEDTLS_LIBRARY=OFF"
+                     (str "-DCMAKE_C_FLAGS=-Os -ffunction-sections -fdata-sections -w -DMBEDTLS_USER_CONFIG_FILE='\"" cfg "\"'")])
+          (run-cmd! ["cmake" "--build" bdir (str "-j" jobs) "--target" "mbedtls" "mbedx509" "mbedcrypto"])
+          (doseq [lib ["libmbedtls.a" "libmbedx509.a" "libmbedcrypto.a"]]
+            (sh/copy-file (join-path bdir "library" lib) (join-path sysroot "lib" lib))
+            (sh/copy-file (join-path bdir "library/.aarch64" lib) (join-path sysroot "lib/.aarch64" lib)))))
+      (when (or force?
+                (not (sh/file? (join-path sysroot "lib/libada.a")))
+                (not (sh/file? (join-path sysroot "lib/.aarch64/libada.a"))))
+        (sh/log! "==> ada-url")
+        (let [obj (join-path root "target/ada-obj/ada.o")
+              aobj (join-path root "target/ada-obj/.aarch64/ada.o")]
+          (sh/mkdirs (parent-of aobj))
+          (if (seq (sh/getenv "SEQUENTIAL"))
+            (do
+              (run-cmd! [(join-path bindir "x86_64-unknown-cosmo-c++") "-U__linux__"
+                         "-std=gnu++20" "-Os" "-ffunction-sections" "-fdata-sections" "-w"
+                         "-c" (join-path net-dir "ada.cpp") "-o" obj])
+              (run-cmd! [(join-path bindir "aarch64-unknown-cosmo-c++") "-U__linux__"
+                         "-std=gnu++20" "-Os" "-ffunction-sections" "-fdata-sections" "-w"
+                         "-c" (join-path net-dir "ada.cpp") "-o" aobj]))
+            (run-cmd! [cxx "-std=gnu++20" "-Os" "-ffunction-sections" "-fdata-sections" "-w"
+                       "-c" (join-path net-dir "ada.cpp") "-o" obj]))
+          (sh/delete-tree (join-path sysroot "lib/libada.a"))
+          (sh/delete-tree (join-path sysroot "lib/.aarch64/libada.a"))
+          (run-cmd! [ar "qc" (join-path sysroot "lib/libada.a") obj]))))))
+
+(defn build-json! [root]
+  (let [sysroot (or (sh/getenv "SYSROOT") (join-path root ".cosmo-sysroot"))
+        json-dir (join-path root "vendor/json")
+        cc (resolve-tool root "COSMOCC" "cosmocc")
+        ar (resolve-tool root "COSMOAR" "cosmoar")
+        bindir (parent-of cc)
+        force? (= "1" (sh/getenv "FORCE"))]
+    (sh/mkdirs (join-path sysroot "lib/.aarch64"))
+    (when-not (sh/file? (join-path json-dir "yyjson.c"))
+      (fetch/fetch-json! root))
+    (when (or force?
+              (not (sh/file? (join-path sysroot "lib/libyyjson.a")))
+              (not (sh/file? (join-path sysroot "lib/.aarch64/libyyjson.a"))))
+      (sh/log! "==> yyjson")
+      (let [obj (join-path root "target/yyjson-obj/yyjson.o")
+            aobj (join-path root "target/yyjson-obj/.aarch64/yyjson.o")]
+        (sh/mkdirs (parent-of aobj))
+        (if (seq (sh/getenv "SEQUENTIAL"))
+          (do
+            (run-cmd! [(join-path bindir "x86_64-unknown-cosmo-cc") "-U__linux__"
+                       "-Os" "-ffunction-sections" "-fdata-sections" "-w"
+                       "-c" (join-path json-dir "yyjson.c") "-o" obj])
+            (run-cmd! [(join-path bindir "aarch64-unknown-cosmo-cc") "-U__linux__"
+                       "-Os" "-ffunction-sections" "-fdata-sections" "-w"
+                       "-c" (join-path json-dir "yyjson.c") "-o" aobj]))
+          (run-cmd! [cc "-Os" "-ffunction-sections" "-fdata-sections" "-w"
+                     "-c" (join-path json-dir "yyjson.c") "-o" obj]))
+        (sh/delete-tree (join-path sysroot "lib/libyyjson.a"))
+        (sh/delete-tree (join-path sysroot "lib/.aarch64/libyyjson.a"))
+        (run-cmd! [ar "qc" (join-path sysroot "lib/libyyjson.a") obj])))))
+
+(defn build-all! [root]
+  (build-base-sysroot! root)
+  (build-net! root)
+  (build-json! root))

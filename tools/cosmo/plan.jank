@@ -1,21 +1,39 @@
-(ns leiningen.cosmo.plan
+(ns cosmo.plan
   "Functional core for prebuilt kit resolution and manifest validation.
-  Pure data in, pure plan or accumulated errors out — no filesystem or network IO."
-  (:require [clojure.edn :as edn]
-            [clojure.string :as str]))
+   Pure data in, pure plan or accumulated errors out; no filesystem or
+   network IO except detect-host's zero-arity uname lookup.
+   Pure planning logic on host jank."
+  (:require [clojure.string :as str]
+            [cosmo.sh :as sh]))
 
 (def schema-version 1)
 
+(defn- uname-field
+  "Trimmed stdout of `uname <flag>`, or nil when uname is unavailable."
+  [flag]
+  (let [{:keys [exit out]} (sh/capture "uname" flag)
+        value (str/trim out)]
+    (when (and (zero? exit) (not (str/blank? value)))
+      value)))
+
 (defn detect-host
-  "Normalize JVM os.name and os.arch to kit host identifiers."
-  ([] (detect-host (System/getProperty "os.name") (System/getProperty "os.arch")))
+  "Normalize OS and arch names to kit host identifiers, e.g. \"linux-x86_64\".
+   Zero-arity reads the host via uname -s / uname -m (falling back to the
+   OS / PROCESSOR_ARCHITECTURE environment variables where uname is absent,
+   e.g. native Windows). Two-arity normalizes JVM-style os.name/os.arch or
+   uname-style values alike."
+  ([] (cosmo.plan/detect-host (or (uname-field "-s") (sh/getenv "OS"))
+                              (or (uname-field "-m") (sh/getenv "PROCESSOR_ARCHITECTURE"))))
   ([os-name os-arch]
    (let [os-l (str/lower-case (or os-name ""))
          arch-l (str/lower-case (or os-arch ""))
          os (cond
               (str/includes? os-l "linux") "linux"
               (or (str/includes? os-l "mac") (str/includes? os-l "darwin")) "darwin"
-              (str/includes? os-l "win") "windows"
+              (or (str/includes? os-l "win")
+                  (str/includes? os-l "mingw")
+                  (str/includes? os-l "msys")
+                  (str/includes? os-l "cygwin")) "windows"
               :else os-l)
          arch (case arch-l
                 ("amd64" "x86_64" "x64") "x86_64"
@@ -30,23 +48,33 @@
                 (re-matches #"[0-9a-fA-F]{64}" s))))
 
 (defn parse-app-edn
-  "Safely parse app.edn using clojure.edn (never evaluates #=)."
+  "Parse app.edn text; the top-level form must be a map.
+
+   Host jank has no clojure.edn, so this uses read-string with
+   *read-eval* bound false. The jank reader does not support the #=
+   eval tag at all (it is a reader error, converted to ex-info here),
+   but read-string is still the full reader, not an EDN reader: only
+   parse trusted local files such as the project's own app.edn."
   [text]
-  (try
-    (let [data (edn/read-string text)]
-      (if (map? data)
-        data
-        (throw (ex-info "app.edn top-level form must be a map"
-                        {:code :kit/invalid-manifest}))))
-    (catch clojure.lang.ExceptionInfo e
-      (throw e))
-    (catch Exception e
-      (throw (ex-info (str "Failed to parse app.edn: " (.getMessage e))
-                      {:code :kit/invalid-manifest}
-                      e)))))
+  (when (str/blank? (str text))
+    (throw (ex-info "Failed to parse app.edn: empty input"
+                    {:code :kit/invalid-manifest})))
+  (let [data (try
+               (binding [*read-eval* false]
+                 (read-string text))
+               (catch cpp/jank.error_ref _
+                 (throw (ex-info "Failed to parse app.edn: invalid EDN"
+                                 {:code :kit/invalid-manifest})))
+               (catch cpp/std.exception e
+                 (throw (ex-info (str "Failed to parse app.edn: " (.what e))
+                                 {:code :kit/invalid-manifest}))))]
+    (if (map? data)
+      data
+      (throw (ex-info "app.edn top-level form must be a map"
+                      {:code :kit/invalid-manifest})))))
 
 (defn extract-manifest
-  "Extract kit manifest map from either a Leiningen project map (:cosmo) or parsed app.edn."
+  "Extract kit manifest map from either a project.clj :cosmo map or parsed app.edn."
   [project-or-edn]
   (if (contains? project-or-edn :cosmo)
     (let [c (:cosmo project-or-edn)]

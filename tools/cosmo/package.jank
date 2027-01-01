@@ -1,0 +1,261 @@
+(ns cosmo.package
+  "Package a prebuilt kit tarball and versioned kit-release.json manifest
+   (replaces scripts/package_kit.py).
+   Kit packaging on host jank:
+   paths are strings instead of java.io.File, copying walks list-dir
+   recursively (symlinks recreated via ln -s), and tar runs through
+   cosmo.sh capture with stderr preserved for error messages."
+  (:require [clojure.data.json :as json]
+            [clojure.string :as str]
+            [cosmo.cache :as cache]
+            [cosmo.plan :as plan]
+            [cosmo.sh :as sh]))
+
+(def ^:private excluded-names
+  #{".git" ".github" "__pycache__" ".pytest_cache" "target"})
+
+(def ^:private required-relative-paths
+  ["src/kit/manifest.jank"
+   "tools/cosmo/main.jank"
+   "bin/cosmo"
+   "cpp"
+   ".toolchain/host-jank/usr/local/bin/jank"
+   ".cosmo-sysroot/lib/libjank-static-runtime.a"
+   ".cosmo-sysroot/lib/libgc.a"
+   ".cosmo-sysroot/lib/libcpptrace.a"])
+
+(def ^:private optional-relative-paths
+  [".toolchain/cosmocc"
+   "vendor/clojurenative/compiler+runtime/include"
+   "vendor/clojurenative/compiler+runtime/src/jank/clojure"
+   "vendor/clojurenative/compiler+runtime/third-party/bdwgc/include"
+   "vendor/clojurenative/compiler+runtime/third-party/folly"
+   "vendor/clojurenative/compiler+runtime/third-party/immer"
+   "vendor/clojurenative/compiler+runtime/third-party/cpptrace/include"
+   "vendor/clojurenative/compiler+runtime/third-party/nanobench/include"
+   "vendor/clojurenative/compiler+runtime/third-party/boost-preprocessor/include"
+   "vendor/clojurenative/compiler+runtime/third-party/boost-multiprecision/include"
+   "vendor/clojurenative/compiler+runtime/third-party/boost-process/include"
+   "vendor/clojurenative/compiler+runtime/third-party/stduuid/include"
+   "vendor/clojurenative/compiler+runtime/third-party/zip/src"
+   "vendor/clojurenative/compiler+runtime/third-party/json/include"
+   "vendor/gui"
+   "vendor/net"
+   "vendor/json"
+   "vendor/image"
+   "vendor/palanteer"])
+
+;; ---------- path helpers (strings, \"/\"-separated) ----------
+
+(defn- join-path
+  "Joins path segments with \"/\". An absolute segment replaces what came
+   before it (Path.resolve semantics); empty segments are skipped."
+  [base & parts]
+  (reduce (fn [acc part]
+            (let [part (str part)]
+              (cond
+                (str/blank? part) acc
+                (str/starts-with? part "/") part
+                (str/blank? acc) part
+                (str/ends-with? acc "/") (str acc part)
+                :else (str acc "/" part))))
+          (str base)
+          parts))
+
+(defn- parent-dir
+  "Parent of path as a string: \"a/b\" -> \"a\", \"a\" -> \".\", \"/a\" -> \"/\"."
+  [path]
+  (let [p (str/replace (str path) #"/+$" "")
+        idx (str/last-index-of p "/")]
+    (cond
+      (str/blank? p) "."
+      (nil? idx) "."
+      (zero? idx) "/"
+      :else (subs p 0 idx))))
+
+(defn- base-name
+  "Final segment of path: \"a/b\" -> \"b\", \"a/b/\" -> \"b\"."
+  [path]
+  (let [p (str/replace (str path) #"/+$" "")
+        idx (str/last-index-of p "/")]
+    (if (nil? idx)
+      p
+      (subs p (inc idx)))))
+
+(def ^:private cwd-cache (atom nil))
+
+(defn- cwd []
+  (or @cwd-cache
+      (let [{:keys [exit out]} (sh/capture "pwd")
+            dir (str/trim out)]
+        (when (and (zero? exit) (not (str/blank? dir)))
+          (reset! cwd-cache dir)
+          dir))))
+
+(defn- absolute-path
+  "Absolute form of path (relative paths resolved against the cwd).
+   Like File.getAbsolutePath: no symlink resolution, no normalization
+   of \".\" or \"..\" segments."
+  [path]
+  (let [p (str path)]
+    (if (str/starts-with? p "/")
+      p
+      (join-path (or (cwd) ".") p))))
+
+(defn- capture-with-err
+  "Runs argv capturing stdout and stderr separately.
+   Returns {:exit <n> :out <string> :err <string>}; never throws on
+   nonzero exit. (cosmo.sh/capture inherits stderr instead.)"
+  [argv]
+  (let [tmp (sh/temp-dir "cosmo-capture-")
+        err-file (join-path tmp "stderr.txt")]
+    (try
+      (let [cmd (str (str/join " " (map sh/sh-quote argv))
+                     " 2>" (sh/sh-quote err-file))
+            {:keys [exit out]} (sh/capture-shell cmd)
+            err (if (sh/file? err-file) (slurp err-file) "")]
+        {:exit exit :out out :err err})
+      (finally
+        (sh/delete-tree tmp)))))
+
+;; ---------- filtered copy ----------
+
+(defn- symlink-paths
+  "Set of symlink paths at or under root (one find pass, excluded
+   directory names pruned). Paths containing newlines are not supported,
+   matching cosmo.sh/list-dir."
+  [root]
+  (let [prune-args (vec (concat ["(" "-name" (first excluded-names)]
+                                (mapcat (fn [n] ["-o" "-name" n])
+                                        (rest excluded-names))
+                                [")" "-prune" "-o" "-type" "l" "-print"]))
+        {:keys [exit out]} (apply sh/capture "find" (str root) prune-args)]
+    (if (zero? exit)
+      (set (remove str/blank? (str/split-lines out)))
+      ;; find failed (e.g. root vanished); fall back to per-entry checks
+      ;; in copy-filtered-tree! by returning nil.
+      nil)))
+
+(defn- symlink? [path symlink-set]
+  (if (some? symlink-set)
+    (contains? symlink-set (str path))
+    (zero? (:exit (sh/capture "test" "-L" (str path))))))
+
+(defn- copy-filtered-tree!
+  [src dst symlink-set]
+  (cond
+    (excluded-names (base-name src)) nil
+
+    (symlink? src symlink-set)
+    (let [{:keys [exit out]} (sh/capture "readlink" (str src))
+          target (str/replace out #"\n$" "")]
+      (when-not (zero? exit)
+        (throw (ex-info (str "readlink failed for " src) {:path (str src)})))
+      (sh/mkdirs (parent-dir dst))
+      (sh/run! "ln" "-s" target (str dst)))
+
+    (sh/dir? src)
+    (do
+      (sh/mkdirs dst)
+      (doseq [child-name (sh/list-dir src)]
+        (copy-filtered-tree! (join-path src child-name)
+                             (join-path dst child-name)
+                             symlink-set)))
+
+    (sh/file? src)
+    ;; copy-file preserves permissions (the executable bit on the
+    ;; bundled jank binary matters) but not mtime; the JVM original
+    ;; used COPY_ATTRIBUTES and preserved both.
+    (sh/copy-file src dst)
+
+    :else nil))
+
+(defn- copy-filtered!
+  [src dst]
+  (copy-filtered-tree! (str src) (str dst) (symlink-paths src)))
+
+(defn- detect-capabilities [kit-root]
+  (let [syslib (join-path kit-root ".cosmo-sysroot/lib")]
+    (cond-> ["ui/core"]
+      (sh/dir? (join-path kit-root "vendor/gui/implot")) (conj "ui/plots")
+      (sh/dir? (join-path kit-root "vendor/gui/imnodes")) (conj "ui/nodes")
+      (sh/file? (join-path kit-root "cpp/kit_test_driver.cpp")) (conj "ui/test-driver")
+      (and (sh/file? (join-path syslib "libmbedtls.a"))
+           (sh/file? (join-path syslib "libada.a"))) (conj "net/http")
+      (sh/file? (join-path syslib "libyyjson.a")) (conj "data/json")
+      (sh/file? (join-path kit-root "vendor/image/stb_image.h")) (conj "media/image")
+      (sh/file? (join-path kit-root "vendor/gui/imgui-file-dialog/ImGuiFileDialog.cpp")) (conj "ui/file-dialog")
+      (sh/file? (join-path kit-root "vendor/gui/imwindow/ImWindow/ImwWindowManager.cpp")) (conj "ui/imwindow"))))
+
+(defn- file-url
+  "file:// URL for an absolute path, percent-encoding the characters
+   that would break URL parsing. (The JVM original emitted
+   File.toURI's file:/abs/path form; cosmo.cache/download-to-file!
+   accepts both.)"
+  [abs-path]
+  (str "file://"
+       (-> abs-path
+           (str/replace "%" "%25")
+           (str/replace " " "%20")
+           (str/replace "#" "%23")
+           (str/replace "?" "%3F"))))
+
+(defn package-kit!
+  "Bundle kit-root into out-dir/cljn-cosmo-kit-<version>-<host>.tar.gz and
+  out-dir/kit-release.json. kit-root and out-dir are path strings.
+  Returns {:archive <abs path> :manifest <abs path> :sha256 ...
+           :version ... :host ...}."
+  [{:keys [kit-root out-dir version host base-url abi]
+    :or {abi "gui-bridge-v1"}}]
+  (let [kit-dir (str kit-root)
+        out (str out-dir)
+        missing (filter #(not (sh/exists? (join-path kit-dir %)))
+                        required-relative-paths)]
+    (when (seq missing)
+      (throw (ex-info (str "Missing required kit files for packaging: " (str/join ", " missing))
+                      {:code :kit/incomplete-source :missing (vec missing)})))
+    (sh/mkdirs out)
+    (let [stage (sh/temp-dir "cljn-cosmo-pkg-")]
+      (try
+        (let [kit-stage (join-path stage "kit")]
+          (sh/mkdirs kit-stage)
+          (doseq [rel (concat ["project.clj" "deps.edn" "deps" "src" "lib" "cpp"
+                               "tools" "bin"
+                               ".toolchain/host-jank" ".cosmo-sysroot"]
+                              optional-relative-paths)
+                  :let [src (join-path kit-dir rel)]
+                  :when (sh/exists? src)]
+            (copy-filtered! src (join-path kit-stage rel)))
+          (let [archive-name (str "cljn-cosmo-kit-" version "-" host ".tar.gz")
+                archive-file (join-path out archive-name)
+                {:keys [exit err]} (capture-with-err
+                                     ["tar" "-czf" (absolute-path archive-file)
+                                      "-C" (absolute-path stage) "kit"])]
+            (when-not (zero? exit)
+              (throw (ex-info (str "tar failed while packaging kit: " (str/trim err))
+                              {:code :kit/package-failed})))
+            (let [sha (cache/sha256-file archive-file)
+                  url (if (and base-url (not (str/blank? base-url)))
+                        (str (str/replace base-url #"/+$" "") "/" archive-name)
+                        (file-url (absolute-path archive-file)))
+                  manifest-file (join-path out "kit-release.json")
+                  existing (when (sh/file? manifest-file)
+                             (json/read-str (slurp manifest-file) :key-fn keyword))
+                  hosts (assoc (or (:hosts existing) {})
+                               host {:archive archive-name
+                                     :url url
+                                     :sha256 sha
+                                     :abi abi
+                                     :capabilities (detect-capabilities kit-dir)})
+                  manifest {:schema_version plan/schema-version
+                            :kit_version version
+                            :hosts hosts}]
+              ;; out exists (mkdirs above), so spit cannot silently no-op.
+              (spit manifest-file (json/write-str manifest))
+              {:archive (absolute-path archive-file)
+               :manifest (absolute-path manifest-file)
+               :sha256 sha
+               :version version
+               :host host})))
+        (finally
+          (cache/delete-recursively! stage))))))

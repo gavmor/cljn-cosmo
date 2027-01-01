@@ -1,0 +1,237 @@
+(ns cosmo.fetch
+  "Fetch pinned upstream sources and host jank compiler for explicit kit source builds
+   (replaces scripts/fetch-{host-jank,vendor,gui,net,json}.sh).
+
+   Paths are plain strings (root is a directory path string, relative or
+   absolute). Downloads go through cosmo.sh/download! (curl) and are
+   verified with cosmo.sh/sha256-file, replacing the JVM HttpClient
+   cache helpers; the verified-file logic lives here, not in cosmo.cache."
+  (:refer-clojure :exclude [run!])
+  (:require [clojure.string :as str]
+            [cosmo.sh :as sh]))
+
+(def pins
+  {:clojurenative
+   {:repo "https://github.com/clojurenative/clojurenative.git"
+    :rev "046a4a0cdb4563c480b637bd56388d1627440bee"
+    :submodules ["compiler+runtime/third-party/bdwgc"
+                 "compiler+runtime/third-party/folly"
+                 "compiler+runtime/third-party/immer"
+                 "compiler+runtime/third-party/cpptrace"
+                 "compiler+runtime/third-party/boost-multiprecision"
+                 "compiler+runtime/third-party/boost-preprocessor"
+                 "compiler+runtime/third-party/boost-process"
+                 "compiler+runtime/third-party/stduuid"
+                 "compiler+runtime/third-party/zip"
+                 "compiler+runtime/third-party/json"]}
+   :gui
+   [["cosmo-sokol" "https://github.com/gavmor/cosmo-sokol" "c173eec2b79ab9a64bb404d2404c6140003f0048"]
+    ["sokol" "https://github.com/floooh/sokol" "eaa1ca79a4004750e58cb51e0100d27f23e3e1ff"]
+    ["imgui" "https://github.com/ocornut/imgui" "f401021d5a5d56fe2304056c391e78f81c8d4b8f"]
+    ["implot" "https://github.com/epezent/implot" "v0.17"]
+    ["imnodes" "https://github.com/Nelarius/imnodes" "2d0c280b07b2f62b120034811cc6e41251673961"]
+    ["imsearch" "https://github.com/GuusKemperman/imsearch" "135611511230f58e2a85eef1a21c88be305dd892"]
+    ["imgui-knobs" "https://github.com/altschuler/imgui-knobs" "6b4b5923129c1e8fa4cd30f8c59439643d44f22f"]
+    ["imgui-toggle" "https://github.com/cmdwtf/imgui_toggle" "7c8898099a7ed84946dcaefd910e2ef983494fa1"]
+    ["imgui-file-dialog" "https://github.com/aiekick/ImGuiFileDialog" "ee77f190861193a995435c388682f1512f6fd29a"]
+    ["imwindow" "https://github.com/gavmor/ImWindow" "4af3ec111e08831f5b558a77038a4d175ad6a778"]]
+   :net
+   {:mbedtls-ver "3.6.8"
+    :httplib {:url "https://raw.githubusercontent.com/yhirose/cpp-httplib/v0.72.0/httplib.h"
+              :sha256 "f80415b523826eba32ce12cbcea998e90b0af70074216335baa1b61c677e5ed6"}
+    :ada-h {:url "https://github.com/ada-url/ada/releases/download/v4.1.1/ada.h"
+            :sha256 "99fa32a2e31a61e17598775d9166d7e5b7e648b31e5f4b3b27de59dfb2951bf3"}
+    :ada-cpp {:url "https://github.com/ada-url/ada/releases/download/v4.1.1/ada.cpp"
+              :sha256 "e693ea65504493eda3a8bbdd0453819256dcace6a50a0f46a8ab1db330f2e98a"}
+    :cacert-url "https://curl.se/ca/cacert.pem"}
+   :image
+   {:stb-image-h {:url "https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image.h"
+                  :sha256 "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020"}
+    :stb-image-write-h {:url "https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image_write.h"
+                        :sha256 "5d89edc8bffd848f3e138b2a1dbec67aadbed591894bde16ade7c83dc233af9b"}
+    ;; At the stb pin above, the resizer lives under deprecated/ (v2.18);
+    ;; newer versions moved to the nothings/stb_image_resize repo.
+    :stb-image-resize2-h {:url "https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/deprecated/stb_image_resize2.h"
+                          :sha256 "771c1eb7193fe0682f7cadd6040e906ce625d32cba311e2274c6b09a2875179e"}}
+   :test-engine
+   ["imgui-test-engine" "https://github.com/ocornut/imgui_test_engine" "v1.91.5"]
+   :json
+   {:yyjson-h {:url "https://raw.githubusercontent.com/ibireme/yyjson/0.13.0/src/yyjson.h"
+               :sha256 "ef803cda5c06b8962face6dfa39c3284b3bcf3e73f4d7317664690cc779679ca"}
+    :yyjson-c {:url "https://raw.githubusercontent.com/ibireme/yyjson/0.13.0/src/yyjson.c"
+               :sha256 "d2d58ef0a3b2267862dc363832c4f3185fd375aea933d5d3419d1a940d6ece2e"}}
+   :palanteer
+   {:palanteer-h {:url "https://raw.githubusercontent.com/dfeneyrou/palanteer/a5dc7d0045f817b8986e4a08b5ee0d39b8ee73f5/c++/palanteer.h"
+                  :sha256 "79731e7fec54014711d526e18427526687b8632fb2c2a8b7be6c4e60375f83ad"}}})
+
+;; ---------- path helpers (paths are strings) ----------
+
+(defn- join-path [base & parts]
+  (reduce (fn [acc part] (str acc "/" part)) (str base) parts))
+
+(defn- base-name [path]
+  (last (str/split (str path) #"/")))
+
+(defn- parent-of [path]
+  (let [p (str path)
+        parent (str/join "/" (drop-last (str/split p #"/")))]
+    (cond
+      (not (str/blank? parent)) parent
+      (str/starts-with? p "/") "/"
+      :else ".")))
+
+(defn- executable? [path]
+  (zero? (:exit (sh/capture "test" "-x" (str path)))))
+
+(defn- run!
+  "Runs argv, capturing stdout (stderr inherited, so it stays visible);
+   returns stdout. Throws ex-info {:cmd :exit} on nonzero exit."
+  [& cmd]
+  (let [{:keys [exit out]} (apply sh/capture cmd)]
+    (when-not (zero? exit)
+      (throw (ex-info (str "Command failed (" exit "): " (str/join " " cmd) "\n" out)
+                      {:cmd (vec cmd) :exit exit})))
+    out))
+
+(defn- fetch-verified-file! [url out expected-sha]
+  (if (and (sh/file? out)
+           (or (nil? expected-sha)
+               (= (sh/sha256-file out) (str/lower-case expected-sha))))
+    (sh/log! "cached" (base-name out))
+    (do
+      (sh/log! "fetching" (base-name out))
+      (sh/download! url out)
+      (when expected-sha
+        (let [actual (sh/sha256-file out)]
+          (when-not (= actual (str/lower-case expected-sha))
+            (sh/delete-tree out)
+            (throw (ex-info (str "SHA-256 mismatch for " (base-name out)
+                                 ": expected " expected-sha ", got " actual)
+                            {:code :kit/checksum-mismatch}))))))))
+
+(defn fetch-host-jank! [root]
+  (let [dest (join-path root ".toolchain/host-jank")
+        jank-bin (join-path dest "usr/local/bin/jank")
+        codename (or (sh/getenv "JANK_PPA_CODENAME") "noble")
+        tmp-dir (join-path root "target/tmp")]
+    (sh/mkdirs tmp-dir)
+    (if (executable? jank-bin)
+      (sh/log! "host jank already present:" jank-bin)
+      (let [idx-file (join-path tmp-dir "jank-ppa-Packages")
+            _ (sh/download!
+                (str "https://ppa.jank-lang.org/dists/" codename "/main/binary-amd64/Packages")
+                idx-file)
+            idx-text (slurp idx-file)
+            ;; jank regexes have no (?m) inline flags; anchor on start-or-newline.
+            filename (nth (re-find #"(^|\n)Filename:\s*(\S+)" idx-text) 2 nil)
+            sha256 (nth (re-find #"(^|\n)SHA256:\s*([0-9a-fA-F]{64})" idx-text) 2 nil)
+            _ (when-not (and filename sha256)
+                (throw (ex-info "Could not parse jank PPA Packages index" {})))
+            deb (join-path tmp-dir "jank-host.deb")]
+        (fetch-verified-file! (str "https://ppa.jank-lang.org/" filename) deb sha256)
+        (sh/mkdirs dest)
+        (run! "dpkg-deb" "-x" deb dest)
+        (sh/delete-tree deb)
+        (run! jank-bin "print-binary-version")
+        (sh/log! "host jank ready:" jank-bin)))))
+
+(defn fetch-vendor! [root]
+  (let [{:keys [repo rev submodules]} (:clojurenative pins)
+        pin (or (sh/getenv "JANK_PIN") rev)
+        dest (or (sh/getenv "JANK_SRC_DIR")
+                 (join-path root "vendor/clojurenative"))]
+    (when-not (sh/dir? (join-path dest ".git"))
+      (sh/mkdirs (parent-of dest))
+      (run! "git" "clone" repo dest))
+    (try
+      (run! "git" "-C" dest "fetch" "--depth" "1" "origin" pin)
+      (catch cpp/jank.runtime.object_ref _
+        (run! "git" "-C" dest "fetch" "origin")))
+    (run! "git" "-C" dest "checkout" "-q" pin)
+    (apply run! "git" "-C" dest "submodule" "update" "--init" "--depth" "1" submodules)
+    (sh/log! "vendored clojurenative @" pin)))
+
+(defn fetch-gui! [root]
+  (let [gui-root (join-path root "vendor/gui")]
+    (sh/mkdirs gui-root)
+    (doseq [[name url ref] (:gui pins)]
+      (let [dir (join-path gui-root name)]
+        (when-not (sh/dir? (join-path dir ".git"))
+          (run! "git" "clone" "-q" "--filter=blob:none" url dir))
+        (try (run! "git" "-C" dir "fetch" "-q" "origin" ref)
+             (catch cpp/jank.runtime.object_ref _ nil))
+        (run! "git" "-C" dir "checkout" "-q" ref)
+        (sh/log! name (str/trim (run! "git" "-C" dir "rev-parse" "--short" "HEAD")))))))
+
+(defn fetch-test-engine!
+  "Fetch pinned ocornut/imgui_test_engine (v1.91.5, Dear ImGui Test Engine License).
+   Opt-in only for :ui/imgui-test-engine test builds."
+  [root]
+  (let [gui-root (join-path root "vendor/gui")
+        [name url ref] (:test-engine pins)
+        dir (join-path gui-root name)]
+    (sh/mkdirs gui-root)
+    (when-not (sh/dir? (join-path dir ".git"))
+      (run! "git" "clone" "-q" "--filter=blob:none" url dir))
+    (try (run! "git" "-C" dir "fetch" "-q" "--tags" "origin" ref)
+         (catch cpp/jank.runtime.object_ref _ nil))
+    (run! "git" "-C" dir "checkout" "-q" ref)
+    (sh/log! name (str/trim (run! "git" "-C" dir "rev-parse" "--short" "HEAD")))))
+
+(defn fetch-net! [root]
+  (let [dest (join-path root "vendor/net")
+        tmp (join-path root "target/tmp")
+        {:keys [mbedtls-ver httplib ada-h ada-cpp cacert-url]} (:net pins)]
+    (sh/mkdirs dest)
+    (sh/mkdirs tmp)
+    (if (sh/file? (join-path dest "mbedtls/include/mbedtls/ssl.h"))
+      (sh/log! (str "cached mbedtls-" mbedtls-ver))
+      (let [tbz (join-path tmp (str "mbedtls-" mbedtls-ver ".tar.bz2"))]
+        (sh/log! (str "fetching mbedtls-" mbedtls-ver))
+        (sh/download!
+          (str "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-"
+               mbedtls-ver "/mbedtls-" mbedtls-ver ".tar.bz2")
+          tbz)
+        (sh/delete-tree (join-path dest "mbedtls"))
+        (sh/delete-tree (join-path dest (str "mbedtls-" mbedtls-ver)))
+        (run! "tar" "-xjf" tbz "-C" dest)
+        (run! "mv" (join-path dest (str "mbedtls-" mbedtls-ver))
+              (join-path dest "mbedtls"))
+        (sh/delete-tree tbz)))
+    (fetch-verified-file! (:url httplib) (join-path dest "httplib.h") (:sha256 httplib))
+    (fetch-verified-file! (:url ada-h) (join-path dest "ada.h") (:sha256 ada-h))
+    (fetch-verified-file! (:url ada-cpp) (join-path dest "ada.cpp") (:sha256 ada-cpp))
+    (let [ca (join-path dest "cacert.pem")]
+      (if (or (not (sh/file? ca)) (zero? (sh/file-size ca)) (= "1" (sh/getenv "FORCE_CA")))
+        (do (sh/log! "fetching cacert.pem") (sh/download! cacert-url ca))
+        (sh/log! "cached cacert.pem")))))
+
+(defn fetch-json! [root]
+  (let [dest (join-path root "vendor/json")
+        {:keys [yyjson-h yyjson-c]} (:json pins)]
+    (sh/mkdirs dest)
+    (fetch-verified-file! (:url yyjson-h) (join-path dest "yyjson.h") (:sha256 yyjson-h))
+    (fetch-verified-file! (:url yyjson-c) (join-path dest "yyjson.c") (:sha256 yyjson-c))))
+
+(defn fetch-image! [root]
+  (let [dest (join-path root "vendor/image")
+        {:keys [stb-image-h stb-image-write-h stb-image-resize2-h]} (:image pins)]
+    (sh/mkdirs dest)
+    (fetch-verified-file! (:url stb-image-h) (join-path dest "stb_image.h") (:sha256 stb-image-h))
+    (fetch-verified-file! (:url stb-image-write-h) (join-path dest "stb_image_write.h") (:sha256 stb-image-write-h))
+    (fetch-verified-file! (:url stb-image-resize2-h) (join-path dest "stb_image_resize2.h") (:sha256 stb-image-resize2-h))))
+
+(defn fetch-palanteer! [root]
+  (let [dest (join-path root "vendor/palanteer")
+        {:keys [palanteer-h]} (:palanteer pins)]
+    (sh/mkdirs dest)
+    (fetch-verified-file! (:url palanteer-h) (join-path dest "palanteer.h") (:sha256 palanteer-h))))
+
+(defn fetch-all! [root]
+  (fetch-host-jank! root)
+  (fetch-vendor! root)
+  (fetch-gui! root)
+  (fetch-net! root)
+  (fetch-json! root)
+  (fetch-image! root)
+  (fetch-palanteer! root))

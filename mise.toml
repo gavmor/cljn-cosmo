@@ -1,6 +1,6 @@
 # jank (ClojureNative) AOT -> Cosmopolitan APE
 # Toolchain is pinned here; all build/fetch/packaging tasks live in the
-# lein-cosmo Leiningen plugin (lein-cosmo/).
+# jank CLI at bin/cosmo (tools/cosmo/*.jank; bootstraps host jank, no Java).
 
 [settings]
 experimental = true
@@ -8,8 +8,6 @@ experimental = true
 [tools]
 cmake = "3.31.6"
 ninja = "1.12.1"
-java = "temurin-21"
-leiningen = "2.13.1"
 # cosmocc zip unpacks to top-level bin/, include/, lib/ ... (no nested dir),
 # so no strip_components. bin_path is explicit so mise puts bin/ on PATH.
 "http:cosmocc" = { version = "5.1.0", url = "https://cosmo.zip/pub/cosmocc/cosmocc-{{version}}.zip", bin_path = "bin" }
@@ -25,45 +23,40 @@ JANK_BIN = "{{config_root}}/.toolchain/host-jank/usr/local/bin/jank"
 CPLUS_INCLUDE_PATH = "{{config_root}}/cpp"
 TMPDIR = "{{config_root}}/target/tmp"
 
-[tasks.install-plugin]
-description = "Install local lein-cosmo plugin into ~/.m2"
-run = "cd lein-cosmo && lein install"
-
 [tasks.doctor]
 description = "Check host prerequisites"
-run = "lein cosmo doctor"
+run = "./bin/cosmo doctor"
 
 [tasks.test]
-description = "Run lein-cosmo tests, C++ bridge tests, and host jank suite via lein test"
+description = "Run kit + cosmo CLI jank suites via bin/cosmo test, plus C++ bridge tests"
 run = """
-(cd lein-cosmo && lein test)
+./bin/cosmo test
 g++ -std=c++20 -Wall -Wextra -Werror -Icpp test/test_gui_bridge.cpp -o /tmp/test_gui_bridge && /tmp/test_gui_bridge
 g++ -std=c++20 -Wall -Wextra -Werror -Icpp test/window_activity_test.cpp -o /tmp/window_activity_test && /tmp/window_activity_test
 g++ -std=c++20 -Wall -Wextra -Werror -Icpp test/test_palanteer_bridge.cpp -o /tmp/test_pl_off && /tmp/test_pl_off
 test -f vendor/palanteer/palanteer.h && g++ -std=c++20 -Wall -Wextra -Werror -DKIT_PALANTEER -Icpp -Ivendor/palanteer cpp/palanteer_bridge.cpp test/test_palanteer_bridge.cpp -lpthread -o /tmp/test_pl_on && /tmp/test_pl_on || true
-lein test
 """
 
 [tasks.repl]
-description = "Start a host jank REPL via lein-jank"
-run = "lein repl"
+description = "Start a host jank REPL via bin/cosmo"
+run = "./bin/cosmo repl"
 
 [tasks.fetch]
 description = "Fetch host jank and pinned upstream sources"
-run = "lein cosmo fetch all"
+run = "./bin/cosmo fetch all"
 
 [tasks.sysroot]
 description = "Cross-compile bdwgc + cpptrace + jank static runtime into .cosmo-sysroot"
-run = "lein cosmo sysroot base"
+run = "./bin/cosmo sysroot base"
 
 [tasks.codegen]
 description = "Lower jank example namespace to C++ using host jank"
-run = "lein cosmo emit portable-app.core --source-paths examples"
+run = "./bin/cosmo emit portable-app.core --source-paths examples"
 
 [tasks.build]
 description = "Compile generated C++ and link APE binary via cosmoc++"
 depends = ["sysroot", "codegen"]
-run = "lein cosmo build-console portable-app.core"
+run = "./bin/cosmo build-console portable-app.core"
 
 [tasks.run]
 description = "Build and run the APE binary"
@@ -76,9 +69,9 @@ run = "rm -rf target"
 
 [tasks.fetch-gui]
 description = "Fetch pinned GUI deps (cosmo-sokol, sokol, imgui, implot)"
-run = "lein cosmo fetch gui"
+run = "./bin/cosmo fetch gui"
 
 [tasks.gui]
 description = "Build jank + Dear ImGui + ImPlot APE"
 depends = ["sysroot"]
-run = "lein cosmo emit app.core --source-paths examples --gen-dir target/gen-gui && lein cosmo build-gui app.core --gen-dir target/gen-gui --build-dir target/gui-obj --out-bin target/jank-implot.com"
+run = "./bin/cosmo emit app.core --source-paths examples --gen-dir target/gen-gui && ./bin/cosmo build-gui app.core --gen-dir target/gen-gui --build-dir target/gui-obj --out-bin target/jank-implot.com"

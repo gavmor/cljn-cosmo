@@ -113,6 +113,32 @@ static inline std::string cosmo_build_cwd() {
       (sh/which default-name)
       (throw (ex-info (str "Required tool not found: " default-name) {}))))
 
+(defn cosmo-home-for-cc
+  "Cosmopolitan install root for a resolved cosmocc path: the
+   directory holding include/libc/nt/windows.h. Normally cc is
+   <home>/bin/cosmocc, so home is two parents up. But when PATH
+   resolves cosmocc to a mise shim (<mise-data>/shims/cosmocc, a
+   symlink to the mise binary itself), two parents up is the mise
+   data dir, which has no include/ tree -- the real install lives
+   under <mise-data>/installs/http-cosmocc/<version>/. Prefer any
+   candidate that actually contains windows.h; fall back to the
+   direct derivation so error messages stay familiar."
+  [cc]
+  (let [direct (parent-path (parent-path cc))
+        valid? (fn [home]
+                 (and home
+                      (sh/file? (path home "include/libc/nt/windows.h"))))
+        shim? (= "shims" (base-name (parent-path cc)))
+        mise-installs (when shim?
+                        (for [tool-dir ["http-cosmocc" "cosmocc"]
+                              :let [base (path direct "installs" tool-dir)]
+                              :when (sh/dir? base)
+                              version (reverse (sh/list-dir base))]
+                          (path base version)))]
+    (or (when (valid? direct) direct)
+        (first (filter valid? mise-installs))
+        direct)))
+
 (defn- run-cmd!
   "Runs argv (vector of strings) with inherited stdio, optionally with
    an env map merged over the inherited environment by cosmo.sh.
@@ -542,7 +568,7 @@ static inline std::string cosmo_build_cwd() {
         resource-dirs (or resource-dirs [])
         cc (resolve-tool kit "COSMOCC" "cosmocc")
         cxx (resolve-tool kit "COSMOCXX" "cosmoc++")
-        cosmo-home (parent-path (parent-path cc))
+        cosmo-home (cosmo-home-for-cc cc)
         opt (app-opt-flags)
         ui-opt (ui-opt-flags)
         load-fn (load-fn-name entry-ns)

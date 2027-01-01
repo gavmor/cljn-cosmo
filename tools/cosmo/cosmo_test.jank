@@ -472,3 +472,16 @@
           (is (str/includes? inc-text "JANK_MODULE(\"portable-app.core\", jank_load_portable_app_core)")))
         (finally
           (cache/delete-recursively! tmp))))))
+
+(deftest cosmo-home-test
+  (testing "cosmo-home-for-cc resolves direct and mise-shim cosmocc paths"
+    (let [tmp (sh/temp-dir "cosmo-home-")]
+      (try
+        (write-file! (join-path tmp "installs/http-cosmocc/5.1.0/include/libc/nt/windows.h") "")
+        (write-file! (join-path tmp "direct/include/libc/nt/windows.h") "")
+        (is (= (join-path tmp "direct")
+               (build/cosmo-home-for-cc (join-path tmp "direct/bin/cosmocc"))))
+        (is (= (join-path tmp "installs/http-cosmocc/5.1.0")
+               (build/cosmo-home-for-cc (join-path tmp "shims/cosmocc"))))
+        (finally
+          (cache/delete-recursively! tmp))))))

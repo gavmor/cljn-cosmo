@@ -1,0 +1,152 @@
+(ns cosmo.version
+  "Single-source-of-truth kit version pin checker and synchronizer (#37).
+   Pure core inspects/rewrites app.edn, project.clj, and workflow files;
+   thin IO shell reads/writes an app directory."
+  (:require [clojure.string :as str]
+            [cosmo.plan :as plan]
+            [cosmo.sh :as sh]))
+
+(def ^:private workflow-ref-re
+  #"gavmor/cljn-cosmo/\.github/workflows/build-app\.yml@([^\s'\"#]+)")
+
+(def ^:private project-kit-ver-re
+  #"(:kit(?:/|-)version\s+\")([^\"]+)(\")")
+
+(defn- join-path [a b]
+  (cond
+    (str/blank? a) b
+    (str/ends-with? a "/") (str a b)
+    :else (str a "/" b)))
+
+(defn extract-app-version
+  "Return :kit/version string from app.edn text, or nil."
+  [app-edn-text]
+  (when app-edn-text
+    (let [m (plan/parse-app-edn app-edn-text)
+          v (:kit/version m)]
+      (when (and (string? v) (not (str/blank? v)))
+        v))))
+
+(defn extract-project-version
+  "Return :kit/version or :kit-version string from project.clj text, or nil."
+  [project-clj-text]
+  (when-let [m (and project-clj-text (re-find project-kit-ver-re project-clj-text))]
+    (nth m 2)))
+
+(defn extract-workflow-refs
+  "Return vector of all build-app.yml@<ref> strings in workflow-text."
+  [workflow-text]
+  (if workflow-text
+    (mapv second (re-seq workflow-ref-re workflow-text))
+    []))
+
+(defn check-version-pins
+  "Pure check: verify project.clj and workflow build-app.yml refs agree with
+   app.edn's :kit/version.
+   Input: {:app-edn str-or-nil :project-clj str-or-nil :workflows {rel-path str}}
+   Returns: {:ok? bool :version str-or-nil :mismatches [...]}"
+  [{:keys [app-edn project-clj workflows]}]
+  (let [app-ver (extract-app-version app-edn)
+        proj-ver (extract-project-version project-clj)
+        version (or app-ver proj-ver)
+        expected-ref (when version (str "v" version))
+        mismatches (atom [])]
+    (when-not version
+      (swap! mismatches conj {:kind :missing-version
+                              :file (if app-edn "app.edn" "project.clj")
+                              :expected "non-empty :kit/version"
+                              :actual nil}))
+    (when (and app-ver proj-ver (not= app-ver proj-ver))
+      (swap! mismatches conj {:kind :project-clj-drift
+                              :file "project.clj"
+                              :expected app-ver
+                              :actual proj-ver}))
+    (when expected-ref
+      (doseq [[wf-path wf-text] (sort-by first workflows)
+              ref (extract-workflow-refs wf-text)]
+        (when (not= ref expected-ref)
+          (swap! mismatches conj {:kind :workflow-ref-drift
+                                  :file wf-path
+                                  :expected expected-ref
+                                  :actual ref}))))
+    (let [ms @mismatches]
+      {:ok? (empty? ms)
+       :version version
+       :mismatches ms})))
+
+(defn rewrite-kit-version-field
+  "Rewrite :kit/version (or :kit-version) string literal to new-ver."
+  [text new-ver]
+  (-> text
+      (str/replace #":kit/version\s+\"[^\"]+\"" (str ":kit/version \"" new-ver "\""))
+      (str/replace #":kit-version\s+\"[^\"]+\"" (str ":kit-version \"" new-ver "\""))))
+
+(defn rewrite-workflow-refs
+  "Rewrite all gavmor/cljn-cosmo build-app.yml@<ref> occurrences to @v<new-ver>."
+  [text new-ver]
+  (str/replace text workflow-ref-re
+               (str "gavmor/cljn-cosmo/.github/workflows/build-app.yml@v" new-ver)))
+
+(defn- workflow-files [app-dir]
+  (let [wf-dir (join-path app-dir ".github/workflows")]
+    (if (sh/dir? wf-dir)
+      (->> (sh/list-dir wf-dir)
+           (filter #(or (str/ends-with? % ".yml")
+                        (str/ends-with? % ".yaml")))
+           sort
+           (mapv (fn [name] [(str ".github/workflows/" name)
+                             (join-path wf-dir name)])))
+      [])))
+
+(defn- read-if-file [path]
+  (when (sh/file? path) (slurp path)))
+
+(defn check-dir
+  "Check kit version pins in app-dir."
+  [app-dir]
+  (let [app-edn (read-if-file (join-path app-dir "app.edn"))
+        proj-clj (read-if-file (join-path app-dir "project.clj"))
+        workflows (into {}
+                        (map (fn [[rel full]] [rel (slurp full)]))
+                        (workflow-files app-dir))]
+    (check-version-pins {:app-edn app-edn
+                         :project-clj proj-clj
+                         :workflows workflows})))
+
+(defn sync-dir!
+  "Synchronize kit version pins in app-dir.
+   When new-ver is non-nil, updates app.edn first; otherwise uses app.edn's
+   existing :kit/version as the source of truth. Rewrites project.clj (when it
+   declares :kit/version) and .github/workflows/*.yml build-app.yml refs.
+   Returns {:version str :updated [rel-path ...]}."
+  [app-dir new-ver]
+  (let [app-file (join-path app-dir "app.edn")
+        proj-file (join-path app-dir "project.clj")
+        app-text (read-if-file app-file)
+        proj-text (read-if-file proj-file)
+        target-ver (or new-ver
+                       (extract-app-version app-text)
+                       (extract-project-version proj-text))]
+    (when (or (nil? target-ver) (str/blank? target-ver))
+      (throw (ex-info "No target :kit/version provided and none found in app.edn or project.clj"
+                      {:code :kit/missing-version})))
+    (let [clean-ver (if (str/starts-with? target-ver "v") (subs target-ver 1) target-ver)
+          updated (atom [])]
+      (when (and app-text new-ver)
+        (let [next-app (rewrite-kit-version-field app-text clean-ver)]
+          (when (not= next-app app-text)
+            (spit app-file next-app)
+            (swap! updated conj "app.edn"))))
+      (when (and proj-text (extract-project-version proj-text))
+        (let [next-proj (rewrite-kit-version-field proj-text clean-ver)]
+          (when (not= next-proj proj-text)
+            (spit proj-file next-proj)
+            (swap! updated conj "project.clj"))))
+      (doseq [[rel full] (workflow-files app-dir)]
+        (let [wf-text (slurp full)
+              next-wf (rewrite-workflow-refs wf-text clean-ver)]
+          (when (not= next-wf wf-text)
+            (spit full next-wf)
+            (swap! updated conj rel))))
+      {:version clean-ver
+       :updated @updated})))

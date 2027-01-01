@@ -19,7 +19,8 @@
             [cosmo.plan :as plan]
             [cosmo.sh :as sh]
             [cosmo.sysroot :as sysroot]
-            [cosmo.ui-facade :as ui-facade]))
+            [cosmo.ui-facade :as ui-facade]
+            [cosmo.version :as version]))
 
 ;; ---------- path helpers (strings, "/"-separated) ----------
 
@@ -87,6 +88,9 @@
                 "                  [--kit-root DIR]"
                 "  cache list|prune [--keep-version VER] [--cache-dir DIR]"
                 "  check-ui-facade [app-dir] [src-dir]"
+                "  check-version [app-dir]"
+                "  sync-version [app-dir] [NEW_VER]"
+                "  bump-version [app-dir] <NEW_VER>"
                 "  fetch [all|host-jank|vendor|gui|test-engine|net|json|image|palanteer] [--kit-root DIR]"
                 "  sysroot [all|base|net|json|runtime|patch] [--kit-root DIR]"
                 "  emit <main-ns> [--gen-dir DIR] [--app-dir DIR] [--source-paths A:B]"
@@ -512,6 +516,32 @@
     (when-not (zero? exit)
       (sh/exit! exit))))
 
+(defn- cmd-check-version [args]
+  (let [app-dir (or (first args) ".")
+        {:keys [ok? version mismatches]} (version/check-dir app-dir)]
+    (if ok?
+      (println (str "kit version pins aligned: " version " (@v" version ")"))
+      (do
+        (doseq [{:keys [kind file expected actual]} mismatches]
+          (println (str "kit version drift [" (name kind) "] " file
+                        ": expected " expected ", got " (or actual "<missing>"))))
+        (fail! "Kit version pin check failed. Run 'cosmo sync-version' to align.")))))
+
+(defn- cmd-sync-version [args require-ver?]
+  (let [[a1 a2] args
+        [app-dir new-ver]
+        (cond
+          (and a1 a2) [a1 a2]
+          (and a1 (sh/dir? a1)) [a1 nil]
+          a1 ["." a1]
+          :else ["." nil])]
+    (when (and require-ver? (nil? new-ver))
+      (fail! "Usage: cosmo bump-version [app-dir] <NEW_VER>"))
+    (let [{:keys [version updated]} (version/sync-dir! app-dir new-ver)]
+      (if (seq updated)
+        (println (str "synced kit version " version " in: " (str/join ", " updated)))
+        (println (str "kit version " version " already aligned."))))))
+
 ;; ---------- dispatch ----------
 
 (defn -main [& args]
@@ -522,6 +552,9 @@
         "build" (cmd-build rest-args)
         "cache" (cmd-cache rest-args)
         "check-ui-facade" (cmd-check-ui-facade rest-args)
+        "check-version" (cmd-check-version rest-args)
+        "sync-version" (cmd-sync-version rest-args false)
+        "bump-version" (cmd-sync-version rest-args true)
         "fetch" (cmd-fetch rest-args)
         "sysroot" (cmd-sysroot rest-args)
         "emit" (cmd-emit rest-args)

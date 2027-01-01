@@ -1,4 +1,4 @@
-(defproject org.cljn-cosmo/cljn-cosmo "0.6.0"
+(defproject org.cljn-cosmo/cljn-cosmo "0.6.1"
   :description "ClojureNative (jank) -> Cosmopolitan APE kit"
   :url "https://github.com/gavmor/cljn-cosmo"
   :license {:name "MPL-2.0"
@@ -6,7 +6,7 @@
   :source-paths ["src" "examples"]
   :test-paths ["test"]
   :main portable-app.core
-  :cosmo {:kit/version "0.6.0"
+  :cosmo {:kit/version "0.6.1"
           :source-paths ["examples"]
           :binaries [{:name "portable-app"
                       :kind :console

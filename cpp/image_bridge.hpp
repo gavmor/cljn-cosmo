@@ -60,6 +60,14 @@ bool warp_node(long warp, long gx, long gy, double u, double v,
                double lam, double phi, bool valid);
 long warp_render(long warp);  // new dst handle; frees the warp
 void warp_release(long warp);
+// Quad-mesh barrier CSR (built by warp_render): cells where
+// bilinear interpolation would smear across a cut, horizon,
+// antimeridian seam, or lambda wrap render transparent and
+// are packed row-major (row_ptr/col_idx internally) for the
+// caller to invert and exact-render. warp_barrier_cell(i)
+// returns (gy<<32)|gx, or -1 out of range.
+long warp_barrier_count();
+long warp_barrier_cell(long index);
 // Diff stats between two same-size handles (validation/benchmarks):
 // mean absolute per-channel difference, max channel difference,
 // and count of pixels whose alpha presence (0 vs >0) differs.

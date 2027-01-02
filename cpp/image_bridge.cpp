@@ -309,6 +309,13 @@ struct Warp
 };
 std::map<long, Warp> warps;
 long next_warp = 1;
+// Quad-mesh barrier CSR from the most recent warp_render:
+// barrier cells (mixed validity, UV seam jump, lambda wrap)
+// packed as row_ptr/col_idx over cell rows, for caller
+// exact-render fixup. Invert = iterate CSR cells.
+std::vector<int> barrier_row_ptr;
+std::vector<int> barrier_col_idx;
+int barrier_cols = 0;
 } // namespace
 
 long warp_create(long src_handle, long dst_w, long dst_h,
@@ -378,6 +385,43 @@ long warp_render(long warp)
   auto node = [&](int gx, int gy) -> Warp::Node const & {
     return w.nodes[static_cast<size_t>(gy) * w.cols + gx];
   };
+  // Build barrier CSR: a quad cell is a barrier when bilinear
+  // interpolation across it would smear -- mixed validity
+  // (cut/horizon), source-UV jump (antimeridian seam), or
+  // lambda wrap. Barrier cells render transparent; the
+  // caller inverts the CSR list and exact-renders those cells.
+  barrier_cols = std::max(0, w.cols - 1);
+  barrier_row_ptr.assign(static_cast<size_t>(std::max(0, w.rows - 1)) + 1, 0);
+  barrier_col_idx.clear();
+  std::vector<char> barrier(
+      static_cast<size_t>(barrier_cols) * std::max(0, w.rows - 1), 0);
+  for (int gy = 0; gy + 1 < w.rows; ++gy)
+  {
+    for (int gx = 0; gx + 1 < w.cols; ++gx)
+    {
+      Warp::Node const &a = node(gx, gy), &b = node(gx + 1, gy);
+      Warp::Node const &c = node(gx, gy + 1), &d = node(gx + 1, gy + 1);
+      bool bad = !(a.valid && b.valid && c.valid && d.valid);
+      if (!bad)
+      {
+        double umin = std::min(std::min(a.u, b.u), std::min(c.u, d.u));
+        double umax = std::max(std::max(a.u, b.u), std::max(c.u, d.u));
+        double vmin = std::min(std::min(a.v, b.v), std::min(c.v, d.v));
+        double vmax = std::max(std::max(a.v, b.v), std::max(c.v, d.v));
+        double lmin = std::min(std::min(a.lam, b.lam), std::min(c.lam, d.lam));
+        double lmax = std::max(std::max(a.lam, b.lam), std::max(c.lam, d.lam));
+        bad = (umax - umin > 0.5) || (vmax - vmin > 0.5) ||
+              (lmax - lmin > 3.141592653589793);
+      }
+      if (bad)
+      {
+        barrier[static_cast<size_t>(gy) * barrier_cols + gx] = 1;
+        barrier_col_idx.push_back(gx);
+      }
+    }
+    barrier_row_ptr[static_cast<size_t>(gy) + 1] =
+        static_cast<int>(barrier_col_idx.size());
+  }
   for (int py = 0; py < w.dst_h; ++py)
   {
     double fy = w.rows > 1 ? std::clamp(py / w.step_y, 0.0,
@@ -397,6 +441,9 @@ long warp_render(long warp)
       Warp::Node const &n00 = node(gx, gy), &n10 = node(gx1, gy);
       Warp::Node const &n01 = node(gx, gy1), &n11 = node(gx1, gy1);
       if (!(n00.valid && n10.valid && n01.valid && n11.valid))
+        continue;
+      if (gx < barrier_cols && gy + 1 < w.rows &&
+          barrier[static_cast<size_t>(gy) * barrier_cols + gx])
         continue;
       auto interp = [&](double Warp::Node::*f) {
         double top = n00.*f * (1 - tx) + n10.*f * tx;
@@ -434,6 +481,24 @@ long warp_render(long warp)
 }
 
 void warp_release(long warp) { warps.erase(warp); }
+
+long warp_barrier_count()
+{
+  return static_cast<long>(barrier_col_idx.size());
+}
+
+long warp_barrier_cell(long index)
+{
+  if (index < 0 ||
+      index >= static_cast<long>(barrier_col_idx.size()))
+    return -1;
+  int gy = 0;
+  while (gy + 1 < static_cast<int>(barrier_row_ptr.size()) &&
+         barrier_row_ptr[static_cast<size_t>(gy) + 1] <= index)
+    ++gy;
+  long gx = barrier_col_idx[static_cast<size_t>(index)];
+  return (static_cast<long>(gy) << 32) | gx;
+}
 
 namespace
 {
